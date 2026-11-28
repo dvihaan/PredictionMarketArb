@@ -49,7 +49,7 @@ class Store:
         self.books = {(d, v): [] for d in days for v in ("kalshi", "poly")}
         self.coverage = {d: [] for d in days}
         self.trades = {}
-        self.skip = set()
+        self.skip, self.legacy = set(), set()
         for d in days:
             self.store.write(f"ref/pairs/date={d}/pairs.json", json.dumps({"pairs": list(pairs)}).encode())
             self.store.write(f"ref/rates/date={d}/tbill.json", json.dumps({"rate_date": d, "yield_pct": 4.0}).encode())
@@ -79,7 +79,8 @@ class Store:
     def finish(self):
         for (d, venue), rows in self.books.items():
             if (d, venue) not in self.skip:
-                self._write(f"curated/books/venue={venue}/date={d}/part-0.parquet", rows, BOOKS_SCHEMA)
+                name = "part-legacy.parquet" if d in self.legacy else "part-0.parquet"
+                self._write(f"curated/books/venue={venue}/date={d}/{name}", rows, BOOKS_SCHEMA)
         for d, rows in self.coverage.items():
             self._write(f"curated/coverage/date={d}/part-0.parquet", rows, COVERAGE_SCHEMA)
         for (d, venue), rows in self.trades.items():
@@ -108,6 +109,14 @@ class TopChangesTest(unittest.TestCase):
         ])
         got = [(r["ts_ms"] - T1, r["yb"], r["ys"]) for r in research.top_changes(self.con, self.path)]
         self.assertEqual(got, [(0, 0.5, 10), (9, 0.51, 3), (20, 0.51, 3)])
+
+    def test_snapshot_followed_by_delta_in_same_ms_is_kept(self):
+        self.write([
+            book(T1 + 0, "K", yes=[(0.5, 10)]),
+            book(T1 + 7, "K", yes=[(0.5, 10)], source="snapshot"),   # reconnect: same top...
+            book(T1 + 7, "K", yes=[(0.5, 10), (0.3, 1)]),            # ...and a delta in the same ms, top unchanged
+        ])
+        self.assertEqual([r["ts_ms"] - T1 for r in research.top_changes(self.con, self.path)], [0, 7])
 
     def test_top_changes_keeps_suspect_changes(self):
         self.write([
@@ -258,6 +267,111 @@ class QuoteBuilderTest(unittest.TestCase):
         seeded = research.QuoteBuilder([PAIR], T2, seed=[day1[-1]])
         seeded.apply(T2 + 5, [("poly", "Y", top(yb=0.47, ys=10, nb=0.5, ns=10))])
         self.assertEqual(seeded.finish(T2 + DAY_MS), day2)
+
+
+QUIET = lambda s: None  # noqa: E731
+KB = dict(yes=[(0.5, 10)], no=[(0.4, 10)])
+PB = dict(yes=[(0.45, 10)], no=[(0.5, 10)])
+H10, H10_30 = 36_000_000, 37_800_000           # 10:00 and 10:30 UTC, ms after midnight
+
+
+class RunResearchTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def run_store(self, s, **kw):
+        from analysis.data import open_data
+        s.finish()
+        return research.run_research(open_data(self.tmp.name), today=kw.pop("today", "2026-12-31"), log=QUIET, **kw)
+
+    def test_two_day_run_end_to_end(self):
+        s = Store(self.tmp.name, days=(D1, D2))
+        s.k(D1, 1000, **KB)
+        s.p(D1, 2000, **PB)
+        s.cov(D1, H10, "poly", "disconnected")
+        s.cov(D1, H10 + 299_000, "poly", "connected")
+        s.p(D1, H10 + 300_000, source="snapshot", **PB)
+        s.k(D2, 5000, yes=[(0.52, 10)], no=[(0.4, 10)])
+        res = self.run_store(s)
+        day1, day2 = res[D1]["pair_quotes"], res[D2]["pair_quotes"]
+        self.assertEqual([(r["ts_ms"] - T1, r["covered"]) for r in day1],
+                         [(0, False), (2000, True), (H10, False), (H10 + 300_000, True)])
+        self.assertEqual(sum(r["dur_ms"] for r in day1), DAY_MS)
+        self.assertEqual((day2[0]["ts_ms"], day2[0]["changed_venue"], day2[0]["covered"]), (T2, None, True))
+        self.assertEqual((day2[1]["ts_ms"] - T2, day2[1]["changed_venue"]), (5000, "kalshi"))
+        self.assertEqual(sum(r["dur_ms"] for r in day2), DAY_MS)
+
+    def test_recorder_started_without_stop(self):
+        s = Store(self.tmp.name)
+        s.k(D1, 1000, **KB)
+        s.p(D1, 2000, **PB)
+        s.k(D1, 3000, yes=[(0.51, 10)], no=[(0.4, 10)])
+        s.cov(D1, 5000, "recorder", "started")             # no "stopped" first: the recorder died after 3000
+        s.k(D1, 6000, source="snapshot", **KB)              # after a (re)start, each book begins with a snapshot
+        s.p(D1, 6000, source="snapshot", **PB)
+        rows = self.run_store(s)[D1]["pair_quotes"]
+        self.assertEqual([(r["ts_ms"] - T1, r["covered"], r["dur_ms"]) for r in rows[:3]],
+                         [(0, False, 2000), (2000, True, 1000), (3000, False, 3000)])
+        self.assertTrue(rows[3]["covered"])
+
+    def test_market_never_seen_is_one_hole(self):
+        p2 = {**PAIR, "pair_id": "P2", "kalshi_ticker": "K2", "poly_yes_token": "Y2"}
+        s = Store(self.tmp.name, pairs=(PAIR, p2))
+        s.k(D1, 1000, **KB)
+        s.p(D1, 2000, **PB)
+        rows = [r for r in self.run_store(s)[D1]["pair_quotes"] if r["pair_id"] == "P2"]
+        self.assertEqual([(r["ts_ms"], r["covered"], r["dur_ms"]) for r in rows], [(T1, False, DAY_MS)])
+
+    def test_missing_venue_file(self):
+        s = Store(self.tmp.name)
+        s.k(D1, 1000, **KB)
+        s.skip.add((D1, "poly"))
+        rows = self.run_store(s)[D1]["pair_quotes"]
+        self.assertTrue(rows)
+        self.assertFalse(any(r["covered"] for r in rows))
+
+    def test_legacy_day_skipped(self):
+        s = Store(self.tmp.name)
+        s.k(D1, 1000, **KB)
+        s.p(D1, 2000, **PB)
+        s.legacy.add(D1)
+        self.assertNotIn(D1, self.run_store(s))
+
+    def test_pairs_table(self):
+        s = Store(self.tmp.name)
+        s.k(D1, 1000, **KB)
+        got = self.run_store(s)[D1]["pairs"]
+        self.assertEqual(got, [{**{f: PAIR.get(f) for f in research.PAIR_FIELDS[:-1]}, "tbill_pct": 4.0}])
+
+    def test_daily_quality(self):
+        s = Store(self.tmp.name)
+        s.k(D1, 1000, **KB)
+        s.k(D1, 2000, suspect=True, **KB)
+        s.k(D1, 3000, yes=[(0.51, 10)], no=[(0.4, 10)])
+        s.p(D1, 1000, **PB)
+        s.p(D1, 2000, suspect=True, levels=[("no", 0.5)], **PB)      # the best NO level itself is marked
+        s.p(D1, 3000, source="rest_repair", **PB)
+        s.cov(D1, 100, "kalshi", "resync")
+        s.cov(D1, 200, "kalshi", "resync")
+        s.cov(D1, H10, "poly", "disconnected")
+        s.cov(D1, H10_30, "poly", "connected")
+        for ms, recv in ((10, 11), (20, None), (30, 31)):
+            s.trade(D1, "poly", ms, recv)
+        q = {r["venue"]: r for r in self.run_store(s)[D1]["daily_quality"]}
+        self.assertEqual(q["kalshi"], {"venue": "kalshi", "markets": 1, "book_rows": 3, "suspect_rows": 1,
+                                       "suspect_top_rows": 1, "repairs": 2, "disconnects": 0, "hole_min": 0.0,
+                                       "trades": 0, "trades_untimed": 0})
+        self.assertEqual(q["poly"], {"venue": "poly", "markets": 1, "book_rows": 3, "suspect_rows": 1,
+                                     "suspect_top_rows": 1, "repairs": 1, "disconnects": 1, "hole_min": 30.0,
+                                     "trades": 3, "trades_untimed": 1})
+
+    def test_today_ends_at_last_event(self):
+        s = Store(self.tmp.name)
+        s.k(D1, 1000, **KB)
+        s.p(D1, 5000, **PB)
+        rows = self.run_store(s, today=D1)[D1]["pair_quotes"]
+        self.assertEqual(sum(r["dur_ms"] for r in rows), 5000)
 
 
 if __name__ == "__main__":

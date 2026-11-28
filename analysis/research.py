@@ -50,8 +50,8 @@ def _decode_levels(levels):
 def top_changes(con, path):
     """One venue book file reduced to the rows that can change a pair's quote: each market's last row per
     millisecond (several Kalshi deltas can share one), kept when its best YES or NO bid, that bid's size, its
-    suspect flag or its suspect levels differ from the market's previous row; plus every snapshot and REST-repair
-    row, because those follow a reconnect or resync, after which a market counts as current again (as in the
+    suspect flag or its suspect levels differ from the market's previous row; plus every millisecond that holds a
+    snapshot or REST-repair row (even if a delta follows it in that ms), because those follow a reconnect or resync, after which a market counts as current again (as in the
     episodes). Returns dicts in time order (ties in file order): ts_ms, market, source, yb, ys, nb, ns, suspect,
     suspect_levels (list of (side, price) or None)."""
     q = f"""
@@ -60,14 +60,17 @@ def top_changes(con, path):
                  {_levels_col(con, path)} AS suspect_levels, file_row_number AS rn,
                  yes_bids[1].price AS yb, yes_bids[1].size AS ys, no_bids[1].price AS nb, no_bids[1].size AS ns
           FROM read_parquet({_sql_str(path)}, file_row_number = true)),
+        flagged AS (
+          SELECT *, bool_or(source IN ('snapshot', 'rest_repair')) OVER (PARTITION BY market, ts_ms) AS fresh
+          FROM r),
         last_in_ms AS (
-          SELECT * FROM r QUALIFY row_number() OVER (PARTITION BY market, ts_ms ORDER BY rn DESC) = 1),
+          SELECT * FROM flagged QUALIFY row_number() OVER (PARTITION BY market, ts_ms ORDER BY rn DESC) = 1),
         x AS (
           SELECT *, lag(yb) OVER w AS pyb, lag(ys) OVER w AS pys, lag(nb) OVER w AS pnb, lag(ns) OVER w AS pns,
                  lag(suspect) OVER w AS psus, lag(suspect_levels) OVER w AS plev, row_number() OVER w AS k
           FROM last_in_ms WINDOW w AS (PARTITION BY market ORDER BY ts_ms, rn))
         SELECT ts_ms, market, source, yb, ys, nb, ns, suspect, suspect_levels FROM x
-        WHERE k = 1 OR source IN ('snapshot', 'rest_repair')
+        WHERE k = 1 OR fresh
            OR yb IS DISTINCT FROM pyb OR ys IS DISTINCT FROM pys OR nb IS DISTINCT FROM pnb
            OR ns IS DISTINCT FROM pns OR suspect IS DISTINCT FROM psus OR suspect_levels IS DISTINCT FROM plev
         ORDER BY ts_ms, rn"""
@@ -275,3 +278,150 @@ class QuoteBuilder:
         out, self.done = self.done, []
         out.sort(key=lambda r: (r["pair_id"], r["ts_ms"]))
         return [{c: r[c] for c in COLUMNS} for r in out]
+
+
+# ---- the run over days -----------------------------------------------------------------------------
+
+DAY_MS = 86_400_000
+PAIR_FIELDS = ["pair_id", "family", "rule_status", "rule_note", "est_resolution", "kalshi_ticker", "kalshi_question",
+               "kalshi_fee_rate", "kalshi_maker_fee_rate", "poly_market_id", "poly_question", "poly_yes_token",
+               "poly_condition_id", "poly_fee_rate", "poly_maker_fee_rate", "poly_min_order", "tbill_pct"]
+_FLOAT_FIELDS = {"kalshi_fee_rate", "kalshi_maker_fee_rate", "poly_fee_rate", "poly_maker_fee_rate",
+                 "poly_min_order", "tbill_pct"}
+PAIRS_SCHEMA = pa.schema([(f, pa.float64() if f in _FLOAT_FIELDS else pa.string()) for f in PAIR_FIELDS])
+DAILY_QUALITY_SCHEMA = pa.schema(
+    [("venue", pa.string())] + [(c, pa.int64()) for c in ("markets", "book_rows", "suspect_rows",
+                                                          "suspect_top_rows", "repairs", "disconnects")]
+    + [("hole_min", pa.float64()), ("trades", pa.int64()), ("trades_untimed", pa.int64())])
+VENUES = ("kalshi", "poly")
+_COVERAGE_RULES = ("started", "stopped", "disconnected", "market_closed")
+
+
+def _day_start_ms(d):
+    from datetime import datetime, timezone
+    return int(datetime.fromisoformat(d).replace(tzinfo=timezone.utc).timestamp() * 1000)
+
+
+def _pair_row(pair, tbill):
+    row = {}
+    for f in PAIR_FIELDS[:-1]:
+        v = pair.get(f)
+        row[f] = None if v is None else (float(v) if f in _FLOAT_FIELDS else str(v))
+    row["tbill_pct"] = None if tbill is None else float(tbill)
+    return row
+
+
+def _holes(events, venue, day_end):
+    """(disconnects, minutes) for one venue: from each venue disconnect or recorder stop to the next reconnect or
+    start, capped at the end of the day. A recorder that died without a clean stop isn't counted here (its
+    pair_quotes rows still show the hole, from its last book row)."""
+    n, minutes, down_since = 0, 0.0, None
+    for e in events:
+        mine = e["venue"] == venue or e["venue"] == "recorder"
+        if not mine:
+            continue
+        if e["event"] in ("disconnected", "stopped") and down_since is None:
+            n, down_since = n + 1, e["recv_ms"]
+        elif e["event"] in ("connected", "started") and down_since is not None:
+            minutes += (e["recv_ms"] - down_since) / 60_000
+            down_since = None
+    if down_since is not None:
+        minutes += max(day_end - down_since, 0) / 60_000
+    return n, round(minutes, 2)
+
+
+def _quality(data, d, events, day_end):
+    out = []
+    for venue in VENUES:
+        q = {"venue": venue, "markets": 0, "book_rows": 0, "suspect_rows": 0, "suspect_top_rows": 0, "repairs": 0}
+        rest_repairs = 0
+        for _, path in data.files("books", d, venue=venue):
+            c = book_counts(data.con, path)
+            for k in ("markets", "book_rows", "suspect_rows"):
+                q[k] += c[k]
+            q["suspect_top_rows"] += sum(top_suspect(venue, t) for t in c["suspect_tops"])
+            rest_repairs += c["rest_repairs"]
+        q["repairs"] = (sum(1 for e in events if e["venue"] == "kalshi" and e["event"] == "resync")
+                        if venue == "kalshi" else rest_repairs)
+        q["disconnects"], q["hole_min"] = _holes(events, venue, day_end)
+        q["trades"] = q["trades_untimed"] = 0
+        for _, path in data.files("trades", d, venue=venue):
+            n, untimed = data.con.execute(f"SELECT count(*), count(*) FILTER (WHERE recv_ms IS NULL) "
+                                          f"FROM read_parquet({_sql_str(path)})").fetchall()[0]
+            q["trades"] += n
+            q["trades_untimed"] += untimed
+        out.append(q)
+    return out
+
+
+def _ticks(data, d):
+    """Both venues' top_changes rows for day d, grouped by millisecond: yields (ms, [(venue, market, top)])."""
+    rows = []
+    for order, venue in enumerate(VENUES):
+        for _, path in data.files("books", d, venue=venue):
+            rows += [(r["ts_ms"], order, i, venue, r) for i, r in enumerate(top_changes(data.con, path))]
+    rows.sort(key=lambda x: x[:3])
+    cur, group = None, []
+    for ms, _, _, venue, r in rows:
+        if ms != cur and group:
+            yield cur, group
+            group = []
+        cur = ms
+        group.append((venue, r["market"], r))
+    if group:
+        yield cur, group
+
+
+def run_research(data, from_date=None, to_date=None, seed=None, today=None, log=print):
+    """The research tables for each live day in the range: {date: {"pair_quotes", "pairs", "daily_quality"}}.
+
+    Consecutive days carry their state across midnight; the first day starts from seed (the previous day's last
+    pair_quotes row per pair) if given, else empty. A day after a missing day starts empty. A complete day's rows
+    run to midnight; today's (d >= today, UTC) run to its last event."""
+    import heapq
+    from datetime import datetime, timezone
+    today = today or datetime.now(timezone.utc).date().isoformat()
+    dates = [d for d in data.dates("books") if (not from_date or d >= from_date) and (not to_date or d <= to_date)]
+    result, builder, prev, last_ms = {}, None, None, None
+    for d in dates:
+        if replay.era(data, d) == "legacy":
+            log(f"{d}: polling-era data, skipped (research tables cover live days only)")
+            continue
+        pairs, used = data.pairs(d)
+        start = _day_start_ms(d)
+        end = start + DAY_MS
+        if builder is not None and prev is not None and _day_start_ms(prev) + DAY_MS == start:
+            builder.midnight(start, pairs)
+        else:
+            builder = QuoteBuilder(pairs, start, seed=seed if builder is None else None)
+            last_ms = None
+        all_events = replay.coverage(data, d)
+        events = [(e["recv_ms"], 0, i, e) for i, e in enumerate(all_events) if e["event"] in _COVERAGE_RULES]
+        ticks = ((ms, 1, 0, group) for ms, group in _ticks(data, d))
+        down, last_event = False, start
+        for ms, kind, _, item in heapq.merge(events, ticks, key=lambda x: (x[0], x[1], x[2])):
+            last_event = max(last_event, ms)
+            if kind == 1:
+                builder.apply(ms, item)
+                last_ms = ms
+                continue
+            e = item
+            if e["venue"] == "recorder" and e["event"] == "stopped":
+                builder.hole_all(ms)
+                down = True
+            elif e["venue"] == "recorder" and e["event"] == "started":
+                if not down and last_ms is not None:          # started without a stop: died after its last row
+                    builder.hole_all(max(last_ms, start))
+                builder.hole_all(ms)
+                down = False
+            elif e["event"] == "disconnected" and e["venue"] in VENUES:
+                builder.invalidate_venue(ms, e["venue"])
+            elif e["event"] == "market_closed" and e["venue"] in VENUES:
+                builder.invalidate_market(ms, e["venue"], e.get("market") or e.get("token"))
+        rows = builder.finish(end if d < today else last_event)
+        tbill = data.tbill(d)[0]
+        result[d] = {"pair_quotes": rows, "pairs": [_pair_row(p, tbill) for p in pairs],
+                     "daily_quality": _quality(data, d, all_events, end)}
+        log(f"{d}: {len(rows)} pair_quotes rows for {len(pairs)} pairs ({used})")
+        prev = d
+    return result
