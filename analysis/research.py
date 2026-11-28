@@ -12,14 +12,34 @@ Live days only (Nov 16 on): the Nov 9-12 polling days stay in the episodes.
 
     python -m analysis.run research --from 2026-11-16 --to 2026-11-27 [--source ...] [--out DIR] [--check]
 """
-from analysis import replay
+import collections
+
+import pyarrow as pa
+
+from analysis import economics, replay  # also puts Vihaan's modules on the import path
+from edge import asks_from_opposite_bids, taker_fee, walk  # noqa: E402  (unchanged fee and depth-walk math)
 
 _LEVELS_TYPE = "STRUCT(side VARCHAR, price DOUBLE)[]"
 
 
+def _sql_str(s):
+    return "'" + s.replace("'", "''") + "'"
+DIRECTIONS = ("pyes_kno", "pno_kyes")      # P_YES+K_NO and P_NO+K_YES, as in the episodes
+
+PAIR_QUOTES_SCHEMA = pa.schema(
+    [("pair_id", pa.string()), ("ts_ms", pa.int64()), ("dur_ms", pa.int64()), ("covered", pa.bool_()),
+     ("changed_venue", pa.string())]
+    + [(f"{v}_{s}", pa.float64()) for v in ("k", "p") for s in ("yes_bid", "yes_size", "no_bid", "no_size")]
+    + [(f"gap_{d}_c", pa.float64()) for d in DIRECTIONS] + [(f"size_{d}", pa.float64()) for d in DIRECTIONS]
+    + [(f"tradable_{d}", pa.bool_()) for d in DIRECTIONS] + [(f"ann_{d}_pct", pa.float64()) for d in DIRECTIONS]
+    + [("k_age_ms", pa.int64()), ("p_age_ms", pa.int64()), ("suspect", pa.bool_())])
+COLUMNS = PAIR_QUOTES_SCHEMA.names
+VALUE_COLUMNS = COLUMNS[5:]                # empty on a coverage-hole row
+
+
 def _levels_col(con, path):
     """suspect_levels if the file has it (live files), else a typed NULL (migrated legacy files)."""
-    cols = {c[0] for c in con.execute(f"SELECT name FROM parquet_schema({replay._sql_str(path)})").fetchall()}
+    cols = {c[0] for c in con.execute(f"SELECT name FROM parquet_schema({_sql_str(path)})").fetchall()}
     return "suspect_levels" if "suspect_levels" in cols else f"NULL::{_LEVELS_TYPE}"
 
 
@@ -39,7 +59,7 @@ def top_changes(con, path):
           SELECT ts_ms, market, source, coalesce(suspect, false) AS suspect,
                  {_levels_col(con, path)} AS suspect_levels, file_row_number AS rn,
                  yes_bids[1].price AS yb, yes_bids[1].size AS ys, no_bids[1].price AS nb, no_bids[1].size AS ns
-          FROM read_parquet({replay._sql_str(path)}, file_row_number = true)),
+          FROM read_parquet({_sql_str(path)}, file_row_number = true)),
         last_in_ms AS (
           SELECT * FROM r QUALIFY row_number() OVER (PARTITION BY market, ts_ms ORDER BY rn DESC) = 1),
         x AS (
@@ -62,7 +82,7 @@ def book_counts(con, path):
     """Counts for daily_quality from one venue book file: book_rows, suspect_rows, markets, rest_repairs, and
     suspect_tops (each suspect row's best bids and marked levels, to decide in Python whether the best level
     itself was marked; suspect rows are about 1% of Polymarket rows)."""
-    p = replay._sql_str(path)
+    p = _sql_str(path)
     rows, suspect, markets, repairs = con.execute(
         f"SELECT count(*), count(*) FILTER (WHERE suspect), count(DISTINCT market), "
         f"count(*) FILTER (WHERE source = 'rest_repair') FROM read_parquet({p})").fetchall()[0]
@@ -72,3 +92,186 @@ def book_counts(con, path):
                 f"FROM read_parquet({p}) WHERE suspect").fetchall()]
     return {"book_rows": rows, "suspect_rows": suspect, "markets": markets, "rest_repairs": repairs,
             "suspect_tops": tops}
+
+
+# ---- one pair's quote ------------------------------------------------------------------------------
+
+def quote_values(pair, kalshi_top, poly_top, ts_ms):
+    """Gap, size, tradable flag and return per year in both directions, from each venue's best bids.
+
+    gap_<d>_c       edge.walk's top edge at the best prices: $1 minus both best offers minus both taker fees,
+                    in cents per contract
+    size_<d>        contracts at those prices (the smaller of the two best sizes)
+    tradable_<d>    buying that size profits after Kalshi's fee round-up per order and meets Polymarket's minimum
+    ann_<d>_pct     gap / (both offers + fees), annualized to est_resolution; empty unless the gap is positive
+    A missing bid on either leg leaves that direction empty (tradable False)."""
+    legs = {"pyes_kno": (poly_top.get("nb"), poly_top.get("ns"), kalshi_top.get("yb"), kalshi_top.get("ys")),
+            "pno_kyes": (poly_top.get("yb"), poly_top.get("ys"), kalshi_top.get("nb"), kalshi_top.get("ns"))}
+    pr, kr = pair["poly_fee_rate"], pair["kalshi_fee_rate"]
+    out = {}
+    for d, (p_bid, p_size, k_bid, k_size) in legs.items():
+        if None in (p_bid, p_size, k_bid, k_size):
+            out.update({f"gap_{d}_c": None, f"size_{d}": None, f"tradable_{d}": False, f"ann_{d}_pct": None})
+            continue
+        poly_asks = asks_from_opposite_bids([(p_bid, p_size)])
+        kalshi_asks = asks_from_opposite_bids([(k_bid, k_size)])
+        fill = walk(poly_asks, kalshi_asks, pr, kr, poly_min_size=pair.get("poly_min_order") or 0.0)
+        ann = None
+        if fill.top_edge > 0 and pair.get("est_resolution"):
+            pp, kp = poly_asks[0][0], kalshi_asks[0][0]
+            cost = pp + kp + taker_fee(pr, pp) + taker_fee(kr, kp)
+            a = economics.annualize(fill.top_edge / cost, ts_ms, pair["est_resolution"])
+            ann = None if a is None else round(a * 100, 2)
+        out.update({f"gap_{d}_c": round(fill.top_edge * 100, 4), f"size_{d}": min(p_size, k_size),
+                    f"tradable_{d}": bool(fill.size > 0 and fill.profit > 0), f"ann_{d}_pct": ann})
+    return out
+
+
+def top_suspect(venue, top):
+    """True if a market's best level may be wrong: any suspect Kalshi row (levels unknown); a suspect Polymarket
+    row with unknown levels, or with a marked level at or above the best bid on its side (the true best may differ).
+    The episodes apply the same rule to every level a walk used (episodes.walk_uncertain)."""
+    if not top.get("suspect"):
+        return False
+    if venue == "kalshi" or top.get("suspect_levels") is None:
+        return True
+    for side, price in top["suspect_levels"]:
+        best = top.get("yb") if side == "yes" else top.get("nb")
+        if best is None or price >= best - 1e-9:
+            return True
+    return False
+
+
+# ---- the pair_quotes builder -----------------------------------------------------------------------
+
+class QuoteBuilder:
+    """Turns time-ordered market updates and coverage changes into pair_quotes rows.
+
+    A pair is covered while both of its markets are current: a market becomes current with its next update and
+    stops being current at a coverage hole (the episodes' rules). Each pair always has exactly one open row; a
+    new row opens when the pair's state (covered, both venues' best bids and sizes, suspect) changes, and the
+    previous row's dur_ms runs to that moment. Rows of zero length are dropped. changed_venue names the venue
+    whose update changed the state (Kalshi if both did in the same ms); it is empty on a hole, on the row where
+    coverage resumes, and on a midnight split. Ages restart when a market becomes current again (its price
+    during a hole is unknown)."""
+
+    def __init__(self, pairs, day_start_ms, seed=None):
+        self.tops, self.price_ms, self.valid = {}, {}, set()
+        self.open, self.state, self.done = {}, {}, []
+        self._set_pairs(pairs)
+        if seed:
+            self._seed(seed)
+        self.midnight(day_start_ms, pairs)
+
+    @staticmethod
+    def _keys(pair):
+        return ("kalshi", pair["kalshi_ticker"]), ("poly", pair["poly_yes_token"])
+
+    def _set_pairs(self, pairs):
+        self.pairs = {p["pair_id"]: p for p in pairs}
+        self.by_market = collections.defaultdict(list)
+        for p in pairs:
+            for key in self._keys(p):
+                self.by_market[key].append(p)
+
+    def _seed(self, rows):
+        """Restore the end of the previous day from its pair_quotes rows (each pair's last row)."""
+        for r in rows:
+            pair = self.pairs.get(r["pair_id"])
+            if pair is None or not r.get("covered"):
+                continue
+            for (venue, market), prefix, age in zip(self._keys(pair), ("k", "p"), ("k_age_ms", "p_age_ms")):
+                key = (venue, market)
+                was_suspect = self.tops.get(key, {}).get("suspect", False)
+                self.tops[key] = {"yb": r[f"{prefix}_yes_bid"], "ys": r[f"{prefix}_yes_size"],
+                                  "nb": r[f"{prefix}_no_bid"], "ns": r[f"{prefix}_no_size"],
+                                  "suspect": bool(r.get("suspect")) or was_suspect, "suspect_levels": None}
+                self.price_ms[key] = r["ts_ms"] - r[age]
+                self.valid.add(key)
+
+    def _make(self, pair, ms, changed):
+        kk, pk = self._keys(pair)
+        covered = kk in self.valid and pk in self.valid
+        row = {"pair_id": pair["pair_id"], "ts_ms": ms, "dur_ms": None, "covered": covered,
+               "changed_venue": changed if covered else None}
+        if not covered:
+            row.update({c: None for c in VALUE_COLUMNS})
+            return row, (False,)
+        kt, pt = self.tops[kk], self.tops[pk]
+        suspect = top_suspect("kalshi", kt) or top_suspect("poly", pt)
+        for prefix, t in (("k", kt), ("p", pt)):
+            row.update({f"{prefix}_yes_bid": t["yb"], f"{prefix}_yes_size": t["ys"],
+                        f"{prefix}_no_bid": t["nb"], f"{prefix}_no_size": t["ns"]})
+        row.update(quote_values(pair, kt, pt, ms))
+        row.update(k_age_ms=ms - self.price_ms[kk], p_age_ms=ms - self.price_ms[pk], suspect=suspect)
+        return row, (True, kt["yb"], kt["ys"], kt["nb"], kt["ns"], pt["yb"], pt["ys"], pt["nb"], pt["ns"], suspect)
+
+    def _close(self, pid, ms):
+        row = self.open.pop(pid, None)
+        if row is not None:
+            row["dur_ms"] = ms - row["ts_ms"]
+            if row["dur_ms"] > 0:
+                self.done.append(row)
+
+    def _refresh(self, ms, pids, changed=None):
+        for pid in pids:
+            pair = self.pairs.get(pid)
+            if pair is None:
+                continue
+            row, state = self._make(pair, ms, (changed or {}).get(pid))
+            if state == self.state.get(pid):
+                continue
+            prev = self.open.get(pid)
+            if prev is not None and not prev["covered"]:
+                row["changed_venue"] = None            # coverage resumes: not a price move
+            self._close(pid, ms)
+            self.open[pid], self.state[pid] = row, state
+
+    def apply(self, ms, updates):
+        """Updates received in one millisecond: [(venue, market, top)], top as from top_changes."""
+        changed = {}
+        for venue, market, t in updates:
+            key = (venue, market)
+            old = self.tops.get(key)
+            if old is None or key not in self.valid or (old["yb"], old["nb"]) != (t["yb"], t["nb"]):
+                self.price_ms[key] = ms
+            self.tops[key] = t
+            self.valid.add(key)
+            for p in self.by_market.get(key, []):
+                pid = p["pair_id"]
+                changed[pid] = "kalshi" if "kalshi" in (venue, changed.get(pid)) else venue
+        self._refresh(ms, list(changed), changed)
+
+    def invalidate_venue(self, ms, venue):
+        """A venue's feed disconnected: none of its books are current until each market updates again."""
+        self.valid = {k for k in self.valid if k[0] != venue}
+        self._refresh(ms, {p["pair_id"] for k, ps in self.by_market.items() if k[0] == venue for p in ps})
+
+    def invalidate_market(self, ms, venue, market):
+        """One market closed (or otherwise stopped being current)."""
+        self.valid.discard((venue, market))
+        self._refresh(ms, {p["pair_id"] for p in self.by_market.get((venue, market), [])})
+
+    def hole_all(self, ms):
+        """The recorder stopped (or died): nothing is current."""
+        self.valid.clear()
+        self._refresh(ms, list(self.pairs))
+
+    def midnight(self, day_start_ms, pairs):
+        """Start a day: close any open rows, take the day's pairs, and open each pair's row at the day start
+        from the current state (changed_venue empty)."""
+        for pid in list(self.open):
+            self._close(pid, day_start_ms)
+        self.state.clear()
+        self._set_pairs(pairs)
+        for pid, pair in self.pairs.items():
+            self.open[pid], self.state[pid] = self._make(pair, day_start_ms, None)
+
+    def finish(self, end_ms):
+        """Close every open row at end_ms and return the finished rows (sorted by pair, then time)."""
+        for pid in list(self.open):
+            self._close(pid, end_ms)
+        self.state.clear()
+        out, self.done = self.done, []
+        out.sort(key=lambda r: (r["pair_id"], r["ts_ms"]))
+        return [{c: r[c] for c in COLUMNS} for r in out]
