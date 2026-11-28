@@ -275,7 +275,7 @@ access) answer the research questions in [docs/RESEARCH_QUESTIONS.md](docs/RESEA
 web page, in a **guided mode** (pick a question, set filters, see a table) and a **SQL mode**, which complement each other:
 the guided mode shows the SQL it runs, so users can learn it; the SQL mode offers guidance and a plain-English assistant.
 Each stage gets a short design for Binoy's approval and is checked before the next starts.
-- [ ] 3.F Research tables (`analysis/research.py`; laptop first). Replaces the planned separate `gaps`, `leadlag` and `stale` tables:
+- [~] 3.F Research tables (`analysis/research.py`; laptop first). Design approved 2026-11-28: [docs/RESEARCH_PAGE_DESIGN.md](docs/RESEARCH_PAGE_DESIGN.md) §3; plan: [docs/superpowers/plans/2026-11-28-research-tables.md](docs/superpowers/plans/2026-11-28-research-tables.md). Replaces the planned separate `gaps`, `leadlag` and `stale` tables:
   - `pair_quotes`: one row per pair each time either venue's best price or its size changes: both venues' best bids and sizes (YES and NO), the gap after fees per contract for both directions, the size at those prices, ms since each venue's best price last changed, return per year (exact columns in the 3.F design)
   - `pairs` as a table (from `ref/pairs/date=D/pairs.jsonl`)
   - `daily_quality`: per day and venue, hours covered, coverage holes and restarts, suspect share, untimed trades (so Q9 doesn't read the books)
@@ -287,6 +287,8 @@ Each stage gets a short design for Binoy's approval and is checked before the ne
   - after compaction, build yesterday's `pair_quotes`, episodes, maker fills (baseline and live), `daily_quality` and `pairs` → `curated/results/<table>/date=D/part-0.parquet`, listed in the manifest
   - Glue tables (partition projection) for the new tables; new columns `books.suspect_levels`, `trades.recv_ms`, `trades.tx_hash`
   - backfill from Nov 16
+  - install DuckDB on the server (today it is a laptop-only dependency in `requirements-dev.txt`; 3.F's SQL step needs it)
+  - the episodes and maker models start each run with no books; a nightly one-day run must seed from the previous day's end state (as `pair_quotes` does), or quiet markets stay "unknown" until their first change of the day
   - **risk: memory.** Server (2026-11-28): 910 MB total, ~520 MB available, 445 MB of swap in use; the live maker model peaked at 1.5 GB on the laptop for two days. Measure on the server; if it doesn't fit, bring options to Binoy (decision of 2026-11-17)
 - [ ] 3.H Query library
   - the 10 research questions as SQL, each with: question, why it matters, what one row is, columns, filters (parameters), caveats, engines
@@ -530,6 +532,7 @@ Goal: a **separate agent** that periodically compares Kalshi and Polymarket and 
 | 2026-11-28 | Engines: both browser DuckDB and Athena wherever possible; browser by default; switch to Athena when the query and its data would likely exhaust browser memory or crash the tab | Binoy |
 | 2026-11-28 | Plain-English assistant (English question → SQL + explanation) is **required**, planned now | Binoy |
 | 2026-11-28 | Order: the assistant (3.K) before the researcher guide (3.L), so the guide covers it | Claude's proposal, for Binoy to confirm |
+| 2026-11-28 | 3.F design: D1 gap after fees = `edge.py` top edge + size at the best prices + tradable flag (Kalshi round-up, Polymarket minimum); D2 live days only; D3 build SQL first, then Python. Claude's choices agreed: `dur_ms` per row, hole rows, midnight split, age = time since the best price changed, return per year arbitrage only, wide layout | Binoy |
 | 2026-11-28 | **Working principle:** present substantial decision points with options, trade-offs and a recommendation, and report design and implementation choices in detail with their rationale | Binoy |
 
 ## Open questions
