@@ -2,6 +2,7 @@
 
     .venv/bin/python -m unittest tests.test_research -v
 """
+import contextlib
 import io
 import json
 import os
@@ -372,6 +373,60 @@ class RunResearchTest(unittest.TestCase):
         s.p(D1, 5000, **PB)
         rows = self.run_store(s, today=D1)[D1]["pair_quotes"]
         self.assertEqual(sum(r["dur_ms"] for r in rows), 5000)
+
+
+class OutputAndCheckTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store_dir = os.path.join(self.tmp.name, "store")
+        self.out = os.path.join(self.tmp.name, "out")
+
+    def data(self):
+        from analysis.data import open_data
+        return open_data(self.store_dir)
+
+    def two_days(self):
+        s = Store(self.store_dir, days=(D1, D2))
+        s.k(D1, 1000, **KB)
+        s.p(D1, 2000, **PB)
+        s.k(D1, 9000, yes=[(0.53, 10)], no=[(0.4, 10)])
+        s.p(D2, 5000, yes=[(0.47, 10)], no=[(0.5, 10)])
+        return s.finish()
+
+    def test_write_and_seed_roundtrip(self):
+        self.two_days()
+        both = research.run_research(self.data(), today="2026-12-31", log=QUIET)
+        research.write_tables(self.out, {D1: both[D1]})
+        seed = research.load_seed(self.out, D2)
+        self.assertEqual([r["pair_id"] for r in seed], ["P"])
+        alone = research.run_research(self.data(), from_date=D2, to_date=D2, seed=seed, today="2026-12-31", log=QUIET)
+        self.assertEqual(alone[D2]["pair_quotes"], both[D2]["pair_quotes"])
+        self.assertIsNone(research.load_seed(self.out, D1))
+
+    def test_check_against_episodes_clean(self):
+        from analysis.episodes import Run
+        s = Store(self.store_dir)
+        s.k(D1, 1000, yes=[(0.5, 10)], no=[(0.4, 10)])
+        s.p(D1, 2000, yes=[(0.3, 10)], no=[(0.6, 10)])       # YES on Polymarket at 0.40 + NO on Kalshi at 0.50
+        s.p(D1, 5000, yes=[(0.3, 10)], no=[(0.4, 10)])       # gap gone
+        s.finish()
+        data = self.data()
+        quotes = research.run_research(data, today="2026-12-31", log=QUIET)[D1]["pair_quotes"]
+        run = Run(data, log=QUIET)
+        run.run([D1])
+        got = research.check_against_episodes(quotes, run.tracker.done)
+        self.assertEqual({k: got[k] for k in ("episodes", "outside_episode", "start_without_gap")},
+                         {"episodes": 1, "outside_episode": 0, "start_without_gap": 0})
+        self.assertEqual(got["tradable_rows"], 1)
+
+    def test_cli_research_writes_partitions(self):
+        from analysis import run as run_cli
+        self.two_days()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            run_cli.main(["research", "--source", self.store_dir, "--from", D1, "--to", D1, "--out", self.out])
+        for table in ("pair_quotes", "pairs", "daily_quality"):
+            self.assertTrue(os.path.exists(os.path.join(self.out, "research", table, f"date={D1}", "part-0.parquet")))
 
 
 if __name__ == "__main__":

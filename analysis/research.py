@@ -425,3 +425,109 @@ def run_research(data, from_date=None, to_date=None, seed=None, today=None, log=
         log(f"{d}: {len(rows)} pair_quotes rows for {len(pairs)} pairs ({used})")
         prev = d
     return result
+
+
+# ---- output, seeding, checks -----------------------------------------------------------------------
+
+SCHEMAS = {"pair_quotes": PAIR_QUOTES_SCHEMA, "pairs": PAIRS_SCHEMA, "daily_quality": DAILY_QUALITY_SCHEMA}
+BASKET_DIRECTION = {"P_YES+K_NO": "pyes_kno", "P_NO+K_YES": "pno_kyes"}
+
+
+def _table_path(out_dir, table, d):
+    import os
+    return os.path.join(out_dir, "research", table, f"date={d}", "part-0.parquet")
+
+
+def write_tables(out_dir, result):
+    """Write each day's tables as <out>/research/<table>/date=D/part-0.parquet (zstd). Returns the paths."""
+    import os
+    import pyarrow.parquet as pq
+    paths = []
+    for d, tables in sorted(result.items()):
+        for table, schema in SCHEMAS.items():
+            path = _table_path(out_dir, table, d)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            pq.write_table(pa.Table.from_pylist(tables[table], schema=schema), path, compression="zstd")
+            paths.append(path)
+    return paths
+
+
+def load_seed(out_dir, d):
+    """Each pair's last pair_quotes row from the day before d, if that day was written to out_dir; else None."""
+    import os
+    from datetime import date, timedelta
+    import pyarrow.parquet as pq
+    path = _table_path(out_dir, "pair_quotes", (date.fromisoformat(d) - timedelta(days=1)).isoformat())
+    if not os.path.exists(path):
+        return None
+    last = {}
+    for r in pq.read_table(path).to_pylist():
+        if r["pair_id"] not in last or r["ts_ms"] > last[r["pair_id"]]["ts_ms"]:
+            last[r["pair_id"]] = r
+    return [last[k] for k in sorted(last)]
+
+
+def check_against_episodes(quote_rows, episodes):
+    """Consistency with the episodes over the same days (design §3.5). episodes: episodes.Run.tracker.done.
+
+    outside_episode     tradable-at-top rows (covered, tradable in a direction) whose start isn't inside an
+                        episode of the same pair and direction; expected 0
+    start_without_gap   live episodes whose start isn't covered by a row with a positive gap in that direction;
+                        expected 0
+    (An episode can exist without a tradable top row: deeper levels can add size the top alone lacks.)"""
+    import bisect
+    eps = collections.defaultdict(list)
+    for ep in episodes:
+        if ep.get("live", True):
+            eps[(ep["pair"]["pair_id"], BASKET_DIRECTION[ep["basket"]])].append((ep["start"], ep["end"]))
+    for v in eps.values():
+        v.sort()
+    rows = collections.defaultdict(list)
+    for r in quote_rows:
+        rows[r["pair_id"]].append(r)
+    for v in rows.values():
+        v.sort(key=lambda r: r["ts_ms"])
+    out = {"episodes": sum(len(v) for v in eps.values()), "tradable_rows": 0, "outside_episode": 0,
+           "start_without_gap": 0, "examples": []}
+    for pid, prs in rows.items():
+        for r in prs:
+            for d in DIRECTIONS:
+                if not (r["covered"] and r[f"tradable_{d}"]):
+                    continue
+                out["tradable_rows"] += 1
+                spans = eps.get((pid, d), [])
+                i = bisect.bisect_right(spans, (r["ts_ms"], float("inf"))) - 1
+                if i < 0 or not (spans[i][0] <= r["ts_ms"] <= spans[i][1]):
+                    out["outside_episode"] += 1
+                    out["examples"].append(("outside_episode", pid, d, r["ts_ms"]))
+    for (pid, d), spans in eps.items():
+        prs = rows.get(pid, [])
+        starts = [r["ts_ms"] for r in prs]
+        for start, _ in spans:
+            i = bisect.bisect_right(starts, start) - 1
+            r = prs[i] if i >= 0 else None
+            ok = (r is not None and start < r["ts_ms"] + r["dur_ms"] and r["covered"]
+                  and (r[f"gap_{d}_c"] or 0) > 0)
+            if not ok:
+                out["start_without_gap"] += 1
+                out["examples"].append(("start_without_gap", pid, d, start))
+    out["examples"] = out["examples"][:20]
+    return out
+
+
+def summary(result, paths=()):
+    """Per day: rows, size written, covered pair-hours, and the share of covered time with a positive gap after
+    fees and with a tradable gap, in either direction."""
+    import os
+    size = collections.Counter()
+    for p in paths:
+        size[p.split("date=")[1][:10]] += os.path.getsize(p)
+    lines = ["date        rows     MB  covered pair-h  gap>0 %  tradable %"]
+    for d, t in sorted(result.items()):
+        rows = t["pair_quotes"]
+        cov = sum(r["dur_ms"] for r in rows if r["covered"])
+        pos = sum(r["dur_ms"] for r in rows if r["covered"] and max(r["gap_pyes_kno_c"] or -1, r["gap_pno_kyes_c"] or -1) > 0)
+        trd = sum(r["dur_ms"] for r in rows if r["covered"] and (r["tradable_pyes_kno"] or r["tradable_pno_kyes"]))
+        pct = (lambda x: f"{100 * x / cov:8.2f}") if cov else (lambda x: "       -")
+        lines.append(f"{d} {len(rows):8d} {size[d] / 1e6:6.2f} {cov / 3.6e6:15.1f} {pct(pos)} {pct(trd)}")
+    return lines

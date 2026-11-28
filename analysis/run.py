@@ -6,6 +6,7 @@
     python -m analysis.run maker-baseline --from 2026-11-16           # Vihaan's maker model, unchanged, as a baseline
     python -m analysis.run maker-live --from 2026-11-16               # live maker model, beside the baseline
     python -m analysis.run fee-check --live                           # pairs-file fees vs the venues' published fees
+    python -m analysis.run research --from 2026-11-16 --to 2026-11-27 [--check]   # research tables (live days)
 
 Writes <out>/episodes.csv (and .parquet) and prints a summary. Sources: a web address (with PMA_PASSWORD),
 s3://bucket, or a local store directory; remote files are cached locally (see analysis/data.py).
@@ -19,7 +20,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from analysis import episodes, feecheck, maker_baseline, maker_live  # noqa: E402
+from analysis import episodes, feecheck, maker_baseline, maker_live, research  # noqa: E402
 from analysis.data import open_data  # noqa: E402
 
 
@@ -76,6 +77,24 @@ def cmd_maker_live(args):
     print(f"\nWritten to {base}.csv")
 
 
+def cmd_research(args):
+    log = lambda s: print(s, file=sys.stderr, flush=True)  # noqa: E731
+    data = open_data(args.source, None, args.from_date, args.to_date, args.cache)
+    # --check compares with the episodes, which start each run with no books, so it starts empty too.
+    seed = None if args.check or not args.from_date else research.load_seed(args.out, args.from_date)
+    if seed:
+        log(f"starting from the previous day's last rows ({len(seed)} pairs)")
+    result = research.run_research(data, args.from_date, args.to_date, seed=seed, log=log)
+    paths = research.write_tables(args.out, result)
+    print("\n".join(research.summary(result, paths)))
+    if args.check and result:
+        run = episodes.Run(data, log=log)
+        run.run(sorted(result))
+        quotes = [r for t in result.values() for r in t["pair_quotes"]]
+        print("\ncheck against the episodes:", research.check_against_episodes(quotes, run.tracker.done))
+    print(f"\nWritten under {os.path.join(args.out, 'research')}")
+
+
 def cmd_fee_check(args):
     from datetime import datetime, timezone
     d = args.date or datetime.now(timezone.utc).date().isoformat()
@@ -94,7 +113,8 @@ def main(argv=None):
     m = sub.add_parser("maker-baseline", help="Vihaan's maker simulation, unchanged, as a baseline")
     lv = sub.add_parser("maker-live", help="live maker model (queue tracking, latency, markouts, caps)")
     f = sub.add_parser("fee-check", help="compare pairs-file fees with the venues' published fees")
-    for p in (e, m, lv, f):
+    rs = sub.add_parser("research", help="research tables: pair_quotes, pairs, daily_quality (live days)")
+    for p in (e, m, lv, f, rs):
         p.add_argument("--source", help="web address, s3://bucket or local store (default: PMA_URL)")
         p.add_argument("--from", dest="from_date", help="first date, YYYY-MM-DD")
         p.add_argument("--to", dest="to_date", help="last date, YYYY-MM-DD")
@@ -120,9 +140,10 @@ def main(argv=None):
     lv.add_argument("--no-baseline", action="store_true", help="skip running Vihaan's baseline alongside")
     f.add_argument("--date", help="day whose pairs and snapshot to check (default today, UTC)")
     f.add_argument("--live", action="store_true", help="fetch the venues' current records instead of the snapshot")
+    rs.add_argument("--check", action="store_true", help="also run the episodes and check the two agree")
     args = ap.parse_args(argv)
     {"episodes": cmd_episodes, "maker-baseline": cmd_maker_baseline, "maker-live": cmd_maker_live,
-     "fee-check": cmd_fee_check}[args.command](args)
+     "fee-check": cmd_fee_check, "research": cmd_research}[args.command](args)
 
 
 if __name__ == "__main__":
