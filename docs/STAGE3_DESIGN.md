@@ -107,6 +107,11 @@ S3 curated/ + ref/  ──(DuckDB: local dir | s3:// | https + cache)──▶  
 
 ### 3.6 Research tables (`analysis/research.py`)
 
+> **Revised 2026-11-28** (Binoy): one `pair_quotes` table plus library queries replaces the three tables below, and a
+> research page with guided and SQL modes and a plain-English assistant is added. See the 3.F–3.N breakdown in
+> [TASKS.md](../TASKS.md) and the research questions in [RESEARCH_QUESTIONS.md](RESEARCH_QUESTIONS.md). The text below
+> is the original plan, kept for reference.
+
 - **gaps:** per pair, per second in which either book changed, the best-price gap after fees for both hedge directions, plus the size at that price. Unchanged seconds are implied (carry the last value forward), which keeps the table small.
 - **leadlag:** per pair per day:
   - which venue's best price moved first, and how often the other followed within 1 s / 10 s
@@ -166,7 +171,14 @@ writes CSV and Parquet locally. Once the port reproduces the legacy results, the
 3. **3.C** Replay engine + episodes port + **legacy episode reproduction**
 4. **3.D** Legacy maker mode + **legacy maker reproduction**
 5. **3.E** Live maker model (queue tracking, hedge latency, markouts, caps)
-6. **3.F** Research: latency sensitivity, gaps, lead-lag, stale quotes
-7. **3.G** Nightly analysis + results tables + Glue + query-page examples
-8. **3.H** Daily report page
-9. **3.I** Move the old analyzer scripts to `deprecated/`; update the docs
+6. **3.F** Research tables (`pair_quotes`, `pairs`, `daily_quality`). Latency sensitivity is already in the episodes (3.C)
+7. **3.G** Nightly publishing on EC2: results tables, Glue, backfill, server memory check
+8. **3.H** Query library: the research questions as explained SQL, both engines where possible
+9. **3.I** Research page: guided mode and SQL mode
+10. **3.J** SQL-mode guidance
+11. **3.K** Plain-English assistant (required)
+12. **3.L** Researcher guide
+13. **3.M** Pair explorer and daily report page
+14. **3.N** Move the old analyzer scripts to `deprecated/`; update the docs
+
+(Steps 6–14 revised 2026-11-28; details in [TASKS.md](../TASKS.md).)

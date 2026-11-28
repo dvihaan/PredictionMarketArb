@@ -241,7 +241,8 @@ Status legend: `[ ]` not started · `[~]` in progress · `[x]` done · `[?]` blo
     - [x] Binoy deployed `4b7579f` (2026-11-18 17:23 UTC). On the server, under the compaction lock (`pma-backfill`, ~10 min CPU): re-fetched Nov 16–18 (1,773 / 1,678 / 1,338 trades), rebuilt Nov 16–17 and today (today's Polymarket trades table started empty first)
     - [x] checked: every Polymarket trade from Nov 16 00:00 to the fetch (4,789) is stored, all with a hash, no duplicates. The live poll since the restart caught 43 of 43, none written twice
     - receive times since recording began, by token: YES-token trades 83% (Nov 16, first hours), 98.9% (Nov 17), 100% (Nov 18); NO-token trades 0% (not subscribed). NO-token trades are 25% of Nov 17's trades and 49% of Nov 18's, so overall 74% and 51% are timed
-    - [ ] re-run the live maker model on the complete trades
+    - [x] re-run the live maker model on the complete trades (results under 3.E)
+    - [x] nightly re-fetch verified (2026-11-28): every nightly run Nov 19–28 re-fetched the previous day (1,171–3,367 Polymarket trades) and finished in ~7 min (4–5.5 min CPU); recorder up since Nov 18 17:23 UTC; all alarms OK
 - [~] 3.E `analysis/maker_live.py` (scope confirmed by Binoy, 2026-11-17; modelling decisions in the log; `python -m analysis.run maker-live`):
   - joins the best bid only
   - queue tracking (`--cancel-model pessimistic|pro-rata`)
@@ -269,14 +270,41 @@ Status legend: `[ ]` not started · `[~]` in progress · `[x]` done · `[?]` blo
     - Polymarket as maker: 3 → 21 fills, $0.49 → $3.95, 0.39 c per contract, 9.7%/yr. Still small: quotes resting on Polymarket have thin quoted edges (0.7 c). Kalshi as maker barely changes ($63.57)
     - the headline is concentrated: KXTIME-26-ZOH is $25.69 of the $38.60 (67%), and it hit its $1,000 cap
     - latency still matters most: read-close realized edge 1.75 c at 250 ms, 1.13 c at 5 s
-- [ ] 3.F `analysis/research.py`: `gaps` (per pair per changed second), `leadlag`, `stale`
-- [ ] 3.G Nightly analysis on EC2 after compaction
-  - writes `curated/results/*` and Glue tables `pairs`, `episodes`, `maker_fills`, `gaps`, `leadlag`, `stale`
-  - Glue: add the new columns `books.suspect_levels`, `trades.recv_ms`, `trades.tx_hash`
-  - starter research queries on the query page
-  - budget: compaction + analysis under ~15 min on the nano, no OOM
-- [ ] 3.H Daily report page `reports/D.html` + `index.html` (inline SVG charts) behind the password
-- [ ] 3.I Move the old `analysis/analyze_stream.py` and `analyze_maker.py` to `deprecated/` once reproduced; update the docs
+**Research page and data, 3.F–3.N** (breakdown approved by Binoy, 2026-11-28). Goal: researchers (Vihaan and others, no AWS
+access) answer the research questions in [docs/RESEARCH_QUESTIONS.md](docs/RESEARCH_QUESTIONS.md) from the password-protected
+web page, in a **guided mode** (pick a question, set filters, see a table) and a **SQL mode**, which complement each other:
+the guided mode shows the SQL it runs, so users can learn it; the SQL mode offers guidance and a plain-English assistant.
+Each stage gets a short design for Binoy's approval and is checked before the next starts.
+- [ ] 3.F Research tables (`analysis/research.py`; laptop first). Replaces the planned separate `gaps`, `leadlag` and `stale` tables:
+  - `pair_quotes`: one row per pair each time either venue's best price or its size changes: both venues' best bids and sizes (YES and NO), the gap after fees per contract for both directions, the size at those prices, ms since each venue's best price last changed, return per year (exact columns in the 3.F design)
+  - `pairs` as a table (from `ref/pairs/date=D/pairs.jsonl`)
+  - `daily_quality`: per day and venue, hours covered, coverage holes and restarts, suspect share, untimed trades (so Q9 doesn't read the books)
+  - "which venue moves first" and "stale quotes" become library queries on `pair_quotes` (3.H), not tables
+  - prototype on Nov 27 (no fees yet): 234,502 rows, 2.3 MB for 55 pairs; one row per second is only 16% smaller, so keep every change; ~70 MB a month
+  - the gap **before** fees is positive in 40% of Nov 27 rows, mostly 0.1–3 c on long-dated pairs (e.g. French 2027 at ~1 c), which fees remove → the gap after fees and the return per year are required columns
+  - checks: fee math identical to `edge.py`; every positive gap after fees falls inside an episode, and the reverse (design §4.3)
+- [ ] 3.G Nightly publishing on EC2
+  - after compaction, build yesterday's `pair_quotes`, episodes, maker fills (baseline and live), `daily_quality` and `pairs` → `curated/results/<table>/date=D/part-0.parquet`, listed in the manifest
+  - Glue tables (partition projection) for the new tables; new columns `books.suspect_levels`, `trades.recv_ms`, `trades.tx_hash`
+  - backfill from Nov 16
+  - **risk: memory.** Server (2026-11-28): 910 MB total, ~520 MB available, 445 MB of swap in use; the live maker model peaked at 1.5 GB on the laptop for two days. Measure on the server; if it doesn't fit, bring options to Binoy (decision of 2026-11-17)
+- [ ] 3.H Query library
+  - the 10 research questions as SQL, each with: question, why it matters, what one row is, columns, filters (parameters), caveats, engines
+  - one version per engine where the SQL differs (e.g. DuckDB-only `ASOF JOIN`/`QUALIFY`, time conversion, percentiles); an automatic check that both engines return the same result on the same days
+  - numbers rounded in the SQL so both engines display the same values
+- [ ] 3.I Research page: guided mode and SQL mode
+  - guided: pick a question, set filters, run; results table with sort, filter and CSV/Excel download; the SQL shown beside the filters and updated as they change; "Open in SQL mode"
+  - **engine rule (Binoy, 2026-11-28):** both engines wherever possible, the browser by default; switch to Athena when the query and its data would likely exhaust browser memory or crash the tab. The page estimates the download from the manifest's file sizes; the threshold is set by measuring the real page; the user can override
+  - no AWS credentials in the browser (password only, as today)
+- [ ] 3.J SQL-mode guidance (rule-based): table and column panel with plain-language descriptions (click to insert); autocomplete; "start from a question" templates; building blocks with blanks (date filter, read-close pairs only, pair names, per-minute buckets, share of time); checks before running (no date filter on a large table, size estimate, engine suggestion, DuckDB-only SQL sent to Athena)
+- [ ] 3.K **Plain-English assistant: required** (Binoy, 2026-11-28; planned now)
+  - the user types a research question in English and gets SQL for the chosen engine plus an explanation; they review, edit or run it; available from both modes
+  - a server-side Claude call through the existing `/api` function; the API key in SSM, never in the browser; grounded on the table descriptions and the query library (3.H)
+  - proposed model Claude Opus 5.5; estimate 3–12 c per question (~$6–24 a month at 200 questions); a monthly cap and a rate limit
+  - design questions for Binoy (3.K design): whose Anthropic account and key; the monthly cap; whether the assistant may run a query itself to check its SQL; whether questions and answers are kept to improve the library
+- [ ] 3.L Researcher guide `docs/RESEARCH_GUIDE.md`: the data, the hypothesis, the research questions and how to use the page (incl. the assistant); not the AWS details
+- [ ] 3.M Pair explorer (both venues' prices and the gap over time, with episodes and fills marked) and a daily report page (was 3.H)
+- [ ] 3.N Move the old `analysis/analyze_stream.py` and `analyze_maker.py` to `deprecated/`; update the docs (was 3.I)
 - Earlier notes folded into the design: per-level suspect flag; `pairs` table; research queries (DuckDB has `ASOF JOIN`, Athena doesn't)
 
 ## Stage 4 — Pair discovery & maintenance (expanded 2026-11-16 at Binoy's request)
@@ -496,6 +524,13 @@ Goal: a **separate agent** that periodically compares Kalshi and Polymarket and 
 | 2026-11-18 | Deploys: Claude commits, Binoy runs `infra/update.sh` | Binoy |
 | 2026-11-18 | Maker headline: read-close pairs only, as the taker "actionable"; template-read pairs shown separately as unverified rules | Binoy |
 | 2026-11-16 | Expand Stage 4 into a separate, periodic pair-discovery agent (design questions in 4.0) | Binoy |
+| 2026-11-28 | Research page: a guided mode and a SQL mode that complement each other (guided shows its SQL; SQL mode offers guidance); the research questions in `docs/RESEARCH_QUESTIONS.md` are the starting list | Binoy |
+| 2026-11-28 | Break 3.F onward into stages 3.F–3.N (research tables, nightly publishing, query library, guided + SQL modes, SQL guidance, plain-English assistant, researcher guide, charts and report, cleanup); each designed, approved and checked before the next | Binoy |
+| 2026-11-28 | One `pair_quotes` table plus library queries for lead-lag and stale quotes, instead of separate `gaps`/`leadlag`/`stale` tables; a small `daily_quality` table | Binoy (with the breakdown) |
+| 2026-11-28 | Engines: both browser DuckDB and Athena wherever possible; browser by default; switch to Athena when the query and its data would likely exhaust browser memory or crash the tab | Binoy |
+| 2026-11-28 | Plain-English assistant (English question → SQL + explanation) is **required**, planned now | Binoy |
+| 2026-11-28 | Order: the assistant (3.K) before the researcher guide (3.L), so the guide covers it | Claude's proposal, for Binoy to confirm |
+| 2026-11-28 | **Working principle:** present substantial decision points with options, trade-offs and a recommendation, and report design and implementation choices in detail with their rationale | Binoy |
 
 ## Open questions
 1. **Recorded data is in git.** `data/books.sqlite` (86 MB) and its `-wal`/`-shm` files are committed. GitHub warns on files over 50 MB and blocks files over 100 MB. Proposal: stop tracking `data/` on this branch (`git rm --cached` + `.gitignore`) after migrating to S3. Purging it from git history is a destructive rewrite; Binoy and Vihaan decide.
