@@ -299,7 +299,10 @@ Each stage gets a short design for Binoy's approval and is checked before the ne
     - accepted (Binoy, 2026-11-29): a pair in a coverage hole at midnight loses its still-current venue's state in a seeded run (a longer hole, never false prices); documented in design §3.6, and the research command logs the pairs that start a day in a hole
     - re-verified on real data: the current code equals the reported outputs on all 12 days, and seeded single-day runs for Nov 17–27 equal the multi-day tables (0 differing rows)
     - deferred minors: a seed for `--from` − 1 is applied to the first processed day even if `--from` had no books; `hole_min` drops the part of a hole after midnight (and counts today's open hole to a future midnight); §3.3 should say crash holes (no clean stop) are not in `hole_min`; the crash hole starts at the last top-of-book change, not the last book row (conservative); `check_against_episodes` tests only where a row starts and has no failing-case test; `daily_quality.markets` double-counts a market present in two files of one day; output writes are not atomic (→ 3.G); `_sql_str` placement
-- [ ] 3.G Nightly publishing on EC2
+- [ ] 3.G Nightly publishing on transient machines. Design approved 2026-11-29: [docs/RESEARCH_PAGE_DESIGN.md](docs/RESEARCH_PAGE_DESIGN.md) §4. Plans, in order:
+  1. [recorder image pin](docs/superpowers/plans/2026-11-29-recorder-image-pin.md): makes `infra/deploy.sh` safe again (Open questions 4)
+  2. [daily analyses](docs/superpowers/plans/2026-11-29-daily-analyses.md): fixes 1 and 2, per-day seeding and midnight cuts, per-day result files, real-data checks
+  3. [transient jobs](docs/superpowers/plans/2026-11-29-transient-jobs.md): lock, status and catch-up, runner, nightly/refresh/rebuild, machine start-up, stack resources, deploy/ops commands, backfill and switch-over (with Binoy)
   - after compaction, build yesterday's `pair_quotes`, episodes, maker fills (baseline and live), `daily_quality` and `pairs` → `curated/results/<table>/date=D/part-0.parquet`, listed in the manifest
   - Glue tables (partition projection) for the new tables; new columns `books.suspect_levels`, `trades.recv_ms`, `trades.tx_hash`
   - backfill from Nov 16
