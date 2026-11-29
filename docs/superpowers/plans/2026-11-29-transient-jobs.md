@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Progress:** not started (after the daily-analyses plan).
+**Progress:** Task 1 of 9 done (88cdfb1); next: Task 2.
 
 **Goal:** Move all processing off the recorder machine: scheduled EC2 machines run the nightly processing and analyses (00:30 UTC) and the 3-hourly refresh, publish results to `curated/results/`, catch up and flag incomplete days, and delete themselves when done; then backfill Nov 16 onward and switch over.
 
@@ -44,11 +44,11 @@
 - Produces: `acquire(s3, bucket, owner: dict, ttl_s: int, wait_s: int = 0, poll_s: int = 30, key="jobs/lock.json", clock=time.time, sleep=time.sleep) -> bool`. Creates the object with `IfNoneMatch="*"`; if it exists and its `started` (epoch s) is older than its own `ttl_s`, replaces it with `IfMatch=<etag>` (takeover); otherwise polls until `wait_s` runs out. `owner` = `{"job", "instance", "started", "ttl_s"}`.
 - Produces: `release(s3, bucket, owner: dict, key="jobs/lock.json") -> bool`: deletes only if the stored owner's `instance` and `started` match.
 
-- [ ] **Step 1: Failing tests** with a fake S3 client that honours `IfNoneMatch`/`IfMatch` (raises `botocore.exceptions.ClientError` with code `PreconditionFailed`): `test_acquire_free_lock`, `test_busy_lock_waits_then_fails`, `test_abandoned_lock_is_taken_over` (Review Focus 1), `test_release_only_own_lock`.
-- [ ] **Step 2: Run** `.venv/bin/python -m unittest tests.test_jobs -v` → fail (no module).
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** → pass.
-- [ ] **Step 5: Commit** `git commit -m "jobs: S3 lock with conditional writes and takeover of abandoned locks"`.
+- [x] **Step 1: Failing tests** with a fake S3 client that honours `IfNoneMatch`/`IfMatch` (raises `botocore.exceptions.ClientError` with code `PreconditionFailed`): `test_acquire_free_lock`, `test_busy_lock_waits_then_fails`, `test_abandoned_lock_is_taken_over` (Review Focus 1), `test_release_only_own_lock`.
+- [x] **Step 2: Run** `.venv/bin/python -m unittest tests.test_jobs -v` → fail (no module).
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** → pass.
+- [x] **Step 5: Commit** `git commit -m "jobs: S3 lock with conditional writes and takeover of abandoned locks"`.
 
 ### Task 2: Day status and catch-up
 
