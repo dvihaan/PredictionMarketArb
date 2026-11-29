@@ -137,6 +137,12 @@ Command: `python -m analysis.run research --from D --to D [--source ...] [--out 
 - A recorder that dies just before midnight is only detected the next morning, so that day's last rows can run to
   midnight although coverage ended earlier (the episodes share this).
 - Ages are measured from our receive times; Polymarket's servers are in London, the recorder in Ohio.
+- A run seeded from the previous day's `pair_quotes` (the nightly mode) starts a pair that was in a coverage hole
+  at midnight as a hole until both venues update, where a multi-day run resumes as soon as the venue that was out
+  updates. It never shows false prices, only a longer hole; not seen in Nov 16–27. Whether to keep this or seed
+  from a small state file is open for Binoy (TASKS.md, Open questions 4).
+- `daily_quality.hole_min` counts feed disconnects and clean recorder stops only; a crash (a start without a stop)
+  shows as a hole in `pair_quotes` but is not in `hole_min`.
 
 ### 3.7 Results (2026-11-29)
 
@@ -146,4 +152,10 @@ Built and verified on Nov 16–27 (details in TASKS.md 3.F): 2.7 million `pair_q
 positive gap. Implementation notes: the top-of-book reduction sorts in DuckDB (which spills to disk) and compares
 each market's rows in Python, because a window over a whole Polymarket day did not fit in 200 MB; rows are written in
 batches and each day's file is sorted by pair and time.
+
+Final review (a fresh reviewer, 2026-11-29): three fixes, all in the seeded single-day run used by nightly publishing.
+`--check` builds its tables in a temporary directory instead of `--out`; a seeded day treats the previous day as live
+until midnight, so a recorder crash spanning midnight is a hole; and the seed is read without loading the whole
+previous day, so a seeded day peaks at 468–507 MB instead of up to 716 MB. Seeded single-day runs for Nov 17–27 equal
+the multi-day tables exactly.
 
