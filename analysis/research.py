@@ -533,17 +533,21 @@ def write_tables(out_dir, result):
     return sorted(result)
 
 
-def load_seed(out_dir, d):
-    """Each pair's last pair_quotes row from the day before d, if that day was written to out_dir; else None.
+def load_seed(out_dir, d, data=None):
+    """Each pair's last pair_quotes row from the day before d: from out_dir if that day was written there, else from
+    data's store (curated/results/pair_quotes, e.g. published the night before), else None.
 
-    Reads the file in batches and turns only each batch's latest row per pair into a dict: a day can hold 300k+ rows
-    and the nightly run has about 520 MB."""
+    Reads the file in batches and turns only each batch's latest row per pair into a dict: a day can hold 300k+ rows."""
     import os
     from datetime import date, timedelta
     import pyarrow.parquet as pq
-    path = _table_path(out_dir, "pair_quotes", (date.fromisoformat(d) - timedelta(days=1)).isoformat())
-    if not os.path.exists(path):
-        return None
+    prev = (date.fromisoformat(d) - timedelta(days=1)).isoformat()
+    path = _table_path(out_dir, "pair_quotes", prev) if out_dir else None
+    if not path or not os.path.exists(path):
+        found = data.files("results/pair_quotes", prev) if data is not None else []
+        if not found:
+            return None
+        path = found[0][1]
     last = {}
     # ParquetFile reads the file alone (read_table would add date from the path).
     for batch in pq.ParquetFile(path).iter_batches(batch_size=FETCH_ROWS):

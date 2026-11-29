@@ -404,6 +404,18 @@ class OutputAndCheckTest(unittest.TestCase):
         self.assertEqual(alone[D2]["pair_quotes"], both[D2]["pair_quotes"])
         self.assertIsNone(research.load_seed(self.out, D1))
 
+    def test_load_seed_falls_back_to_source(self):
+        """Nothing in --out (a fresh job machine): the previous day's pair_quotes come from the store."""
+        from recorder.compact import write_manifest
+        self.two_days()
+        both = research.run_research(self.data(), today="2026-12-31", log=QUIET)
+        store_out = os.path.join(self.store_dir)                  # publish D1's tables into the store itself
+        research.write_tables(os.path.join(store_out, "curated"), {D1: both[D1]})
+        write_manifest(LocalStore(self.store_dir))
+        seed = research.load_seed(os.path.join(self.tmp.name, "empty"), D2, data=self.data())
+        self.assertEqual([r["pair_id"] for r in seed], ["P"])
+        self.assertIsNone(research.load_seed(os.path.join(self.tmp.name, "empty"), D2))
+
     def test_seeded_day_after_crash_before_midnight_matches_multi_day(self):
         """The recorder died on D1 (no stop) and restarted at 00:30 on D2: D2 is a hole until then, seeded or not."""
         s = Store(self.store_dir, days=(D1, D2))

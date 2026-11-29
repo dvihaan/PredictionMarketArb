@@ -92,7 +92,7 @@ def cmd_research(args):
                 _check_research(data, tmp, dates, log)
         print(f"\n--check: tables built in a temporary directory and discarded; {args.out} is unchanged")
         return
-    seed = research.load_seed(args.out, args.from_date) if args.from_date else None
+    seed = research.load_seed(args.out, args.from_date, data) if args.from_date else None
     if seed:
         log(f"starting from the previous day's last rows ({len(seed)} pairs)")
         # Known limit (design §3.6): a pair in a hole at midnight waits for both venues; count them to see if it matters.
