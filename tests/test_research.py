@@ -465,6 +465,21 @@ class OutputAndCheckTest(unittest.TestCase):
         for table in ("pair_quotes", "pairs", "daily_quality"):
             self.assertTrue(os.path.exists(os.path.join(self.out, "research", table, f"date={D1}", "part-0.parquet")))
 
+    def test_cli_logs_pairs_starting_in_a_hole(self):
+        """Seeding forgets the current venue of a pair in a hole at midnight (accepted limit): the log counts them."""
+        from analysis import run as run_cli
+        s = Store(self.store_dir, days=(D1, D2))
+        s.k(D1, 1000, **KB)
+        s.p(D1, 2000, **PB)
+        s.cov(D1, DAY_MS - 60_000, "poly", "disconnected")      # still out at midnight
+        s.p(D2, 60_000, source="snapshot", **PB)
+        s.finish()
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            run_cli.main(["research", "--source", self.store_dir, "--from", D1, "--to", D1, "--out", self.out])
+            run_cli.main(["research", "--source", self.store_dir, "--from", D2, "--to", D2, "--out", self.out])
+        self.assertIn("1 pair in a coverage hole at midnight: P", err.getvalue())
+
     def test_cli_check_leaves_published_tables_alone(self):
         """--check runs unseeded (like the episodes), so it must not replace a published, seeded day."""
         from analysis import run as run_cli

@@ -95,6 +95,10 @@ def cmd_research(args):
     seed = research.load_seed(args.out, args.from_date) if args.from_date else None
     if seed:
         log(f"starting from the previous day's last rows ({len(seed)} pairs)")
+        # Known limit (design §3.6): a pair in a hole at midnight waits for both venues; count them to see if it matters.
+        holes = [r["pair_id"] for r in seed if not r["covered"]]
+        if holes:
+            log(f"{len(holes)} pair{'s' if len(holes) > 1 else ''} in a coverage hole at midnight: {', '.join(holes)}")
     dates = research.run_research(data, args.from_date, args.to_date, seed=seed, log=log,
                                   sink=research.FileSink(args.out, data.con))
     print("\n".join(research.summary_from_files(args.out, dates)))

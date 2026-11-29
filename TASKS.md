@@ -283,7 +283,7 @@ Each stage gets a short design for Binoy's approval and is checked before the ne
   - prototype on Nov 27 (no fees yet): 234,502 rows, 2.3 MB for 55 pairs; one row per second is only 16% smaller, so keep every change; ~70 MB a month
   - the gap **before** fees is positive in 40% of Nov 27 rows, mostly 0.1–3 c on long-dated pairs (e.g. French 2027 at ~1 c), which fees remove → the gap after fees and the return per year are required columns
   - checks: fee math identical to `edge.py`; every positive gap after fees falls inside an episode, and the reverse (design §4.3)
-  - [x] built (2026-11-29): `analysis/research.py`, `python -m analysis.run research --from D --to D [--check]`; 31 tests (170 total)
+  - [x] built (2026-11-29): `analysis/research.py`, `python -m analysis.run research --from D --to D [--check]`; 32 tests (171 total)
   - [x] verified on Nov 16–27 (12 live days):
     - 2.7 million `pair_quotes` rows, 2.3–3.8 MB a day (Nov 16, a part day: 0.6 MB) → ~90 MB a month
     - **memory:** the first version peaked at 4.3 GB (held every day's rows in memory; fixed by writing in 20k-row batches), then ran out of memory under the server's 200 MB DuckDB cap (a window over a whole Polymarket day; replaced by a sort that spills to disk plus a streaming comparison in Python). Now **424 MB footprint / 513 MB max RSS** on the laptop for the 12-day run with the 200 MB cap; all 12 days identical to the first version's output
@@ -296,7 +296,7 @@ Each stage gets a short design for Binoy's approval and is checked before the ne
     - fixed: `--check` wrote its unseeded tables to `--out`, replacing a published day → it now builds them in a temporary directory
     - fixed: a seeded run showed yesterday's prices as covered when the recorder died before midnight and restarted after it → the previous day counts as live until midnight
     - fixed: `load_seed` read the whole previous day into memory (seeded single-day runs peaked at 586–716 MB) → it keeps only each pair's last row: **468–507 MB max RSS** now (laptop, 200 MB DuckDB cap), ~20 s a day
-    - open (Open questions 4): a pair in a coverage hole at midnight loses its still-current venue's state in a seeded run
+    - accepted (Binoy, 2026-11-29): a pair in a coverage hole at midnight loses its still-current venue's state in a seeded run (a longer hole, never false prices); documented in design §3.6, and the research command logs the pairs that start a day in a hole
     - re-verified on real data: the current code equals the reported outputs on all 12 days, and seeded single-day runs for Nov 17–27 equal the multi-day tables (0 differing rows)
     - deferred minors: a seed for `--from` − 1 is applied to the first processed day even if `--from` had no books; `hole_min` drops the part of a hole after midnight (and counts today's open hole to a future midnight); §3.3 should say crash holes (no clean stop) are not in `hole_min`; the crash hole starts at the last top-of-book change, not the last book row (conservative); `check_against_episodes` tests only where a row starts and has no failing-case test; `daily_quality.markets` double-counts a market present in two files of one day; output writes are not atomic (→ 3.G); `_sql_str` placement
 - [ ] 3.G Nightly publishing on EC2
@@ -553,9 +553,10 @@ Goal: a **separate agent** that periodically compares Kalshi and Polymarket and 
 | 2026-11-28 | Order: the assistant (3.K) before the researcher guide (3.L), so the guide covers it | Claude's proposal, for Binoy to confirm |
 | 2026-11-28 | 3.F design: D1 gap after fees = `edge.py` top edge + size at the best prices + tradable flag (Kalshi round-up, Polymarket minimum); D2 live days only; D3 build SQL first, then Python. Claude's choices agreed: `dur_ms` per row, hole rows, midnight split, age = time since the best price changed, return per year arbitrage only, wide layout | Binoy |
 | 2026-11-28 | **Working principle:** present substantial decision points with options, trade-offs and a recommendation, and report design and implementation choices in detail with their rationale | Binoy |
+| 2026-11-29 | 3.F seeding: accept that a pair in a coverage hole at midnight waits for both venues in a seeded (nightly) run (option a: document + log the count), rather than a nightly state file (option b) | Binoy |
+| 2026-11-29 | Keep `arch-redesign` as is; merge into `main` once all stages are done (no one else works on the project) | Binoy |
 
 ## Open questions
 1. **Recorded data is in git.** `data/books.sqlite` (86 MB) and its `-wal`/`-shm` files are committed. GitHub warns on files over 50 MB and blocks files over 100 MB. Proposal: stop tracking `data/` on this branch (`git rm --cached` + `.gitignore`) after migrating to S3. Purging it from git history is a destructive rewrite; Binoy and Vihaan decide.
 2. **For Vihaan:** add Polymarket US later? Sports later? Does he agree with the methodology additions (capital-cost hurdle, rule basis risk)?
 3. **Unknown until tested:** Kalshi's per-subscription market limit and Polymarket's per-connection asset limit. Neither is documented; both matter only if the scope grows.
-4. **3.F seeding after a hole that spans midnight (Binoy, before 3.G).** The nightly run starts each pair from its last `pair_quotes` row of the previous day. If that row is a coverage hole, the venue that was still current is forgotten, so the pair stays a hole until **both** venues update; a multi-day run resumes as soon as the venue that was out updates. It never shows false prices, only a longer hole. Not seen in Nov 16–27: the only pair in a hole at midnight was a closed market. Options: (a) accept it and document it in the design's known limits, or (b) write a small internal state file each night (every market's best level, price-change time and whether it is current) and seed from it, so nightly and multi-day runs are identical by construction.

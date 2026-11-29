@@ -139,8 +139,9 @@ Command: `python -m analysis.run research --from D --to D [--source ...] [--out 
 - Ages are measured from our receive times; Polymarket's servers are in London, the recorder in Ohio.
 - A run seeded from the previous day's `pair_quotes` (the nightly mode) starts a pair that was in a coverage hole
   at midnight as a hole until both venues update, where a multi-day run resumes as soon as the venue that was out
-  updates. It never shows false prices, only a longer hole; not seen in Nov 16–27. Whether to keep this or seed
-  from a small state file is open for Binoy (TASKS.md, Open questions 4).
+  updates. It never shows false prices, only a longer hole; not seen in Nov 16–27. Accepted by Binoy (2026-11-29)
+  rather than adding a state file; the research command logs the pairs that start a day in a hole, so it would
+  show if this starts to matter.
 - `daily_quality.hole_min` counts feed disconnects and clean recorder stops only; a crash (a start without a stop)
   shows as a hole in `pair_quotes` but is not in `hole_min`.
 
