@@ -80,25 +80,38 @@ def cmd_maker_live(args):
 def cmd_research(args):
     log = lambda s: print(s, file=sys.stderr, flush=True)  # noqa: E731
     data = open_data(args.source, None, args.from_date, args.to_date, args.cache)
-    # --check compares with the episodes, which start each run with no books, so it starts empty too.
-    seed = None if args.check or not args.from_date else research.load_seed(args.out, args.from_date)
+    if args.check:
+        # The episodes start each run with no books, so the check run starts empty too. Its tables go to a
+        # temporary directory: an unseeded day must never replace a published (seeded) one in --out.
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            dates = research.run_research(data, args.from_date, args.to_date, log=log,
+                                          sink=research.FileSink(tmp, data.con))
+            print("\n".join(research.summary_from_files(tmp, dates)))
+            if dates:
+                _check_research(data, tmp, dates, log)
+        print(f"\n--check: tables built in a temporary directory and discarded; {args.out} is unchanged")
+        return
+    seed = research.load_seed(args.out, args.from_date) if args.from_date else None
     if seed:
         log(f"starting from the previous day's last rows ({len(seed)} pairs)")
     dates = research.run_research(data, args.from_date, args.to_date, seed=seed, log=log,
                                   sink=research.FileSink(args.out, data.con))
     print("\n".join(research.summary_from_files(args.out, dates)))
-    if args.check and dates:
-        run = episodes.Run(data, log=log)
-        run.run(dates)
-        # Only rows with a positive gap matter to the check (see research.check_against_episodes).
-        files = ", ".join(f"'{research._table_path(args.out, 'pair_quotes', d)}'" for d in dates)
-        cols = "pair_id, ts_ms, dur_ms, covered, gap_pyes_kno_c, gap_pno_kyes_c, tradable_pyes_kno, tradable_pno_kyes"
-        rel = data.con.execute(f"SELECT {cols} FROM read_parquet([{files}]) WHERE covered "
-                               f"AND greatest(coalesce(gap_pyes_kno_c, -1), coalesce(gap_pno_kyes_c, -1)) > 0")
-        names = [c.strip() for c in cols.split(",")]
-        quotes = [dict(zip(names, r)) for r in rel.fetchall()]
-        print("\ncheck against the episodes:", research.check_against_episodes(quotes, run.tracker.done))
     print(f"\nWritten under {os.path.join(args.out, 'research')}")
+
+
+def _check_research(data, out, dates, log):
+    run = episodes.Run(data, log=log)
+    run.run(dates)
+    # Only rows with a positive gap matter to the check (see research.check_against_episodes).
+    files = ", ".join(f"'{research._table_path(out, 'pair_quotes', d)}'" for d in dates)
+    cols = "pair_id, ts_ms, dur_ms, covered, gap_pyes_kno_c, gap_pno_kyes_c, tradable_pyes_kno, tradable_pno_kyes"
+    rel = data.con.execute(f"SELECT {cols} FROM read_parquet([{files}]) WHERE covered "
+                           f"AND greatest(coalesce(gap_pyes_kno_c, -1), coalesce(gap_pno_kyes_c, -1)) > 0")
+    names = [c.strip() for c in cols.split(",")]
+    quotes = [dict(zip(names, r)) for r in rel.fetchall()]
+    print("\ncheck against the episodes:", research.check_against_episodes(quotes, run.tracker.done))
 
 
 def cmd_fee_check(args):
@@ -146,7 +159,9 @@ def main(argv=None):
     lv.add_argument("--no-baseline", action="store_true", help="skip running Vihaan's baseline alongside")
     f.add_argument("--date", help="day whose pairs and snapshot to check (default today, UTC)")
     f.add_argument("--live", action="store_true", help="fetch the venues' current records instead of the snapshot")
-    rs.add_argument("--check", action="store_true", help="also run the episodes and check the two agree")
+    rs.add_argument("--check", action="store_true",
+                    help="build the tables unseeded in a temporary directory (not --out), run the episodes over "
+                         "the same days and check the two agree")
     args = ap.parse_args(argv)
     {"episodes": cmd_episodes, "maker-baseline": cmd_maker_baseline, "maker-live": cmd_maker_live,
      "fee-check": cmd_fee_check, "research": cmd_research}[args.command](args)

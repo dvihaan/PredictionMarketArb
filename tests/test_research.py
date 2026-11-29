@@ -428,6 +428,19 @@ class OutputAndCheckTest(unittest.TestCase):
         for table in ("pair_quotes", "pairs", "daily_quality"):
             self.assertTrue(os.path.exists(os.path.join(self.out, "research", table, f"date={D1}", "part-0.parquet")))
 
+    def test_cli_check_leaves_published_tables_alone(self):
+        """--check runs unseeded (like the episodes), so it must not replace a published, seeded day."""
+        from analysis import run as run_cli
+        self.two_days()
+        path = research._table_path(self.out, "pair_quotes", D2)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            run_cli.main(["research", "--source", self.store_dir, "--from", D1, "--to", D2, "--out", self.out])
+            published = pq.ParquetFile(path).read().to_pylist()
+            self.assertTrue(published[0]["covered"])        # D2 starts from D1's state; unseeded it would be a hole
+            run_cli.main(["research", "--source", self.store_dir, "--from", D2, "--to", D2, "--out", self.out,
+                          "--check"])
+        self.assertEqual(pq.ParquetFile(path).read().to_pylist(), published)
+
 
 class FileSinkTest(unittest.TestCase):
     def setUp(self):
