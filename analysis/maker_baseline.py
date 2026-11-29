@@ -215,7 +215,21 @@ class Baseline:
             self._refresh(ms, dirty, unknown, only=dirty | self.idle | self.pending | unknown)
         return ti
 
-    def run(self, dates):
+    def seed(self, seed):
+        """Start a live day from the previous day's end state (analysis.seed.Seed): its books and the markets
+        current at midnight. Quotes are placed at 00:00 (and rest the usual minimum before they can fill)."""
+        self.state.update(seed.rows)
+        self.valid |= seed.valid
+        self.first_ms = self.last_ms = seed.day_start_ms
+        unknown = {pid for pid in self.sims
+                   if ("kalshi", self.by_pair[pid]["kalshi_ticker"]) not in self.valid
+                   or ("poly", self.by_pair[pid]["poly_yes_token"]) not in self.valid}
+        self._unknown, self._recheck = unknown, False
+        self._refresh(seed.day_start_ms, set(self.sims), unknown)
+
+    def run(self, dates, end_ms=None):
+        """Fills and stats over dates in one run; quotes are cancelled at end_ms (default: the last book change)."""
+        self.end_ms = end_ms
         trades = trade_rows(self.data, dates)
         ti, prev_era = 0, None
         for d in dates:
@@ -237,12 +251,13 @@ class Baseline:
     def _results(self):
         rows = []
         stats = collections.defaultdict(lambda: collections.defaultdict(float))
+        stop = getattr(self, "end_ms", None) or self.last_ms
         for pid, entries in self.sims.items():
             p = self.by_pair[pid]
             end = resolve_ms(p)
             for maker_venue, m_market, _, _, model, s in entries:
-                if self.last_ms is not None:
-                    s.cancel(self.last_ms)
+                if stop is not None:
+                    s.cancel(stop)
                 for key in ((model, "venue", maker_venue), (model, "family", p["family"])):
                     stats[key]["live_h"] += s.live_ms / 3600000
                 for f in s.fills:
@@ -269,11 +284,58 @@ class Baseline:
         return rows, stats
 
 
-def run_baseline(data, from_date=None, to_date=None, log=print, **kw):
+def run_baseline(data, from_date=None, to_date=None, log=print, cut=False, results_dir=None, today=None, **kw):
+    """Vihaan's maker baseline over [from_date, to_date].
+
+    cut=False: one continuous run (the library default). cut=True: polling-era days still run continuously, and each
+    live day runs on its own (docs/RESEARCH_PAGE_DESIGN.md §4.5): started from the previous day's end state
+    (analysis.seed.day_seed), quotes cancelled at midnight (at the last book change for today)."""
     dates = [d for d in data.dates("books") if (not from_date or d >= from_date) and (not to_date or d <= to_date)]
-    b = Baseline(data, log=log, **kw)
-    rows, stats = b.run(dates)
-    return rows, stats, b
+    if not cut:
+        b = Baseline(data, log=log, **kw)
+        rows, stats = b.run(dates)
+        return rows, stats, b
+    from analysis.episodes import DAY_MS, _day_start_ms, _utc_today
+    from analysis.seed import day_seed
+    today = today or _utc_today()
+    legacy = [d for d in dates if replay.era(data, d) == "legacy"]
+    runs, rows = [], []
+    if legacy:
+        b = Baseline(data, log=log, **kw)
+        r, st = b.run(legacy)
+        rows += r
+        runs.append((b, st))
+    for d in dates:
+        if d in legacy:
+            continue
+        b = Baseline(data, log=log, **kw)
+        b._set_pairs(d)
+        seed = day_seed(data, d, results_dir)
+        if seed is None:
+            log(f"{d}: no starting state (previous day's end state or pair_quotes missing): starting from empty books")
+        else:
+            b.seed(seed)
+        r, st = b.run([d], end_ms=_day_start_ms(d) + DAY_MS if d < today else None)
+        rows += r
+        runs.append((b, st))
+    rows.sort(key=lambda r: (r["model"], r["fill_utc"]))
+    return (rows,) + merge(runs)
+
+
+def merge(runs):
+    """(stats, summary view) of per-day runs [(Baseline, stats)]: stats added up per key; covered time, gaps and
+    trades summed; pairs joined."""
+    import types
+    stats = collections.defaultdict(lambda: collections.defaultdict(float))
+    by_pair = {}
+    for b, st in runs:
+        by_pair.update(b.by_pair)
+        for key, values in st.items():
+            for k, v in values.items():
+                stats[key][k] += v
+    view = types.SimpleNamespace(covered_ms=sum(b.covered_ms for b, _ in runs), n_gaps=sum(b.n_gaps for b, _ in runs),
+                                 n_trades=sum(b.n_trades for b, _ in runs), by_pair=by_pair)
+    return stats, view
 
 
 def summary(rows, stats, b):

@@ -227,5 +227,74 @@ class LiveMakerTest(unittest.TestCase):
                          {"== HEADLINE": 0, "== Not in the headline": 1, "== All pairs, all models": 1})
 
 
+D2 = "2026-11-19"
+T2 = T + 86_400_000
+
+
+def two_day_store(root, books, trades, seed_state=False):
+    """books: {(date, venue): [rows]} with ts_ms already absolute; trades: {(date, venue): [rows]}. With seed_state,
+    day 1's end-of-day books (Kalshi YES 0.40 x100 / NO 0.55 x100, Polymarket YES bid 0.50 x500) and its pair_quotes
+    (pair P covered) are written, so day 2 can start from them."""
+    from analysis import research
+    from recorder.books import KalshiBook, PolyBook
+    from recorder.compact import dump_state, state_key
+    store = LocalStore(root)
+    for d in (D, D2):
+        store.write(f"ref/pairs/date={d}/pairs.json", json.dumps({"pairs": [PAIR]}).encode())
+        write(store, f"curated/coverage/date={d}/part-0.parquet",
+              [cov(0, "started")] if d == D else [], COVERAGE_SCHEMA)
+    for (d, venue), rows in books.items():
+        write(store, f"curated/books/venue={venue}/date={d}/part-0.parquet", rows, BOOKS_SCHEMA)
+    for (d, venue), rows in trades.items():
+        write(store, f"curated/trades/venue={venue}/date={d}/part-0.parquet", rows, TRADES_SCHEMA)
+    if seed_state:
+        kb, pb = KalshiBook(), PolyBook()
+        kb.yes, kb.no = {0.40: 100.0}, {0.55: 100.0}
+        pb.bid = {0.50: 500.0}
+        store.write(state_key(D), dump_state({"K": kb}, {"Y": pb}))
+        q = [{c: None for c in research.COLUMNS} | {"pair_id": "P", "ts_ms": T2 - 1, "dur_ms": 1, "covered": True}]
+        write(store, f"curated/results/pair_quotes/date={D}/part-0.parquet", q, research.PAIR_QUOTES_SCHEMA)
+    write_manifest(store)
+
+
+def at(ms, row):
+    return dict(row, ts_ms=ms)
+
+
+class CutLiveMakerTest(unittest.TestCase):
+    """Per-day runs (docs/RESEARCH_PAGE_DESIGN.md §4.5): capital limits restart daily; a day starts from the
+    previous day's end state, so quotes are placed at 00:00."""
+
+    KB = book(0, "K", yes=[(0.40, 100)], no=[(0.55, 100)])
+    PB = book(0, "Y", yes=[(0.50, 500)])
+
+    def run_two(self, books, trades, seed_state=False, **kw):
+        with tempfile.TemporaryDirectory() as root:
+            two_day_store(root, books, trades, seed_state)
+            rows, m = run_live(open_data(root), log=lambda *_: None, latencies=[250], cancel_models=["pessimistic"],
+                               today="2026-12-31", **kw)
+            self.assertTrue(summary(rows, m))
+            return rows
+
+    def test_cut_restarts_capital_daily(self):
+        books = {(D, "kalshi"): [at(T + 1000, self.KB), at(T + 30_000, self.KB)], (D, "poly"): [at(T + 1000, self.PB)],
+                 (D2, "kalshi"): [at(T2 + 1000, self.KB), at(T2 + 30_000, self.KB)],
+                 (D2, "poly"): [at(T2 + 1000, self.PB)]}
+        trades = {(D, "kalshi"): [trade("t1", 21_000, "K", 0.40, 150)],
+                  (D2, "kalshi"): [trade("t2", 86_400_000 + 21_000, "K", 0.40, 150)]}
+        days = lambda rows: sorted(r["fill_utc"][:10] for r in rows if r["maker_venue"] == "kalshi")  # noqa: E731
+        self.assertEqual(days(self.run_two(books, trades, cap_pair=45.0)), [D])               # capped after day 1
+        self.assertEqual(days(self.run_two(books, trades, cap_pair=45.0, cut=True)), [D, D2])
+
+    def test_seeded_day_quotes_from_midnight(self):
+        books = {(D, "kalshi"): [at(T + 1000, self.KB)], (D, "poly"): [at(T + 1000, self.PB)],
+                 (D2, "kalshi"): [at(T2 + 30_000, self.KB)], (D2, "poly"): [at(T2 + 30_000, self.PB)]}
+        trades = {(D2, "kalshi"): [trade("t2", 86_400_000 + 6_000, "K", 0.40, 150)]}
+        day2 = lambda rows: [(r["fill_utc"], r["size"]) for r in rows  # noqa: E731
+                             if r["maker_venue"] == "kalshi" and r["fill_utc"].startswith(D2)]
+        self.assertEqual(day2(self.run_two(books, trades, seed_state=True, cut=True)), [(f"{D2} 00:00:06", 50.0)])
+        self.assertEqual(day2(self.run_two(books, trades, seed_state=False, cut=True)), [])
+
+
 if __name__ == "__main__":
     unittest.main()

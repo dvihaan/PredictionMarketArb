@@ -71,6 +71,33 @@ class LiveBaselineTest(unittest.TestCase):
         self.assertEqual([r for r in rows if r["model"] == "through"], [])   # no trade printed below 0.40
 
 
+class CutBaselineTest(unittest.TestCase):
+    """Per-day runs (docs/RESEARCH_PAGE_DESIGN.md §4.5): resting quotes end at midnight, and a day started from
+    the previous day's end state places its quotes at 00:00 (they must rest 10 s like any other)."""
+
+    def run_two(self, d2_trade_ms, seed_state, cut):
+        from tests.test_maker_live import D2, T2, two_day_store
+        kb = dict(market="K", yes=[(0.40, 100)])
+        books = {(D, "kalshi"): [book(1000, **kb), book(60_000, **kb)],
+                 (D, "poly"): [book(1000, "Y", yes=[(0.50, 500)])],
+                 (D2, "kalshi"): [dict(book(0, **kb), ts_ms=T2 + 40_000)],
+                 (D2, "poly"): [dict(book(0, "Y", yes=[(0.50, 500)]), ts_ms=T2 + 40_000)]}
+        trades = {(D2, "kalshi"): [dict(trade_id="t2", market="K", ts_ms=T2 + d2_trade_ms, yes_price=0.40, size=150.0,
+                                        taker="sell_yes", source="ws", recv_ms=T2 + d2_trade_ms, tx_hash=None)]}
+        with tempfile.TemporaryDirectory() as root:
+            two_day_store(root, books, trades, seed_state)
+            rows, _, _ = run_baseline(open_data(root), log=lambda *_: None, cut=cut, today="2026-12-31")
+        return [(r["fill_utc"], r["size"]) for r in rows if r["model"] == "queue" and r["fill_utc"].startswith(D2)]
+
+    def test_cut_resets_per_day(self):
+        self.assertEqual(self.run_two(5_000, seed_state=True, cut=False), [("2026-11-19 00:00:05", 50.0)])
+        self.assertEqual(self.run_two(5_000, seed_state=True, cut=True), [])        # placed at 00:00, rested 5 s
+
+    def test_seeded_day_quotes_from_midnight(self):
+        self.assertEqual(self.run_two(20_000, seed_state=True, cut=True), [("2026-11-19 00:00:20", 50.0)])
+        self.assertEqual(self.run_two(20_000, seed_state=False, cut=True), [])       # no books before 00:00:40
+
+
 class LegacyMatchTest(unittest.TestCase):
     """On Vihaan's SQLite recording, the baseline produces exactly his analyze_maker.py fills (his trade-coverage
     marks turned out not to affect any fill)."""

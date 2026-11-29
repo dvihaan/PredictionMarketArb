@@ -517,7 +517,17 @@ class LiveMaker:
                 self._decide(spec, ms)
         return ti
 
-    def run(self, dates):
+    def seed(self, seed):
+        """Start a live day from the previous day's end state (analysis.seed.Seed): its books and the markets
+        current at midnight; quotes are decided at 00:00, and the day counts as covered from then."""
+        self.state.update(seed.rows)
+        self.valid |= seed.valid
+        self.first_ms = self.last_ms = self._prev_tick = seed.day_start_ms
+        for spec in self.specs.values():
+            self._decide(spec, seed.day_start_ms)
+
+    def run(self, dates, end_ms=None):
+        """Fills over dates in one run. Quotes are pulled at end_ms (default: the last book change)."""
         live = [d for d in dates if replay.era(self.data, d) == "live"]
         self.skipped_days = [d for d in dates if d not in live]
         for d in self.skipped_days:
@@ -529,9 +539,10 @@ class LiveMaker:
             self.log(f"{d}: live data")
             ti = self.run_live_day(d, trades, ti)
         self.probes.flush()
-        if self.last_ms is not None:
+        end = end_ms if end_ms is not None else self.last_ms
+        if end is not None:
             for spec in self.specs.values():
-                self._pull_now(spec, self.last_ms)
+                self._pull_now(spec, end)
         return self._rows()
 
     # -- results --
@@ -560,11 +571,59 @@ class LiveMaker:
         return rows
 
 
-def run_live(data, from_date=None, to_date=None, log=print, **kw):
+def run_live(data, from_date=None, to_date=None, log=print, cut=False, results_dir=None, today=None, **kw):
+    """Live maker fills over the live days in [from_date, to_date].
+
+    cut=False: one continuous run (the library default; capital stays committed across days). cut=True: each live
+    day is its own run (docs/RESEARCH_PAGE_DESIGN.md §4.5), so capital limits and queues restart daily; it starts
+    from the previous day's end state (analysis.seed.day_seed) and pulls its quotes at midnight (at the last book
+    change for today)."""
     dates = [d for d in data.dates("books") if (not from_date or d >= from_date) and (not to_date or d <= to_date)]
-    m = LiveMaker(data, log=log, **kw)
-    rows = m.run(dates)
-    return rows, m
+    if not cut:
+        m = LiveMaker(data, log=log, **kw)
+        rows = m.run(dates)
+        return rows, m
+    from analysis.episodes import DAY_MS, _day_start_ms, _utc_today
+    from analysis.seed import day_seed
+    today = today or _utc_today()
+    rows, models, skipped = [], [], []
+    for d in dates:
+        if replay.era(data, d) != "live":
+            skipped.append(d)
+            log(f"{d}: legacy polling data, skipped (queue tracking needs every book change)")
+            continue
+        m = LiveMaker(data, log=log, **kw)
+        m._set_pairs(d)
+        seed = day_seed(data, d, results_dir)
+        if seed is None:
+            log(f"{d}: no starting state (previous day's end state or pair_quotes missing): starting from empty books")
+        else:
+            m.seed(seed)
+        rows += m.run([d], end_ms=_day_start_ms(d) + DAY_MS if d < today else None)
+        models.append(m)
+    rows.sort(key=lambda r: (r["cancel_model"], r["latency_ms"], r["fill_utc"]))
+    return rows, merge(models, skipped)
+
+
+def merge(models, skipped_days=()):
+    """One summary view of per-day runs: fills, counts and quote time added up per model setting (cancel model x
+    reaction time); the peak capital is the largest single day's."""
+    import types
+    worlds = {}
+    for m in models:
+        for w in m.worlds:
+            key = (w.cancel_model, w.latency)
+            if key not in worlds:
+                worlds[key] = World(w.cancel_model, w.latency, w.cap_pair, w.cap_total)
+            t = worlds[key]
+            t.fills += w.fills
+            t.counts.update(w.counts)
+            for venue, ms in w.quote_ms.items():
+                t.quote_ms[venue] += ms
+            t.peak_total = max(t.peak_total, w.peak_total)
+    return types.SimpleNamespace(worlds=list(worlds.values()), covered_ms=sum(m.covered_ms for m in models),
+                                 n_trades=sum(m.n_trades for m in models), n_untimed=sum(m.n_untimed for m in models),
+                                 skipped_days=list(skipped_days))
 
 
 # ---- summary ---------------------------------------------------------------------------------------
