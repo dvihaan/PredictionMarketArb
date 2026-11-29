@@ -5,9 +5,18 @@
 #
 # Optional environment: BRANCH (default arch-redesign), REGION (default us-east-2), STACK (default
 # prediction-market-arb), INSTANCE_TYPE (default t4g.micro). Needs the AWS CLI with credentials.
+#   PLAN_ONLY=1               show what the deploy would change, then stop (nothing deployed, pages not uploaded)
+#   ALLOW_RECORDER_CHANGE=1   execute even a change set that changes the recorder machine or the data bucket
 #
 # Note: `cloudformation deploy` keeps the STORED value of any stack parameter not passed below, even if the
 # template's default has changed. Pass every parameter whose value should follow this script.
+#
+# The recorder's machine image is pinned. The stack's AmiId parameter is an SSM-parameter type that CloudFormation
+# looks up again on every update; left at "latest Amazon Linux 2023", a newer image would change the recorder's
+# launch template and REPLACE the recorder machine (a gap in the data). So, once the stack exists, this script stores
+# the image the recorder runs today in SSM (/prediction-market-arb/recorder-ami) and points AmiId at it. Every
+# update is first created as a change set and checked by infra/changeset_guard.py, which stops the deploy if the
+# change set would change the recorder machine or remove/replace the data bucket.
 #
 # The web password is created once in SSM Parameter Store (/prediction-market-arb/web/password) and
 # never printed or stored in the repository; only its SHA-256 goes to CloudFormation. To read it:
@@ -20,6 +29,7 @@ STACK="${STACK:-prediction-market-arb}"
 BRANCH="${BRANCH:-arch-redesign}"
 INSTANCE_TYPE="${INSTANCE_TYPE:-t4g.micro}"
 PW_PARAM=/prediction-market-arb/web/password
+AMI_PARAM=/prediction-market-arb/recorder-ami
 TAGS=(Project=prediction-market-arb environment=dev owner=binoy)
 HERE="$(cd "$(dirname "$0")" && pwd)"
 : "${ALERT_EMAILS:?Set ALERT_EMAILS to one or two comma-separated addresses}"
@@ -43,17 +53,75 @@ fi
 HASH="$(aws ssm get-parameter --region "$REGION" --name "$PW_PARAM" --with-decryption --query Parameter.Value \
         --output text | tr -d '\n' | shasum -a 256 | cut -d' ' -f1)"
 
-echo "== Deploying stack $STACK in $REGION (branch $BRANCH, instance $INSTANCE_TYPE); a first deploy takes about 10 minutes"
-aws cloudformation deploy --region "$REGION" --stack-name "$STACK" \
+out() { aws cloudformation describe-stacks --region "$REGION" --stack-name "$STACK" \
+          --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text; }
+
+STACK_EXISTS=0
+aws cloudformation describe-stacks --region "$REGION" --stack-name "$STACK" >/dev/null 2>&1 && STACK_EXISTS=1
+AMI_OVERRIDE=()
+if [ "$STACK_EXISTS" = 1 ]; then
+  echo "== Pinning the recorder's machine image"
+  RECORDER_IMAGE="$(aws ec2 describe-instances --region "$REGION" --instance-ids "$(out RecorderInstanceId)" \
+                    --query "Reservations[0].Instances[0].ImageId" --output text)"
+  case "$RECORDER_IMAGE" in ami-*) ;; *) echo "Could not read the recorder's image; nothing deployed."; exit 1 ;; esac
+  if aws ssm get-parameter --region "$REGION" --name "$AMI_PARAM" >/dev/null 2>&1; then
+    aws ssm put-parameter --region "$REGION" --name "$AMI_PARAM" --type String --overwrite \
+      --value "$RECORDER_IMAGE" >/dev/null
+  else
+    aws ssm put-parameter --region "$REGION" --name "$AMI_PARAM" --type String --value "$RECORDER_IMAGE" \
+      --tags Key=Project,Value=prediction-market-arb Key=environment,Value=dev Key=owner,Value=binoy >/dev/null
+  fi
+  AMI_OVERRIDE=("AmiId=$AMI_PARAM")
+  echo "   the recorder keeps the image it runs today (stored in $AMI_PARAM)"
+else
+  echo "== First deploy: the recorder starts from the latest Amazon Linux 2023 image"
+fi
+
+echo "== Preparing the change set for $STACK in $REGION (branch $BRANCH, instance $INSTANCE_TYPE)"
+DEPLOY_OUT="$(aws cloudformation deploy --region "$REGION" --stack-name "$STACK" \
   --template-file "$HERE/stack.yaml" \
   --capabilities CAPABILITY_IAM \
+  --no-execute-changeset \
   --no-fail-on-empty-changeset \
   --tags "${TAGS[@]}" \
   --parameter-overrides "AlertEmail1=$EMAIL1" "AlertEmail2=${EMAIL2:-}" "WebPasswordHash=$HASH" "RepoBranch=$BRANCH" \
-    "InstanceType=$INSTANCE_TYPE"
+    "InstanceType=$INSTANCE_TYPE" ${AMI_OVERRIDE[@]+"${AMI_OVERRIDE[@]}"} 2>&1)" || { echo "$DEPLOY_OUT"; exit 1; }
 
-out() { aws cloudformation describe-stacks --region "$REGION" --stack-name "$STACK" \
-          --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text; }
+if grep -q "No changes to deploy" <<< "$DEPLOY_OUT"; then
+  echo "   no changes to the stack"
+  [ "${PLAN_ONLY:-}" = 1 ] && { echo "PLAN_ONLY=1: nothing deployed."; exit 0; }
+else
+  CHANGE_SET="$(grep -o 'arn:aws:cloudformation:[^ ]*:changeSet/[^ ]*' <<< "$DEPLOY_OUT" | head -1)"
+  [ -n "$CHANGE_SET" ] || { echo "$DEPLOY_OUT"; echo "Could not find the change set in the output above."; exit 1; }
+  drop() { aws cloudformation delete-change-set --region "$REGION" --change-set-name "$CHANGE_SET"; }
+  if [ "$STACK_EXISTS" = 1 ]; then
+    if ! aws cloudformation describe-change-set --region "$REGION" --change-set-name "$CHANGE_SET" --output json \
+         | python3 "$HERE/changeset_guard.py"; then
+      if [ "${ALLOW_RECORDER_CHANGE:-}" != 1 ]; then
+        drop
+        echo "Stopped: this change set would change the recorder or the data bucket (see above). Nothing was deployed."
+        echo "To proceed anyway: ALLOW_RECORDER_CHANGE=1 infra/deploy.sh"
+        exit 1
+      fi
+      echo "   ALLOW_RECORDER_CHANGE=1: executing despite the blocked changes above"
+    fi
+  else
+    aws cloudformation describe-change-set --region "$REGION" --change-set-name "$CHANGE_SET" \
+      --query "length(Changes)" --output text | sed 's/^/   first deploy: resources to create: /'
+  fi
+  if [ "${PLAN_ONLY:-}" = 1 ]; then
+    drop
+    echo "PLAN_ONLY=1: nothing deployed."
+    exit 0
+  fi
+  echo "== Deploying; a first deploy takes about 10 minutes"
+  aws cloudformation execute-change-set --region "$REGION" --change-set-name "$CHANGE_SET"
+  if [ "$STACK_EXISTS" = 1 ]; then
+    aws cloudformation wait stack-update-complete --region "$REGION" --stack-name "$STACK"
+  else
+    aws cloudformation wait stack-create-complete --region "$REGION" --stack-name "$STACK"
+  fi
+fi
 BUCKET="$(out DataBucketName)"
 URL="$(out WebUrl)"
 

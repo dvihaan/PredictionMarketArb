@@ -214,5 +214,68 @@ class QueryFunctionTest(unittest.TestCase):
         self.assertEqual(self.call(mod, "/api/status", id="../etc")[0], 400)
 
 
+GUARD = os.path.join(ROOT, "infra", "changeset_guard.py")
+
+
+def load_guard():
+    """infra/changeset_guard.py is a script run by deploy.sh, loaded here by path."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("changeset_guard", GUARD)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def change(logical, action="Modify", replacement="False"):
+    return {"Type": "Resource", "ResourceChange": {"LogicalResourceId": logical, "Action": action,
+                                                   "Replacement": replacement, "ResourceType": "X"}}
+
+
+class ChangeSetGuardTest(unittest.TestCase):
+    """deploy.sh stops before executing a change set that would touch the recorder or the data bucket
+    (docs/RESEARCH_PAGE_DESIGN.md §4.7)."""
+
+    def setUp(self):
+        self.guard = load_guard()
+
+    def test_recorder_changes_block(self):
+        for logical in ("RecorderInstance", "RecorderLaunchTemplate"):
+            self.assertTrue(self.guard.blocked_changes({"Changes": [change(logical)]}), logical)
+
+    def test_conditional_recorder_replacement_blocks(self):
+        self.assertTrue(self.guard.blocked_changes({"Changes": [change("RecorderInstance",
+                                                                       replacement="Conditional")]}))
+
+    def test_bucket_removal_or_replacement_blocks_but_modify_does_not(self):
+        self.assertTrue(self.guard.blocked_changes({"Changes": [change("DataBucket", action="Remove")]}))
+        self.assertTrue(self.guard.blocked_changes({"Changes": [change("DataBucket", replacement="Conditional")]}))
+        self.assertTrue(self.guard.blocked_changes({"Changes": [change("DataBucket", replacement="True")]}))
+        self.assertEqual(self.guard.blocked_changes({"Changes": [change("DataBucket")]}), [])
+
+    def test_other_resources_pass(self):
+        self.assertEqual(self.guard.blocked_changes({"Changes": [change("NightlySchedule", action="Add"),
+                                                                 change("AlertTopic")]}), [])
+        self.assertEqual(self.guard.blocked_changes({"Changes": []}), [])
+
+    def test_cli_exit_codes(self):
+        def run(changes):
+            return subprocess.run([sys.executable, GUARD], input=json.dumps({"Changes": changes}),
+                                  capture_output=True, text=True)
+        blocked = run([change("RecorderInstance", replacement="True"), change("AlertTopic")])
+        self.assertEqual(blocked.returncode, 1)
+        self.assertIn("RecorderInstance", blocked.stdout)
+        safe = run([change("NightlySchedule", action="Add")])
+        self.assertEqual(safe.returncode, 0)
+        self.assertIn("NightlySchedule", safe.stdout)
+
+
+class RecorderDefinitionTest(unittest.TestCase):
+    def test_recorder_definition_unchanged(self):
+        """Changing the recorder's launch template replaces the machine; its image must keep coming from AmiId."""
+        res = resources()
+        self.assertEqual(res["RecorderLaunchTemplate"]["Properties"]["LaunchTemplateData"]["ImageId"], "AmiId")
+        self.assertEqual(sorted(res["RecorderInstance"]["Properties"]), ["InstanceType", "LaunchTemplate"])
+
+
 if __name__ == "__main__":
     unittest.main()
