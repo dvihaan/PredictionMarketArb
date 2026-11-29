@@ -10,6 +10,13 @@
 
 Writes <out>/episodes.csv (and .parquet) and prints a summary. Sources: a web address (with PMA_PASSWORD),
 s3://bucket, or a local store directory; remote files are cached locally (see analysis/data.py).
+
+Live days run one at a time by default (docs/RESEARCH_PAGE_DESIGN.md §4.5), as the published results do: each day
+starts from the previous day's end state (its end-of-day books, and its pair_quotes from <out>/results or the
+source), an episode open at midnight ends there and continues the next day ("continues"), and the maker models'
+capital limits restart daily. --continuous runs the whole range as one run instead (polling-era days always do).
+--partitioned writes one Parquet file per day under <out>/results/<table>/date=D/ (the published layout) instead
+of a single CSV and Parquet file; live maker fills get one file per reaction time (part-l<ms>.parquet).
 """
 import argparse
 import csv
@@ -36,45 +43,95 @@ def write_rows(path_base, rows, fieldnames):
         pq.write_table(pa.Table.from_pylist(rows), path_base + ".parquet", compression="zstd")
 
 
+def write_day_files(out_dir, table, rows_by_date, schema, part="part-0"):
+    """One Parquet file per date under <out_dir>/results/<table>/date=D/<part>.parquet (a date with no rows gets a
+    file with no rows, so a re-run replaces an earlier one). Returns the paths written."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    paths = []
+    for d, rows in sorted(rows_by_date.items()):
+        path = os.path.join(out_dir, "results", table, f"date={d}", f"{part}.parquet")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        pq.write_table(pa.Table.from_pylist(rows, schema=schema), path, compression="zstd")
+        paths.append(path)
+    return paths
+
+
+def _dates(data, args, skip=()):
+    return [d for d in data.dates("books") if (not args.from_date or d >= args.from_date)
+            and (not args.to_date or d <= args.to_date) and d not in skip]
+
+
+def _by_date(rows, key, dates):
+    out = {d: [] for d in dates}
+    for r in rows:
+        out.setdefault(r[key][:10], []).append(r)
+    return out
+
+
+def _log(s):
+    print(s, file=sys.stderr, flush=True)
+
+
 def cmd_episodes(args):
     data = open_data(args.source, None, args.from_date, args.to_date, args.cache)
-    rows, run = episodes.run_episodes(data, args.from_date, args.to_date, args.max_gap,
-                                      log=lambda s: print(s, file=sys.stderr, flush=True))
-    base = os.path.join(args.out, "episodes")
-    write_rows(base, rows, episodes.fields())
+    rows, run = episodes.run_episodes(data, args.from_date, args.to_date, args.max_gap, log=_log,
+                                      cut=not args.continuous, results_dir=args.out)
+    if args.partitioned:
+        paths = write_day_files(args.out, "episodes", _by_date(rows, "start_utc", _dates(data, args)),
+                                episodes.EPISODES_SCHEMA)
+        written = f"{len(paths)} daily files under {os.path.join(args.out, 'results', 'episodes')}"
+    else:
+        base = os.path.join(args.out, "episodes")
+        write_rows(base, rows, episodes.fields())
+        written = f"{base}.csv"
     print("\n".join(episodes.summary(rows, run)))
-    print(f"\nWritten to {base}.csv")
+    print(f"\nWritten to {written}")
 
 
 def cmd_maker_baseline(args):
     data = open_data(args.source, None, args.from_date, args.to_date, args.cache)
     rows, stats, b = maker_baseline.run_baseline(
-        data, args.from_date, args.to_date, log=lambda s: print(s, file=sys.stderr, flush=True),
-        size=args.size, min_edge_c=args.min_edge, min_ann_pct=args.min_ann, min_rest_s=args.min_rest)
-    base = os.path.join(args.out, "maker_fills_baseline")
-    write_rows(base, rows, maker_baseline.FIELDS)
+        data, args.from_date, args.to_date, log=_log, size=args.size, min_edge_c=args.min_edge,
+        min_ann_pct=args.min_ann, min_rest_s=args.min_rest, cut=not args.continuous, results_dir=args.out)
+    if args.partitioned:
+        paths = write_day_files(args.out, "maker_fills_baseline", _by_date(rows, "fill_utc", _dates(data, args)),
+                                maker_baseline.SCHEMA)
+        written = f"{len(paths)} daily files under {os.path.join(args.out, 'results', 'maker_fills_baseline')}"
+    else:
+        base = os.path.join(args.out, "maker_fills_baseline")
+        write_rows(base, rows, maker_baseline.FIELDS)
+        written = f"{base}.csv"
     print("\n".join(maker_baseline.summary(rows, stats, b)))
-    print(f"\nWritten to {base}.csv")
+    print(f"\nWritten to {written}")
 
 
 def cmd_maker_live(args):
-    log = lambda s: print(s, file=sys.stderr, flush=True)  # noqa: E731
     data = open_data(args.source, None, args.from_date, args.to_date, args.cache)
+    cut = not args.continuous
     rows, m = maker_live.run_live(
-        data, args.from_date, args.to_date, log=log, latencies=args.latency, cancel_models=args.cancel_model,
+        data, args.from_date, args.to_date, log=_log, latencies=args.latency, cancel_models=args.cancel_model,
         size=args.size, min_edge_c=args.min_edge, min_ann_pct=args.min_ann, cap_pair=args.cap_pair,
-        cap_total=args.cap_total, reconcile_ms=args.reconcile_ms)
-    base = os.path.join(args.out, "maker_fills_live")
-    write_rows(base, rows, maker_live.FIELDS)
+        cap_total=args.cap_total, reconcile_ms=args.reconcile_ms, cut=cut, results_dir=args.out)
+    live_days = _dates(data, args, skip=m.skipped_days)
+    if args.partitioned:
+        n = 0
+        for lat in args.latency:
+            n += len(write_day_files(args.out, "maker_fills_live",
+                                     _by_date([r for r in rows if r["latency_ms"] == lat], "fill_utc", live_days),
+                                     maker_live.SCHEMA, part=f"part-l{lat}"))
+        written = f"{n} daily files under {os.path.join(args.out, 'results', 'maker_fills_live')}"
+    else:
+        base = os.path.join(args.out, "maker_fills_live")
+        write_rows(base, rows, maker_live.FIELDS)
+        written = f"{base}.csv"
     baseline = None
-    if not args.no_baseline:
-        live_days = [d for d in data.dates("books") if (not args.from_date or d >= args.from_date)
-                     and (not args.to_date or d <= args.to_date) and d not in m.skipped_days]
-        if live_days:
-            baseline = maker_baseline.run_baseline(data, live_days[0], live_days[-1], log=log, size=args.size,
-                                                   min_edge_c=args.min_edge, min_ann_pct=args.min_ann)
+    if not args.no_baseline and live_days:
+        baseline = maker_baseline.run_baseline(data, live_days[0], live_days[-1], log=_log, size=args.size,
+                                               min_edge_c=args.min_edge, min_ann_pct=args.min_ann, cut=cut,
+                                               results_dir=args.out)
     print("\n".join(maker_live.summary(rows, m, baseline)))
-    print(f"\nWritten to {base}.csv")
+    print(f"\nWritten to {written}")
 
 
 def cmd_research(args):
@@ -100,6 +157,7 @@ def cmd_research(args):
         if holes:
             log(f"{len(holes)} pair{'s' if len(holes) > 1 else ''} in a coverage hole at midnight: {', '.join(holes)}")
     dates = research.run_research(data, args.from_date, args.to_date, seed=seed, log=log,
+                                  incomplete=args.incomplete,
                                   sink=research.FileSink(args.out, data.con))
     print("\n".join(research.summary_from_files(args.out, dates)))
     print(f"\nWritten under {os.path.join(args.out, 'results')}")
@@ -143,6 +201,13 @@ def main(argv=None):
         p.add_argument("--to", dest="to_date", help="last date, YYYY-MM-DD")
         p.add_argument("--out", default=os.path.join(ROOT, "data", "analysis"), help="output folder")
         p.add_argument("--cache", help="cache folder for downloaded files")
+    for p in (e, m, lv):
+        p.add_argument("--continuous", action="store_true",
+                       help="one uninterrupted run over the range instead of one run per live day")
+        p.add_argument("--partitioned", action="store_true",
+                       help="write one Parquet file per day under <out>/results/<table>/date=D/ (published layout)")
+    rs.add_argument("--incomplete", action="append", default=[], metavar="REASON",
+                    help="mark the days built in this run incomplete in daily_quality, with this reason (repeatable)")
     e.add_argument("--max-gap", type=float, default=30,
                    help="legacy data: a longer gap between polling cycles counts as lost coverage (seconds)")
     m.add_argument("--size", type=float, default=100, help="contracts per quote (default 100)")

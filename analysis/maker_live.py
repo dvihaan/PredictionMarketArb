@@ -60,6 +60,17 @@ FIELDS = (["cancel_model", "latency_ms", "pair_id", "family", "maker_venue", "si
                                                                "kalshi_question"])
 
 
+def _schema():
+    from analysis.data import arrow_schema
+    return arrow_schema(FIELDS, strings={"cancel_model", "pair_id", "family", "maker_venue", "side", "placed_utc",
+                                         "fill_utc", "kind", "hedge_status", "rule_status", "est_resolution",
+                                         "kalshi_question"},
+                        ints={"latency_ms"}, bools={"trade_timed", "stale", "clipped", "uncertain"})
+
+
+SCHEMA = _schema()
+
+
 def _sql_str(s):
     return "'" + s.replace("'", "''") + "'"
 

@@ -61,6 +61,18 @@ def fields(latencies=LATENCIES_MS, budgets=economics.BUDGETS):
             + bud + ["peak_capital_kalshi", "peak_capital_poly", "uncertain", "uncertain_any"] + lat + ["actionable"])
 
 
+def _schema():
+    from analysis.data import arrow_schema
+    return arrow_schema(fields(), strings={"pair_id", "family", "rule_status", "basket", "start_utc", "end_reason",
+                                           "est_resolution", "kalshi_question", "poly_question", "rule_note",
+                                           "opportunity_id", "worst_case_end"},
+                        ints={"cycles"}, bools={"continues", "est_resolution_passed", "uncertain", "uncertain_any",
+                                                "actionable"})
+
+
+EPISODES_SCHEMA = _schema()          # the per-day episodes files (results/episodes/date=D)
+
+
 def utc(ms):
     return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 

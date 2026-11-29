@@ -302,6 +302,35 @@ class CutEpisodesTest(unittest.TestCase):
                          [(f"{self.tr.D1} 10:00:00", False), (f"{self.tr.D2} 00:00:00", True)])
         self.assertEqual(run.first_ms, self.tr.T1 + 10 * self.H)
 
+    def test_schema_covers_fields(self):
+        from analysis.episodes import EPISODES_SCHEMA, fields
+        self.assertEqual(EPISODES_SCHEMA.names, fields())
+
+    def test_cli_partitioned_episodes(self):
+        from analysis import run as run_cli
+        from analysis.episodes import EPISODES_SCHEMA
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            run_cli.main(["episodes", "--source", self.tmp.name, "--from", self.tr.D1, "--to", self.tr.D2,
+                          "--out", self.results, "--partitioned"])
+        got = {}
+        for d in (self.tr.D1, self.tr.D2):
+            t = pq.ParquetFile(os.path.join(self.results, "results", "episodes", f"date={d}", "part-0.parquet")).read()
+            self.assertTrue(t.schema.equals(EPISODES_SCHEMA), d)
+            got[d] = [(r["start_utc"], r["continues"]) for r in t.to_pylist()]
+        self.assertEqual(got, {self.tr.D1: [(f"{self.tr.D1} 10:00:00", False)],
+                               self.tr.D2: [(f"{self.tr.D2} 00:00:00", True)]})      # D2 seeded from --out
+
+    def test_cli_continuous_matches_library_default(self):
+        from analysis import run as run_cli
+        out = os.path.join(self.tmp.name, "cont")
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            run_cli.main(["episodes", "--source", self.tmp.name, "--out", out, "--continuous"])
+        rows, _ = run_episodes(open_data(self.tmp.name), log=lambda *_: None)
+        written = pq.ParquetFile(os.path.join(out, "episodes.parquet")).read().to_pylist()
+        self.assertEqual([(r["start_utc"], r["duration_s"]) for r in written],
+                         [(r["start_utc"], r["duration_s"]) for r in rows])
+        self.assertEqual(len(written), 1)                                  # one episode across midnight
+
 
 class LegacyReproductionTest(unittest.TestCase):
     """The acceptance gate: on Vihaan's SQLite recording, the port reproduces analyze_stream.py exactly

@@ -285,6 +285,14 @@ class Data:
         return r["yield_pct"], r["rate_date"]
 
 
+def arrow_schema(names, strings=(), ints=(), bools=()):
+    """An explicit Parquet schema for a results table (so every day's file has the same column types, even a day
+    where a column is all empty): strings, int64s and booleans as named; every other column float64."""
+    import pyarrow as pa
+    return pa.schema([(n, pa.string() if n in strings else pa.int64() if n in ints else pa.bool_() if n in bools
+                       else pa.float64()) for n in names])
+
+
 def open_data(source=None, password=None, from_date=None, to_date=None, cache_dir=None, region=None):
     """A Data object: .con (DuckDB with one view per curated table in the date range), .pairs(d), .tbill(d)."""
     return Data(make_source(source, password, cache_dir, region), from_date, to_date)

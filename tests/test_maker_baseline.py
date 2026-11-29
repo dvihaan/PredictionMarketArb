@@ -89,6 +89,10 @@ class CutBaselineTest(unittest.TestCase):
             rows, _, _ = run_baseline(open_data(root), log=lambda *_: None, cut=cut, today="2026-12-31")
         return [(r["fill_utc"], r["size"]) for r in rows if r["model"] == "queue" and r["fill_utc"].startswith(D2)]
 
+    def test_schema_covers_fields(self):
+        from analysis.maker_baseline import SCHEMA
+        self.assertEqual(SCHEMA.names, FIELDS)
+
     def test_cut_resets_per_day(self):
         self.assertEqual(self.run_two(5_000, seed_state=True, cut=False), [("2026-11-19 00:00:05", 50.0)])
         self.assertEqual(self.run_two(5_000, seed_state=True, cut=True), [])        # placed at 00:00, rested 5 s

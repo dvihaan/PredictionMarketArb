@@ -310,9 +310,21 @@ PAIRS_SCHEMA = pa.schema([(f, pa.float64() if f in _FLOAT_FIELDS else pa.string(
 DAILY_QUALITY_SCHEMA = pa.schema(
     [("venue", pa.string())] + [(c, pa.int64()) for c in ("markets", "book_rows", "suspect_rows",
                                                           "suspect_top_rows", "repairs", "disconnects")]
-    + [("hole_min", pa.float64()), ("trades", pa.int64()), ("trades_untimed", pa.int64())])
+    + [("hole_min", pa.float64()), ("trades", pa.int64()), ("trades_untimed", pa.int64()),
+       ("complete", pa.bool_()), ("incomplete_reason", pa.string())])
+MISSING_PREVIOUS = "previous day's results missing: started from empty books"
 VENUES = ("kalshi", "poly")
 _COVERAGE_RULES = ("started", "stopped", "disconnected", "market_closed")
+
+
+def _day_before(d):
+    from datetime import date, timedelta
+    return (date.fromisoformat(d) - timedelta(days=1)).isoformat()
+
+
+def _live_day(data, d):
+    """Day d has book files and they are not polling-era data."""
+    return bool(data.files("books", d)) and replay.era(data, d) == "live"
 
 
 def _day_start_ms(d):
@@ -450,7 +462,7 @@ class FileSink:
 
 
 def run_research(data, from_date=None, to_date=None, seed=None, today=None, log=print, sink=None,
-                 flush_rows=FLUSH_ROWS):
+                 flush_rows=FLUSH_ROWS, incomplete=()):
     """The research tables for each live day in the range: {date: {"pair_quotes", "pairs", "daily_quality"}}.
 
     Consecutive days carry their state across midnight; the first day starts from seed (the previous day's last
@@ -465,7 +477,7 @@ def run_research(data, from_date=None, to_date=None, seed=None, today=None, log=
     dates = [d for d in data.dates("books") if (not from_date or d >= from_date) and (not to_date or d <= to_date)]
     memory = sink is None
     sink = sink or MemorySink()
-    processed, builder, prev, last_ms = [], None, None, None
+    processed, builder, prev, last_ms, unseeded = [], None, None, None, False
     for d in dates:
         if replay.era(data, d) == "legacy":
             log(f"{d}: polling-era data, skipped (research tables cover live days only)")
@@ -479,6 +491,7 @@ def run_research(data, from_date=None, to_date=None, seed=None, today=None, log=
             first = builder is None
             builder = QuoteBuilder(pairs, start, seed=seed if first else None)
             last_ms = start if first and seed else None     # seeded: the previous day was live until midnight
+            unseeded = not (first and seed)
         all_events = replay.coverage(data, d)
         events = [(e["recv_ms"], 0, i, e) for i, e in enumerate(all_events) if e["event"] in _COVERAGE_RULES]
         ticks = ((ms, 1, 0, group) for ms, group in _ticks(data, d))
@@ -506,7 +519,13 @@ def run_research(data, from_date=None, to_date=None, seed=None, today=None, log=
                 builder.invalidate_market(ms, e["venue"], e.get("market") or e.get("token"))
         sink.pair_quotes(d, builder.finish(end if d < today else last_event))
         tbill = data.tbill(d)[0]
-        sink.day(d, [_pair_row(p, tbill) for p in pairs], _quality(data, d, all_events, end))
+        reasons = list(incomplete)
+        if unseeded and _live_day(data, _day_before(d)):
+            reasons.append(MISSING_PREVIOUS)            # the previous live day's results were not there to start from
+        unseeded = False                                # the next consecutive day starts from this one
+        quality = [dict(q, complete=not reasons, incomplete_reason="; ".join(reasons) or None)
+                   for q in _quality(data, d, all_events, end)]
+        sink.day(d, [_pair_row(p, tbill) for p in pairs], quality)
         log(f"{d}: done, {len(pairs)} pairs ({used})")
         processed.append(d)
         prev = d

@@ -26,6 +26,15 @@ FIELDS = ["model", "pair_id", "family", "maker_venue", "side", "fill_utc", "kind
           "est_resolution", "kalshi_question"]
 
 
+def _schema():
+    from analysis.data import arrow_schema
+    return arrow_schema(FIELDS, strings={"model", "pair_id", "family", "maker_venue", "side", "fill_utc", "kind",
+                                         "est_resolution", "kalshi_question"})
+
+
+SCHEMA = _schema()                   # the per-day baseline fills files (results/maker_fills_baseline/date=D)
+
+
 def utc(ms):
     return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 

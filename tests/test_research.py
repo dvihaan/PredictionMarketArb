@@ -362,10 +362,12 @@ class RunResearchTest(unittest.TestCase):
         q = {r["venue"]: r for r in self.run_store(s)[D1]["daily_quality"]}
         self.assertEqual(q["kalshi"], {"venue": "kalshi", "markets": 1, "book_rows": 3, "suspect_rows": 1,
                                        "suspect_top_rows": 1, "repairs": 2, "disconnects": 0, "hole_min": 0.0,
-                                       "trades": 0, "trades_untimed": 0})
+                                       "trades": 0, "trades_untimed": 0, "complete": True,
+                                       "incomplete_reason": None})
         self.assertEqual(q["poly"], {"venue": "poly", "markets": 1, "book_rows": 3, "suspect_rows": 1,
                                      "suspect_top_rows": 1, "repairs": 1, "disconnects": 1, "hole_min": 30.0,
-                                     "trades": 3, "trades_untimed": 1})
+                                     "trades": 3, "trades_untimed": 1, "complete": True,
+                                     "incomplete_reason": None})
 
     def test_today_ends_at_last_event(self):
         s = Store(self.tmp.name)
@@ -403,6 +405,24 @@ class OutputAndCheckTest(unittest.TestCase):
         alone = research.run_research(self.data(), from_date=D2, to_date=D2, seed=seed, today="2026-12-31", log=QUIET)
         self.assertEqual(alone[D2]["pair_quotes"], both[D2]["pair_quotes"])
         self.assertIsNone(research.load_seed(self.out, D1))
+
+    def test_incomplete_flags(self):
+        """daily_quality says whether a day's results are complete (design §4.3): flagged by the caller (e.g. a
+        failed Polymarket re-fetch), or by the research run itself when the previous live day's results are missing."""
+        from analysis import run as run_cli
+        self.two_days()
+
+        def quality(out, d, *extra):
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                run_cli.main(["research", "--source", self.store_dir, "--from", d, "--to", d, "--out", out, *extra])
+            rows = pq.ParquetFile(research._table_path(out, "daily_quality", d)).read().to_pylist()
+            return {(r["complete"], r["incomplete_reason"]) for r in rows}
+
+        self.assertEqual(quality(self.out, D1, "--incomplete", "polymarket re-fetch failed"),
+                         {(False, "polymarket re-fetch failed")})
+        self.assertEqual(quality(os.path.join(self.tmp.name, "empty"), D2),
+                         {(False, "previous day's results missing: started from empty books")})
+        self.assertEqual(quality(self.out, D2), {(True, None)})              # seeded from D1's results in --out
 
     def test_load_seed_falls_back_to_source(self):
         """Nothing in --out (a fresh job machine): the previous day's pair_quotes come from the store."""

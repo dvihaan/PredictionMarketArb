@@ -102,6 +102,7 @@ minimum order, expected resolution, tickers and ids) plus `tbill_pct`, that day'
 | `repairs` | Polymarket book mismatches repaired from REST / Kalshi resyncs |
 | `disconnects`, `hole_min` | feed disconnects and recorder stops; minutes from each to the next reconnect or start (capped at midnight) |
 | `trades`, `trades_untimed` | trades on the venue that day; those without a receive time |
+| `complete`, `incomplete_reason` | whether the day's results were built from complete inputs; if not, why (e.g. a failed Polymarket trade re-fetch, or the previous day's results missing so the day started from empty books; design §4.3) |
 
 ### 3.4 How it is built
 

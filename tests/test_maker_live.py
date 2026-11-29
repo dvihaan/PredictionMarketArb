@@ -295,6 +295,31 @@ class CutLiveMakerTest(unittest.TestCase):
         self.assertEqual(day2(self.run_two(books, trades, seed_state=True, cut=True)), [(f"{D2} 00:00:06", 50.0)])
         self.assertEqual(day2(self.run_two(books, trades, seed_state=False, cut=True)), [])
 
+    def test_schema_covers_fields(self):
+        from analysis.maker_live import FIELDS, SCHEMA
+        self.assertEqual(SCHEMA.names, FIELDS)
+
+    def test_cli_partitioned_maker_live_parts(self):
+        import contextlib
+        from analysis import run as run_cli
+        from analysis.maker_live import SCHEMA
+        books = {(D, "kalshi"): [at(T + 1000, self.KB), at(T + 30_000, self.KB)], (D, "poly"): [at(T + 1000, self.PB)],
+                 (D2, "kalshi"): [at(T2 + 1000, self.KB)], (D2, "poly"): [at(T2 + 1000, self.PB)]}
+        trades = {(D, "kalshi"): [trade("t1", 21_000, "K", 0.40, 150)]}
+        with tempfile.TemporaryDirectory() as root:
+            two_day_store(root, books, trades)
+            out = os.path.join(root, "out")
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                run_cli.main(["maker-live", "--source", root, "--out", out, "--latency", "250", "--partitioned",
+                              "--no-baseline"])
+            for d, n in ((D, 1), (D2, 0)):
+                folder = os.path.join(out, "results", "maker_fills_live", f"date={d}")
+                self.assertEqual(os.listdir(folder), ["part-l250.parquet"])
+                t = pq.ParquetFile(os.path.join(folder, "part-l250.parquet")).read()
+                self.assertTrue(t.schema.equals(SCHEMA))
+                self.assertEqual(len([r for r in t.to_pylist() if r["maker_venue"] == "kalshi"
+                                      and r["cancel_model"] == "pessimistic"]), n)    # both cancel models run
+
 
 if __name__ == "__main__":
     unittest.main()
