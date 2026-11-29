@@ -84,13 +84,19 @@ def cmd_research(args):
     seed = None if args.check or not args.from_date else research.load_seed(args.out, args.from_date)
     if seed:
         log(f"starting from the previous day's last rows ({len(seed)} pairs)")
-    result = research.run_research(data, args.from_date, args.to_date, seed=seed, log=log)
-    paths = research.write_tables(args.out, result)
-    print("\n".join(research.summary(result, paths)))
-    if args.check and result:
+    dates = research.run_research(data, args.from_date, args.to_date, seed=seed, log=log,
+                                  sink=research.FileSink(args.out, data.con))
+    print("\n".join(research.summary_from_files(args.out, dates)))
+    if args.check and dates:
         run = episodes.Run(data, log=log)
-        run.run(sorted(result))
-        quotes = [r for t in result.values() for r in t["pair_quotes"]]
+        run.run(dates)
+        # Only rows with a positive gap matter to the check (see research.check_against_episodes).
+        files = ", ".join(f"'{research._table_path(args.out, 'pair_quotes', d)}'" for d in dates)
+        cols = "pair_id, ts_ms, dur_ms, covered, gap_pyes_kno_c, gap_pno_kyes_c, tradable_pyes_kno, tradable_pno_kyes"
+        rel = data.con.execute(f"SELECT {cols} FROM read_parquet([{files}]) WHERE covered "
+                               f"AND greatest(coalesce(gap_pyes_kno_c, -1), coalesce(gap_pno_kyes_c, -1)) > 0")
+        names = [c.strip() for c in cols.split(",")]
+        quotes = [dict(zip(names, r)) for r in rel.fetchall()]
         print("\ncheck against the episodes:", research.check_against_episodes(quotes, run.tracker.done))
     print(f"\nWritten under {os.path.join(args.out, 'research')}")
 

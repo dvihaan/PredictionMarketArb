@@ -20,6 +20,8 @@ from analysis import economics, replay  # also puts Vihaan's modules on the impo
 from edge import asks_from_opposite_bids, taker_fee, walk  # noqa: E402  (unchanged fee and depth-walk math)
 
 _LEVELS_TYPE = "STRUCT(side VARCHAR, price DOUBLE)[]"
+FETCH_ROWS = 20_000         # rows fetched from DuckDB at a time
+FLUSH_ROWS = 20_000         # finished pair_quotes rows held before they are handed to the sink
 
 
 def _sql_str(s):
@@ -47,13 +49,13 @@ def _decode_levels(levels):
     return [(x["side"], x["price"]) for x in levels] if levels is not None else None
 
 
-def top_changes(con, path):
+def iter_top_changes(con, path):
     """One venue book file reduced to the rows that can change a pair's quote: each market's last row per
     millisecond (several Kalshi deltas can share one), kept when its best YES or NO bid, that bid's size, its
     suspect flag or its suspect levels differ from the market's previous row; plus every millisecond that holds a
     snapshot or REST-repair row (even if a delta follows it in that ms), because those follow a reconnect or resync, after which a market counts as current again (as in the
-    episodes). Returns dicts in time order (ties in file order): ts_ms, market, source, yb, ys, nb, ns, suspect,
-    suspect_levels (list of (side, price) or None)."""
+    episodes). Yields dicts in time order (ties in file order), streamed in batches: ts_ms, market, source, yb, ys,
+    nb, ns, suspect, suspect_levels (list of (side, price) or None)."""
     q = f"""
         WITH r AS (
           SELECT ts_ms, market, source, coalesce(suspect, false) AS suspect,
@@ -74,11 +76,20 @@ def top_changes(con, path):
            OR yb IS DISTINCT FROM pyb OR ys IS DISTINCT FROM pys OR nb IS DISTINCT FROM pnb
            OR ns IS DISTINCT FROM pns OR suspect IS DISTINCT FROM psus OR suspect_levels IS DISTINCT FROM plev
         ORDER BY ts_ms, rn"""
-    out = []
-    for ts, market, source, yb, ys, nb, ns, suspect, levels in con.execute(q).fetchall():
-        out.append({"ts_ms": ts, "market": market, "source": source, "yb": yb, "ys": ys, "nb": nb, "ns": ns,
-                    "suspect": bool(suspect), "suspect_levels": _decode_levels(levels)})
-    return out
+    cur = con.cursor()          # its own cursor, so two files can stream at once
+    cur.execute(q)
+    while True:
+        batch = cur.fetchmany(FETCH_ROWS)
+        if not batch:
+            break
+        for ts, market, source, yb, ys, nb, ns, suspect, levels in batch:
+            yield {"ts_ms": ts, "market": market, "source": source, "yb": yb, "ys": ys, "nb": nb, "ns": ns,
+                   "suspect": bool(suspect), "suspect_levels": _decode_levels(levels)}
+
+
+def top_changes(con, path):
+    """iter_top_changes as a list (small files and tests)."""
+    return list(iter_top_changes(con, path))
 
 
 def book_counts(con, path):
@@ -270,14 +281,17 @@ class QuoteBuilder:
         for pid, pair in self.pairs.items():
             self.open[pid], self.state[pid] = self._make(pair, day_start_ms, None)
 
+    def drain(self):
+        """The rows finished so far (in the order they finished), removed from the builder."""
+        out, self.done = self.done, []
+        return [{c: r[c] for c in COLUMNS} for r in out]
+
     def finish(self, end_ms):
-        """Close every open row at end_ms and return the finished rows (sorted by pair, then time)."""
+        """Close every open row at end_ms and return the remaining finished rows (sorted by pair, then time)."""
         for pid in list(self.open):
             self._close(pid, end_ms)
         self.state.clear()
-        out, self.done = self.done, []
-        out.sort(key=lambda r: (r["pair_id"], r["ts_ms"]))
-        return [{c: r[c] for c in COLUMNS} for r in out]
+        return sorted(self.drain(), key=lambda r: (r["pair_id"], r["ts_ms"]))
 
 
 # ---- the run over days -----------------------------------------------------------------------------
@@ -355,14 +369,16 @@ def _quality(data, d, events, day_end):
 
 
 def _ticks(data, d):
-    """Both venues' top_changes rows for day d, grouped by millisecond: yields (ms, [(venue, market, top)])."""
-    rows = []
-    for order, venue in enumerate(VENUES):
-        for _, path in data.files("books", d, venue=venue):
-            rows += [(r["ts_ms"], order, i, venue, r) for i, r in enumerate(top_changes(data.con, path))]
-    rows.sort(key=lambda x: x[:3])
+    """Both venues' top-of-book changes for day d, streamed and grouped by millisecond:
+    yields (ms, [(venue, market, top)])."""
+    import heapq
+    def stream(order, venue, path):
+        for i, r in enumerate(iter_top_changes(data.con, path)):
+            yield r["ts_ms"], order, i, venue, r
+    streams = [stream(order, venue, path) for order, venue in enumerate(VENUES)
+               for _, path in data.files("books", d, venue=venue)]
     cur, group = None, []
-    for ms, _, _, venue, r in rows:
+    for ms, _, _, venue, r in heapq.merge(*streams, key=lambda x: x[:3]):
         if ms != cur and group:
             yield cur, group
             group = []
@@ -372,17 +388,80 @@ def _ticks(data, d):
         yield cur, group
 
 
-def run_research(data, from_date=None, to_date=None, seed=None, today=None, log=print):
+class MemorySink:
+    """Collects the tables in memory: {date: {"pair_quotes", "pairs", "daily_quality"}} (tests, small runs)."""
+
+    def __init__(self):
+        self.result = {}
+
+    def pair_quotes(self, d, rows):
+        self.result.setdefault(d, {"pair_quotes": []})["pair_quotes"].extend(rows)
+
+    def day(self, d, pairs, quality):
+        t = self.result.setdefault(d, {"pair_quotes": []})
+        t["pair_quotes"].sort(key=lambda r: (r["pair_id"], r["ts_ms"]))
+        t["pairs"], t["daily_quality"] = pairs, quality
+
+
+class FileSink:
+    """Writes each day as <out>/research/<table>/date=D/part-0.parquet with bounded memory: pair_quotes rows are
+    appended to a temporary file in batches, then DuckDB (which spills to disk) sorts it by pair and time."""
+
+    def __init__(self, out_dir, con=None):
+        import duckdb
+        self.out_dir, self.con = out_dir, con or duckdb.connect()
+        self.writers = {}
+
+    def _tmp(self, d):
+        return _table_path(self.out_dir, "pair_quotes", d) + ".unsorted"
+
+    def pair_quotes(self, d, rows):
+        import os
+        import pyarrow.parquet as pq
+        if not rows:
+            return
+        if d not in self.writers:
+            os.makedirs(os.path.dirname(self._tmp(d)), exist_ok=True)
+            self.writers[d] = pq.ParquetWriter(self._tmp(d), PAIR_QUOTES_SCHEMA, compression="zstd")
+        self.writers[d].write_table(pa.Table.from_pylist(rows, schema=PAIR_QUOTES_SCHEMA))
+
+    def day(self, d, pairs, quality):
+        import os
+        import pyarrow.parquet as pq
+        final = _table_path(self.out_dir, "pair_quotes", d)
+        os.makedirs(os.path.dirname(final), exist_ok=True)
+        writer = self.writers.pop(d, None)
+        if writer is None:
+            pq.write_table(pa.Table.from_pylist([], schema=PAIR_QUOTES_SCHEMA), final, compression="zstd")
+        else:
+            writer.close()
+            self.con.execute(f"COPY (SELECT * FROM read_parquet({_sql_str(self._tmp(d))}, hive_partitioning = false) "
+                             f"ORDER BY pair_id, ts_ms) "
+                             f"TO {_sql_str(final)} (FORMAT parquet, COMPRESSION zstd)")
+            os.remove(self._tmp(d))
+        for table, rows in (("pairs", pairs), ("daily_quality", quality)):
+            path = _table_path(self.out_dir, table, d)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            pq.write_table(pa.Table.from_pylist(rows, schema=SCHEMAS[table]), path, compression="zstd")
+
+
+def run_research(data, from_date=None, to_date=None, seed=None, today=None, log=print, sink=None,
+                 flush_rows=FLUSH_ROWS):
     """The research tables for each live day in the range: {date: {"pair_quotes", "pairs", "daily_quality"}}.
 
     Consecutive days carry their state across midnight; the first day starts from seed (the previous day's last
     pair_quotes row per pair) if given, else empty. A day after a missing day starts empty. A complete day's rows
-    run to midnight; today's (d >= today, UTC) run to its last event."""
+    run to midnight; today's (d >= today, UTC) run to its last event.
+
+    With a sink (e.g. FileSink), rows are handed over in batches of flush_rows and the processed dates are
+    returned; without one, the tables are returned in memory."""
     import heapq
     from datetime import datetime, timezone
     today = today or datetime.now(timezone.utc).date().isoformat()
     dates = [d for d in data.dates("books") if (not from_date or d >= from_date) and (not to_date or d <= to_date)]
-    result, builder, prev, last_ms = {}, None, None, None
+    memory = sink is None
+    sink = sink or MemorySink()
+    processed, builder, prev, last_ms = [], None, None, None
     for d in dates:
         if replay.era(data, d) == "legacy":
             log(f"{d}: polling-era data, skipped (research tables cover live days only)")
@@ -404,6 +483,8 @@ def run_research(data, from_date=None, to_date=None, seed=None, today=None, log=
             if kind == 1:
                 builder.apply(ms, item)
                 last_ms = ms
+                if len(builder.done) >= flush_rows:
+                    sink.pair_quotes(d, builder.drain())
                 continue
             e = item
             if e["venue"] == "recorder" and e["event"] == "stopped":
@@ -418,13 +499,13 @@ def run_research(data, from_date=None, to_date=None, seed=None, today=None, log=
                 builder.invalidate_venue(ms, e["venue"])
             elif e["event"] == "market_closed" and e["venue"] in VENUES:
                 builder.invalidate_market(ms, e["venue"], e.get("market") or e.get("token"))
-        rows = builder.finish(end if d < today else last_event)
+        sink.pair_quotes(d, builder.finish(end if d < today else last_event))
         tbill = data.tbill(d)[0]
-        result[d] = {"pair_quotes": rows, "pairs": [_pair_row(p, tbill) for p in pairs],
-                     "daily_quality": _quality(data, d, all_events, end)}
-        log(f"{d}: {len(rows)} pair_quotes rows for {len(pairs)} pairs ({used})")
+        sink.day(d, [_pair_row(p, tbill) for p in pairs], _quality(data, d, all_events, end))
+        log(f"{d}: done, {len(pairs)} pairs ({used})")
+        processed.append(d)
         prev = d
-    return result
+    return sink.result if memory else processed
 
 
 # ---- output, seeding, checks -----------------------------------------------------------------------
@@ -439,17 +520,12 @@ def _table_path(out_dir, table, d):
 
 
 def write_tables(out_dir, result):
-    """Write each day's tables as <out>/research/<table>/date=D/part-0.parquet (zstd). Returns the paths."""
-    import os
-    import pyarrow.parquet as pq
-    paths = []
+    """Write in-memory tables ({date: tables}) with FileSink's layout. Returns the dates written."""
+    sink = FileSink(out_dir)
     for d, tables in sorted(result.items()):
-        for table, schema in SCHEMAS.items():
-            path = _table_path(out_dir, table, d)
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            pq.write_table(pa.Table.from_pylist(tables[table], schema=schema), path, compression="zstd")
-            paths.append(path)
-    return paths
+        sink.pair_quotes(d, tables["pair_quotes"])
+        sink.day(d, tables["pairs"], tables["daily_quality"])
+    return sorted(result)
 
 
 def load_seed(out_dir, d):
@@ -461,7 +537,7 @@ def load_seed(out_dir, d):
     if not os.path.exists(path):
         return None
     last = {}
-    for r in pq.read_table(path).to_pylist():
+    for r in pq.ParquetFile(path).read().to_pylist():     # the file alone (read_table would add date from the path)
         if r["pair_id"] not in last or r["ts_ms"] > last[r["pair_id"]]["ts_ms"]:
             last[r["pair_id"]] = r
     return [last[k] for k in sorted(last)]
@@ -515,19 +591,26 @@ def check_against_episodes(quote_rows, episodes):
     return out
 
 
-def summary(result, paths=()):
-    """Per day: rows, size written, covered pair-hours, and the share of covered time with a positive gap after
-    fees and with a tradable gap, in either direction."""
+def summary_from_files(out_dir, dates):
+    """Per day, from the written files: rows, MB, covered pair-hours, and the shares of covered time with a positive
+    gap after fees, a tradable gap, and a tradable gap whose return per year beats that day's T-bill (arbitrage
+    only, without the interest the venues pay)."""
     import os
-    size = collections.Counter()
-    for p in paths:
-        size[p.split("date=")[1][:10]] += os.path.getsize(p)
-    lines = ["date        rows     MB  covered pair-h  gap>0 %  tradable %"]
-    for d, t in sorted(result.items()):
-        rows = t["pair_quotes"]
-        cov = sum(r["dur_ms"] for r in rows if r["covered"])
-        pos = sum(r["dur_ms"] for r in rows if r["covered"] and max(r["gap_pyes_kno_c"] or -1, r["gap_pno_kyes_c"] or -1) > 0)
-        trd = sum(r["dur_ms"] for r in rows if r["covered"] and (r["tradable_pyes_kno"] or r["tradable_pno_kyes"]))
-        pct = (lambda x: f"{100 * x / cov:8.2f}") if cov else (lambda x: "       -")
-        lines.append(f"{d} {len(rows):8d} {size[d] / 1e6:6.2f} {cov / 3.6e6:15.1f} {pct(pos)} {pct(trd)}")
+    import duckdb
+    con = duckdb.connect()
+    lines = ["date        rows     MB  covered pair-h  gap>0 %  tradable %  beats T-bill %"]
+    for d in dates:
+        path = _table_path(out_dir, "pair_quotes", d)
+        pairs = _table_path(out_dir, "pairs", d)
+        rows, cov, pos, trd, beat = con.execute(f"""
+            SELECT count(*), sum(dur_ms) FILTER (WHERE covered),
+                   sum(dur_ms) FILTER (WHERE covered AND greatest(coalesce(gap_pyes_kno_c, -1), coalesce(gap_pno_kyes_c, -1)) > 0),
+                   sum(dur_ms) FILTER (WHERE covered AND (tradable_pyes_kno OR tradable_pno_kyes)),
+                   sum(dur_ms) FILTER (WHERE covered AND ((tradable_pyes_kno AND ann_pyes_kno_pct > p.tbill_pct)
+                                                       OR (tradable_pno_kyes AND ann_pno_kyes_pct > p.tbill_pct)))
+            FROM read_parquet({_sql_str(path)}) q LEFT JOIN read_parquet({_sql_str(pairs)}) p USING (pair_id)
+        """).fetchall()[0]
+        pct = (lambda x: f"{100 * (x or 0) / cov:8.2f}") if cov else (lambda x: "       -")
+        lines.append(f"{d} {rows:8d} {os.path.getsize(path) / 1e6:6.2f} {(cov or 0) / 3.6e6:15.1f} {pct(pos)} "
+                     f"{pct(trd)}   {pct(beat)}")
     return lines

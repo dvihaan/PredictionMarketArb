@@ -429,5 +429,39 @@ class OutputAndCheckTest(unittest.TestCase):
             self.assertTrue(os.path.exists(os.path.join(self.out, "research", table, f"date={D1}", "part-0.parquet")))
 
 
+class FileSinkTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store_dir = os.path.join(self.tmp.name, "store")
+        self.out = os.path.join(self.tmp.name, "out")
+
+    def test_streamed_files_match_memory(self):
+        from analysis.data import open_data
+        s = Store(self.store_dir, days=(D1, D2))
+        s.k(D1, 1000, **KB)
+        s.p(D1, 2000, **PB)
+        for i in range(10):                               # enough rows to cross a tiny flush threshold
+            s.k(D1, 3000 + i, yes=[(0.50 + i / 1000, 10)], no=[(0.4, 10)])
+        s.cov(D1, H10, "poly", "disconnected")
+        s.p(D1, H10 + 5, source="snapshot", **PB)
+        s.p(D2, 5000, yes=[(0.47, 10)], no=[(0.5, 10)])
+        s.finish()
+        memory = research.run_research(open_data(self.store_dir), today="2026-12-31", log=QUIET)
+        sink = research.FileSink(self.out)
+        done = research.run_research(open_data(self.store_dir), today="2026-12-31", log=QUIET, sink=sink,
+                                     flush_rows=3)
+        self.assertEqual(done, [D1, D2])
+        for d in (D1, D2):
+            for table in ("pair_quotes", "pairs", "daily_quality"):
+                path = os.path.join(self.out, "research", table, f"date={d}", "part-0.parquet")
+                self.assertEqual(pq.ParquetFile(path).read().to_pylist(), memory[d][table], (d, table))   # no path partitions
+            self.assertEqual(os.listdir(os.path.join(self.out, "research", "pair_quotes", f"date={d}")),
+                             ["part-0.parquet"])
+        lines = research.summary_from_files(self.out, [D1, D2])
+        self.assertEqual(len(lines), 3)
+        self.assertIn("beats T-bill %", lines[0])
+
+
 if __name__ == "__main__":
     unittest.main()
