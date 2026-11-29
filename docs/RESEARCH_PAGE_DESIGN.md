@@ -137,3 +137,13 @@ Command: `python -m analysis.run research --from D --to D [--source ...] [--out 
 - A recorder that dies just before midnight is only detected the next morning, so that day's last rows can run to
   midnight although coverage ended earlier (the episodes share this).
 - Ages are measured from our receive times; Polymarket's servers are in London, the recorder in Ohio.
+
+### 3.7 Results (2026-11-29)
+
+Built and verified on Nov 16–27 (details in TASKS.md 3.F): 2.7 million `pair_quotes` rows, 2.3–3.8 MB a day;
+424 MB peak footprint on the laptop with DuckDB capped at 200 MB, as on the server; the stored gaps match
+`edge.walk` exactly; against 13,907 episodes, no tradable row falls outside an episode and every episode starts on a
+positive gap. Implementation notes: the top-of-book reduction sorts in DuckDB (which spills to disk) and compares
+each market's rows in Python, because a window over a whole Polymarket day did not fit in 200 MB; rows are written in
+batches and each day's file is sorted by pair and time.
+

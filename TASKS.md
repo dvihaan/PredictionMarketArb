@@ -275,7 +275,7 @@ access) answer the research questions in [docs/RESEARCH_QUESTIONS.md](docs/RESEA
 web page, in a **guided mode** (pick a question, set filters, see a table) and a **SQL mode**, which complement each other:
 the guided mode shows the SQL it runs, so users can learn it; the SQL mode offers guidance and a plain-English assistant.
 Each stage gets a short design for Binoy's approval and is checked before the next starts.
-- [~] 3.F Research tables (`analysis/research.py`; laptop first). Design approved 2026-11-28: [docs/RESEARCH_PAGE_DESIGN.md](docs/RESEARCH_PAGE_DESIGN.md) §3; plan: [docs/superpowers/plans/2026-11-28-research-tables.md](docs/superpowers/plans/2026-11-28-research-tables.md). Replaces the planned separate `gaps`, `leadlag` and `stale` tables:
+- [x] 3.F Research tables (`analysis/research.py`; laptop first). Design approved 2026-11-28: [docs/RESEARCH_PAGE_DESIGN.md](docs/RESEARCH_PAGE_DESIGN.md) §3; plan: [docs/superpowers/plans/2026-11-28-research-tables.md](docs/superpowers/plans/2026-11-28-research-tables.md). Replaces the planned separate `gaps`, `leadlag` and `stale` tables:
   - `pair_quotes`: one row per pair each time either venue's best price or its size changes: both venues' best bids and sizes (YES and NO), the gap after fees per contract for both directions, the size at those prices, ms since each venue's best price last changed, return per year (exact columns in the 3.F design)
   - `pairs` as a table (from `ref/pairs/date=D/pairs.jsonl`)
   - `daily_quality`: per day and venue, hours covered, coverage holes and restarts, suspect share, untimed trades (so Q9 doesn't read the books)
@@ -283,6 +283,15 @@ Each stage gets a short design for Binoy's approval and is checked before the ne
   - prototype on Nov 27 (no fees yet): 234,502 rows, 2.3 MB for 55 pairs; one row per second is only 16% smaller, so keep every change; ~70 MB a month
   - the gap **before** fees is positive in 40% of Nov 27 rows, mostly 0.1–3 c on long-dated pairs (e.g. French 2027 at ~1 c), which fees remove → the gap after fees and the return per year are required columns
   - checks: fee math identical to `edge.py`; every positive gap after fees falls inside an episode, and the reverse (design §4.3)
+  - [x] built (2026-11-29): `analysis/research.py`, `python -m analysis.run research --from D --to D [--check]`; 28 tests (167 total)
+  - [x] verified on Nov 16–27 (12 live days):
+    - 2.7 million `pair_quotes` rows, 2.3–3.8 MB a day (Nov 16, a part day: 0.6 MB) → ~90 MB a month
+    - **memory:** the first version peaked at 4.3 GB (held every day's rows in memory; fixed by writing in 20k-row batches), then ran out of memory under the server's 200 MB DuckDB cap (a window over a whole Polymarket day; replaced by a sort that spills to disk plus a streaming comparison in Python). Now **424 MB footprint / 513 MB max RSS** on the laptop for the 12-day run with the 200 MB cap; all 12 days identical to the first version's output
+    - time: ~3 min for 12 days on the laptop (first run, incl. download); the capped run took 5.3 min while sharing the CPU
+    - independent fee check: every stored gap and tradable flag recomputed with `edge.walk` for Nov 17 and Nov 24: 0 mismatches in 1.16 million direction-rows
+    - against the episodes (`--check`): 13,907 episodes, 322,245 tradable rows; **0 tradable rows outside an episode, 0 episodes starting without a positive gap**
+    - first numbers (share of covered time): positive gap after fees 15–34%; tradable 15–31%; tradable **and** beating the T-bill (arbitrage alone) 0–12%, falling from ~8% on Nov 17 to 0–3% on Nov 24–27. Most tradable time is on long-dated long-shot pairs (French 2027 candidates, 2027 Oscars) where fees are near zero: 0.1–6.6% a year, below the T-bill
+    - the episodes are the heavy part of a nightly run: ~4–5 min and ~1.6 GB a day on the laptop (single core) → 3.G
 - [ ] 3.G Nightly publishing on EC2
   - after compaction, build yesterday's `pair_quotes`, episodes, maker fills (baseline and live), `daily_quality` and `pairs` → `curated/results/<table>/date=D/part-0.parquet`, listed in the manifest
   - Glue tables (partition projection) for the new tables; new columns `books.suspect_levels`, `trades.recv_ms`, `trades.tx_hash`
