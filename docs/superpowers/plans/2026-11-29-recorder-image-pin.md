@@ -2,6 +2,8 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+**Progress:** done 2026-11-29 (commits b4f144a, 9994d43; reviewed; Binoy's plan-only run: no recorder change).
+
 **Goal:** Make `infra/deploy.sh` safe again: the recorder machine keeps the image it runs today, and every deploy stops before executing a change set that would touch the recorder or the data bucket.
 
 **Architecture:** The stack's `AmiId` parameter is an SSM-parameter type that CloudFormation re-resolves on every update; it points at "latest Amazon Linux 2023", which moved on Nov 27. `deploy.sh` will point it at a project SSM parameter holding the recorder's current image ID, so the resolved value (and the template) stay the same. `deploy.sh` also creates the change set without executing it, checks it with a small Python guard, and only then executes.
@@ -39,7 +41,7 @@
 - Protected: `RecorderInstance`, `RecorderLaunchTemplate` (any action blocks); `DataBucket` (blocks on `Remove`, or `Replacement` of `True` or `Conditional`).
 - Produces: SSM parameter `/prediction-market-arb/recorder-ami` (String, the running recorder's image ID), written by `deploy.sh` when the stack exists.
 
-- [ ] **Step 1: Write the failing tests** in `tests/test_infra.py`, class `ChangeSetGuardTest`, loading `infra/changeset_guard.py` by path (it is a script, like the stack's embedded code):
+- [x] **Step 1: Write the failing tests** in `tests/test_infra.py`, class `ChangeSetGuardTest`, loading `infra/changeset_guard.py` by path (it is a script, like the stack's embedded code):
 
 ```python
 def change(logical, action="Modify", replacement="False"):
@@ -68,21 +70,21 @@ def test_cli_exit_codes(self):
 
 Also add `test_recorder_definition_unchanged`: the parsed template's `RecorderLaunchTemplate.Properties.LaunchTemplateData.ImageId` is still `{"Ref": "AmiId"}`-equivalent (with `CfnLoader`, the scalar `"AmiId"`), and `RecorderInstance.Properties` still has exactly `InstanceType` and `LaunchTemplate`.
 
-- [ ] **Step 2: Run the tests and see them fail**
+- [x] **Step 2: Run the tests and see them fail**
 
 Run: `.venv/bin/python -m unittest tests.test_infra.ChangeSetGuardTest -v`
 Expected: FAIL/ERROR: `infra/changeset_guard.py` does not exist (the definition test passes already; it pins today's state).
 
-- [ ] **Step 3: Implement `blocked_changes` and the CLI in `infra/changeset_guard.py`**
+- [x] **Step 3: Implement `blocked_changes` and the CLI in `infra/changeset_guard.py`**
 
 Standard library only (it runs on Binoy's laptop with `python3`). The summary prints `Action LogicalResourceId (Replacement: X)` per change.
 
-- [ ] **Step 4: Run the tests and see them pass**
+- [x] **Step 4: Run the tests and see them pass**
 
 Run: `.venv/bin/python -m unittest tests.test_infra -v`
 Expected: PASS (all infra tests).
 
-- [ ] **Step 5: Change `infra/deploy.sh`**
+- [x] **Step 5: Change `infra/deploy.sh`**
 
 1. After the Kalshi key check, if the stack exists (`aws cloudformation describe-stacks` succeeds), read the recorder's image ID (`RecorderInstanceId` output → `aws ec2 describe-instances ... ImageId`) and `put-parameter --overwrite --type String --name /prediction-market-arb/recorder-ami`; set `AMI_PARAM=/prediction-market-arb/recorder-ami`. Otherwise (first deploy) leave `AMI_PARAM` empty and echo that the latest image is used.
 2. Replace the single `aws cloudformation deploy` with `aws cloudformation deploy ... --no-execute-changeset`, adding `"AmiId=$AMI_PARAM"` to `--parameter-overrides` when `AMI_PARAM` is set. If the output says there are no changes, echo that and skip to the web-page upload. Otherwise take the change set ARN from the output, run `aws cloudformation describe-change-set --change-set-name "$ARN" --output json | python3 "$HERE/changeset_guard.py"`; if it exits 1 and `ALLOW_RECORDER_CHANGE` is not `1`, delete the change set, print `Stopped: this change set would change the recorder or the data bucket (see above). Nothing was deployed. To proceed anyway: ALLOW_RECORDER_CHANGE=1 infra/deploy.sh` and exit 1.
@@ -90,18 +92,18 @@ Expected: PASS (all infra tests).
 4. Otherwise `aws cloudformation execute-change-set` and `aws cloudformation wait stack-update-complete` (or `stack-create-complete` for a first deploy), then continue as today.
 5. Update the header comment: the two new environment variables and why the image is pinned.
 
-- [ ] **Step 6: Check the script**
+- [x] **Step 6: Check the script**
 
 Run: `bash -n infra/deploy.sh && .venv/bin/cfn-lint infra/stack.yaml`
 Expected: no output from either (the template is unchanged).
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add infra/changeset_guard.py infra/deploy.sh tests/test_infra.py
 git commit -m "Pin the recorder's image and stop any deploy that would change the recorder or the data bucket"
 ```
 
-- [ ] **Step 8: Verify with Binoy (no deploy)**
+- [x] **Step 8: Verify with Binoy (no deploy)**
 
 Ask Binoy to run `PLAN_ONLY=1 ALERT_EMAILS=... infra/deploy.sh` (or approve the executor running it). Expected: "No changes to deploy", or a summary with no `RecorderInstance`/`RecorderLaunchTemplate` lines and exit 0. If the guard blocks, stop and report the summary: do not look for a way around it. Then update TASKS.md Open questions 4 to "resolved" with the date and the plan-only result, and commit.

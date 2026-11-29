@@ -2,6 +2,8 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+**Progress:** not started (after the daily-analyses plan).
+
 **Goal:** Move all processing off the recorder machine: scheduled EC2 machines run the nightly processing and analyses (00:30 UTC) and the 3-hourly refresh, publish results to `curated/results/`, catch up and flag incomplete days, and delete themselves when done; then backfill Nov 16 onward and switch over.
 
 **Architecture:** A new `jobs/` package holds the S3 lock, day status files, a memory-gated parallel job runner, the nightly/refresh/rebuild flows and CloudWatch helpers. EventBridge Scheduler launches instances from two launch templates (nightly, refresh) tagged with the job; a small user-data stub sets a shutdown backstop, fetches the deployed commit and runs `infra/jobs/boot.sh`, which runs `python -m jobs.main <job>`, uploads the log and shuts down (the instance terminates on shutdown). `update.sh` records the deployed commit in SSM; `ops.sh` reads job logs and starts rebuilds.
