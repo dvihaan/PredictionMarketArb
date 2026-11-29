@@ -234,6 +234,75 @@ class LiveEpisodesTest(unittest.TestCase):
             PAIR = saved
 
 
+class CutEpisodesTest(unittest.TestCase):
+    """Each day stands alone (docs/RESEARCH_PAGE_DESIGN.md §4.5): an episode open at midnight ends there and the
+    next day, started from the end-of-day state, continues it from 00:00."""
+
+    H = 3_600_000
+
+    def setUp(self):
+        from tests import test_research as tr
+        from recorder.books import KalshiBook, PolyBook
+        from recorder.compact import dump_state, state_key
+        self.tr = tr
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        s = tr.Store(self.tmp.name, days=(tr.D1, tr.D2))
+        kalshi, poly = dict(yes=[(0.5, 10)], no=[(0.4, 10)]), dict(yes=[(0.3, 10)], no=[(0.6, 10)])  # 0.40 + 0.50
+        s.k(tr.D1, 10 * self.H, **kalshi)
+        s.p(tr.D1, 10 * self.H, **poly)
+        s.p(tr.D1, 12 * self.H, yes=[(0.3, 10)], no=[(0.6, 20)])        # still open, more size
+        s.k(tr.D2, 1 * self.H, **kalshi)                                 # day 2's first changes keep the edge
+        s.p(tr.D2, 1 * self.H, yes=[(0.3, 10)], no=[(0.6, 20)])
+        s.p(tr.D2, 5 * self.H, yes=[(0.3, 10)], no=[(0.4, 10)])         # gone at 05:00
+        s.finish()
+        kb, pb = KalshiBook(), PolyBook()
+        kb.yes, kb.no = {0.5: 10.0}, {0.4: 10.0}
+        pb.bid, pb.ask = {0.3: 10.0}, {0.4: 20.0}                        # NO bid 0.6 = YES ask 0.4
+        s.store.write(state_key(tr.D1), dump_state({"K": kb}, {"Y": pb}))
+        self.results = os.path.join(self.tmp.name, "out")
+        rows = [{c: None for c in tr.research.COLUMNS} | {"pair_id": "P", "ts_ms": tr.T2 - 1, "dur_ms": 1,
+                                                          "covered": True}]
+        path = tr.research._table_path(self.results, "pair_quotes", tr.D1)
+        os.makedirs(os.path.dirname(path))
+        pq.write_table(pa.Table.from_pylist(rows, schema=tr.research.PAIR_QUOTES_SCHEMA), path)
+        write_manifest(s.store)
+
+    def day(self, d, seeded, today="2026-12-31"):
+        from analysis.episodes import run_day
+        from analysis.seed import day_seed
+        data = open_data(self.tmp.name)
+        seed = day_seed(data, d, self.results) if seeded else None
+        rows, _ = run_day(data, d, seed=seed, today=today, log=lambda *_: None)
+        return rows
+
+    def test_open_episode_ends_at_midnight(self):
+        rows = self.day(self.tr.D1, seeded=False)
+        self.assertEqual([(r["start_utc"], r["end_reason"], r["duration_s"], r["continues"]) for r in rows],
+                         [(f"{self.tr.D1} 10:00:00", "midnight", 14 * 3600.0, False)])
+
+    def test_next_day_continues_from_seed(self):
+        rows = self.day(self.tr.D2, seeded=True)
+        self.assertEqual([(r["start_utc"], r["end_reason"], r["duration_s"], r["continues"]) for r in rows],
+                         [(f"{self.tr.D2} 00:00:00", "edge_gone", 5 * 3600.0, True)])
+
+    def test_without_seed_next_day_starts_at_first_tick(self):
+        rows = self.day(self.tr.D2, seeded=False)
+        self.assertEqual([(r["start_utc"], r["duration_s"], r["continues"]) for r in rows],
+                         [(f"{self.tr.D2} 01:00:00", 4 * 3600.0, False)])
+
+    def test_today_keeps_still_open(self):
+        rows = self.day(self.tr.D1, seeded=False, today=self.tr.D1)
+        self.assertEqual([(r["end_reason"], r["duration_s"]) for r in rows], [("still_open", 2 * 3600.0)])
+
+    def test_cut_run_over_two_days(self):
+        rows, run = run_episodes(open_data(self.tmp.name), cut=True, results_dir=self.results, today="2026-12-31",
+                                 log=lambda *_: None)
+        self.assertEqual(sorted((r["start_utc"], r["continues"]) for r in rows),
+                         [(f"{self.tr.D1} 10:00:00", False), (f"{self.tr.D2} 00:00:00", True)])
+        self.assertEqual(run.first_ms, self.tr.T1 + 10 * self.H)
+
+
 class LegacyReproductionTest(unittest.TestCase):
     """The acceptance gate: on Vihaan's SQLite recording, the port reproduces analyze_stream.py exactly
     (every original column of every episode, in the same order)."""

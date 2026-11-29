@@ -10,6 +10,9 @@ so the original columns reproduce Vihaan's episodes.csv. Live days are evaluated
 Columns, in order: Vihaan's original ones (LEGACY_FIELDS, peak-based), then (docs/TAKER_REVIEW.md):
     rule_note, opportunity_id   the pair's rule notes; one id per opportunity, joining episodes of the same
                         pair/basket split only by a coverage gap shorter than JOIN_GAP_S (e.g. recorder restarts)
+    continues           per-day runs (cut mode, docs/RESEARCH_PAGE_DESIGN.md §4.5): the episode was already open at
+                        the previous midnight and continues here from 00:00 (its start is a day boundary, not a
+                        moment a trader reacted to); an episode open at the day's end ends there ("midnight")
     start_*             the headline: what a trader acting when the episode began would get (profit, size,
                         top edge, capital in total and per venue, return, annualized to est_resolution)
     carry_pct           interest the venues pay on that capital (Kalshi APY; Polymarket holding rewards where
@@ -50,7 +53,7 @@ JOIN_GAP_S = 120
 def fields(latencies=LATENCIES_MS, budgets=economics.BUDGETS):
     lat = [f"{k}_{ms}ms" for ms in latencies for k in ("profit", "size")]
     bud = [f"{k}_{b // 1000}k" for b in budgets for k in ("profit", "size")]
-    return (LEGACY_FIELDS + ["rule_note", "opportunity_id",
+    return (LEGACY_FIELDS + ["rule_note", "opportunity_id", "continues",
                              "start_profit", "start_size", "start_top_edge_c", "start_capital",
                              "start_capital_kalshi", "start_capital_poly", "start_return_pct", "start_annualized_pct",
                              "carry_pct", "start_total_annualized_pct", "tbill_pct", "start_excess_pct",
@@ -180,6 +183,7 @@ def row(ep, run):
     worst_end = economics.worst_case_end(ep["start"], k_rec, p_rec)
     worst_ann = economics.annualize(s_ret, ep["start"], worst_end) if s_ret is not None and worst_end else None
     out.update(rule_note=p.get("rule_note"), opportunity_id=ep.get("opportunity_id"),
+               continues=run.seeded_at is not None and ep["start"] == run.seeded_at,
                start_profit=round(sf.profit, 2), start_size=round(sf.size, 2),
                start_top_edge_c=round(sf.top_edge * 100, 2), start_capital=round(sf.capital, 2),
                start_capital_kalshi=round(cap_kalshi, 2), start_capital_poly=round(cap_poly, 2),
@@ -250,6 +254,20 @@ class Run:
         self.down_since = None             # live: when the recorder last stopped cleanly, until it starts again
         self._tbill, self._markets = {}, {}
         self.carry = economics.Carry()
+        self.seeded_at = None              # cut mode: the day start this run was seeded at (see seed())
+
+    def seed(self, seed):
+        """Start a live day from the previous day's end state (analysis.seed.Seed): its books, the markets
+        current at midnight, and episodes for every pair whose hedge is already profitable at 00:00 (they continue
+        the previous day's). The day counts as live from midnight, so a recorder crash spanning midnight cuts at
+        00:00, as in the research tables."""
+        self.live = True
+        self.state.update(seed.rows)
+        self.valid |= seed.valid
+        self.seeded_at = self.first_ms = self.last_ms = seed.day_start_ms
+        for p in self.pairs:
+            if ("kalshi", p["kalshi_ticker"]) in self.valid and ("poly", p["poly_yes_token"]) in self.valid:
+                self._evaluate(p, seed.day_start_ms)
 
     # -- helpers --
 
@@ -409,7 +427,9 @@ class Run:
 
     # -- driver --
 
-    def run(self, dates):
+    def run(self, dates, end_ms=None, end_reason="still_open"):
+        """Episodes over dates, in one continuous run. Open episodes end at end_ms (default: the last book change)
+        with end_reason."""
         prev_era = None
         for d in dates:
             self._set_pairs(d)
@@ -422,18 +442,80 @@ class Run:
             (self.run_live_day if self.live else self.run_legacy_day)(d)
             prev_era = day_era
         self.probes.flush()
-        if self.last_ms is not None:
-            self.tracker.close_all(self.last_ms, "still_open")
+        end = end_ms if end_ms is not None else self.last_ms
+        if end is not None:
+            self.tracker.close_all(end, end_reason)
         join_opportunities(self.tracker.done)
         return sorted((row(e, self) for e in self.tracker.done), key=lambda r: -r["peak_profit"])
 
 
-def run_episodes(data, from_date=None, to_date=None, max_gap=30, latencies=LATENCIES_MS, log=print):
-    """Episodes for every book date in [from_date, to_date] (the data object's range if not given)."""
-    dates = [d for d in data.dates("books") if (not from_date or d >= from_date) and (not to_date or d <= to_date)]
+DAY_MS = 86_400_000
+
+
+def _utc_today():
+    return datetime.now(timezone.utc).date().isoformat()
+
+
+def _day_start_ms(d):
+    return int(datetime.fromisoformat(d).replace(tzinfo=timezone.utc).timestamp() * 1000)
+
+
+def run_day(data, d, seed=None, today=None, max_gap=30, latencies=LATENCIES_MS, log=print):
+    """One live day on its own (cut mode): a fresh run, seeded from the previous day's end state if given. Open
+    episodes end at midnight ("midnight") on a complete day, or at the last book change ("still_open") on today."""
     run = Run(data, max_gap, latencies, log)
-    rows = run.run(dates)
+    run._set_pairs(d)
+    if seed is not None:
+        run.seed(seed)
+    complete = d < (today or _utc_today())
+    rows = run.run([d], end_ms=_day_start_ms(d) + DAY_MS if complete else None,
+                   end_reason="midnight" if complete else "still_open")
     return rows, run
+
+
+def merge_runs(runs):
+    """One summary view (first/last time, gaps, latencies, stats) of several runs, for summary()."""
+    import types
+    firsts = [r.first_ms for r in runs if r.first_ms is not None]
+    lasts = [r.last_ms for r in runs if r.last_ms is not None]
+    stats = collections.Counter()
+    for r in runs:
+        stats.update(r.stats)
+    return types.SimpleNamespace(first_ms=min(firsts) if firsts else None, last_ms=max(lasts) if lasts else None,
+                                 gaps=[g for r in runs for g in r.gaps], stats=stats,
+                                 latencies_seen=[x for r in runs for x in r.latencies_seen])
+
+
+def run_episodes(data, from_date=None, to_date=None, max_gap=30, latencies=LATENCIES_MS, log=print, cut=False,
+                 results_dir=None, today=None):
+    """Episodes for every book date in [from_date, to_date] (the data object's range if not given).
+
+    cut=False: one continuous run (the library default). cut=True: polling-era days still run continuously, and
+    each live day runs on its own (run_day), seeded from the previous day's end state (analysis.seed.day_seed,
+    looking in results_dir first for the previous day's pair_quotes)."""
+    dates = [d for d in data.dates("books") if (not from_date or d >= from_date) and (not to_date or d <= to_date)]
+    if not cut:
+        run = Run(data, max_gap, latencies, log)
+        rows = run.run(dates)
+        return rows, run
+    from analysis.seed import day_seed
+    legacy = [d for d in dates if replay.era(data, d) == "legacy"]
+    rows, runs = [], []
+    if legacy:
+        run = Run(data, max_gap, latencies, log)
+        rows += run.run(legacy)
+        runs.append(run)
+    for d in dates:
+        if d in legacy:
+            continue
+        seed = day_seed(data, d, results_dir)
+        if seed is None:
+            log(f"{d}: no starting state (previous day's end state or pair_quotes missing): starting from empty books")
+        day_rows, run = run_day(data, d, seed=seed, today=today, max_gap=max_gap, latencies=latencies, log=log)
+        rows += day_rows
+        runs.append(run)
+    rows.sort(key=lambda r: -r["peak_profit"])
+    return rows, merge_runs(runs)
 
 
 def summary(rows, run):
