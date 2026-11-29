@@ -404,6 +404,43 @@ class OutputAndCheckTest(unittest.TestCase):
         self.assertEqual(alone[D2]["pair_quotes"], both[D2]["pair_quotes"])
         self.assertIsNone(research.load_seed(self.out, D1))
 
+    def test_seeded_day_after_crash_before_midnight_matches_multi_day(self):
+        """The recorder died on D1 (no stop) and restarted at 00:30 on D2: D2 is a hole until then, seeded or not."""
+        s = Store(self.store_dir, days=(D1, D2))
+        s.k(D1, 1000, **KB)
+        s.p(D1, 2000, **PB)
+        s.cov(D2, 1_800_000, "recorder", "started")
+        s.k(D2, 1_801_000, source="snapshot", **KB)
+        s.p(D2, 1_801_000, source="snapshot", **PB)
+        s.finish()
+        both = research.run_research(self.data(), today="2026-12-31", log=QUIET)
+        research.write_tables(self.out, {D1: both[D1]})
+        alone = research.run_research(self.data(), from_date=D2, to_date=D2, seed=research.load_seed(self.out, D2),
+                                      today="2026-12-31", log=QUIET)
+        first = both[D2]["pair_quotes"][0]
+        self.assertEqual((first["ts_ms"], first["covered"], first["dur_ms"]), (T2, False, 1_801_000))
+        self.assertEqual(alone[D2]["pair_quotes"], both[D2]["pair_quotes"])
+
+    def test_load_seed_uses_little_memory(self):
+        """The nightly run loads the seed on a server with ~520 MB free; a day can hold 300k+ rows."""
+        import tracemalloc
+        pids, per = [f"P{i:02d}" for i in range(57)], 2_100            # ~120k rows
+        n = len(pids) * per
+        cols = {f.name: pa.nulls(n, f.type) for f in research.PAIR_QUOTES_SCHEMA}
+        cols.update(pair_id=pa.array([p for p in pids for _ in range(per)]),
+                    ts_ms=pa.array([T1 + i for _ in pids for i in range(per)], pa.int64()),
+                    covered=pa.array([True] * n))
+        path = research._table_path(self.out, "pair_quotes", D1)
+        os.makedirs(os.path.dirname(path))
+        pq.write_table(pa.Table.from_arrays([cols[c] for c in research.COLUMNS], schema=research.PAIR_QUOTES_SCHEMA),
+                       path)
+        tracemalloc.start()
+        seed = research.load_seed(self.out, D2)
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        self.assertEqual([(r["pair_id"], r["ts_ms"]) for r in seed], [(p, T1 + per - 1) for p in pids])
+        self.assertLess(peak, 20_000_000)
+
     def test_check_against_episodes_clean(self):
         from analysis.episodes import Run
         s = Store(self.store_dir)

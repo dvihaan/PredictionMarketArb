@@ -476,8 +476,9 @@ def run_research(data, from_date=None, to_date=None, seed=None, today=None, log=
         if builder is not None and prev is not None and _day_start_ms(prev) + DAY_MS == start:
             builder.midnight(start, pairs)
         else:
-            builder = QuoteBuilder(pairs, start, seed=seed if builder is None else None)
-            last_ms = None
+            first = builder is None
+            builder = QuoteBuilder(pairs, start, seed=seed if first else None)
+            last_ms = start if first and seed else None     # seeded: the previous day was live until midnight
         all_events = replay.coverage(data, d)
         events = [(e["recv_ms"], 0, i, e) for i, e in enumerate(all_events) if e["event"] in _COVERAGE_RULES]
         ticks = ((ms, 1, 0, group) for ms, group in _ticks(data, d))
@@ -533,7 +534,10 @@ def write_tables(out_dir, result):
 
 
 def load_seed(out_dir, d):
-    """Each pair's last pair_quotes row from the day before d, if that day was written to out_dir; else None."""
+    """Each pair's last pair_quotes row from the day before d, if that day was written to out_dir; else None.
+
+    Reads the file in batches and turns only each batch's latest row per pair into a dict: a day can hold 300k+ rows
+    and the nightly run has about 520 MB."""
     import os
     from datetime import date, timedelta
     import pyarrow.parquet as pq
@@ -541,9 +545,15 @@ def load_seed(out_dir, d):
     if not os.path.exists(path):
         return None
     last = {}
-    for r in pq.ParquetFile(path).read().to_pylist():     # the file alone (read_table would add date from the path)
-        if r["pair_id"] not in last or r["ts_ms"] > last[r["pair_id"]]["ts_ms"]:
-            last[r["pair_id"]] = r
+    # ParquetFile reads the file alone (read_table would add date from the path).
+    for batch in pq.ParquetFile(path).iter_batches(batch_size=FETCH_ROWS):
+        latest = {}
+        for i, (pid, ts) in enumerate(zip(batch.column("pair_id").to_pylist(), batch.column("ts_ms").to_pylist())):
+            if pid not in latest or ts > latest[pid][1]:
+                latest[pid] = (i, ts)
+        for r in batch.take([i for i, _ in latest.values()]).to_pylist():
+            if r["pair_id"] not in last or r["ts_ms"] > last[r["pair_id"]]["ts_ms"]:
+                last[r["pair_id"]] = r
     return [last[k] for k in sorted(last)]
 
 
