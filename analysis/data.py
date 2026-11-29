@@ -165,8 +165,11 @@ class Data:
         self.from_date, self.to_date = from_date, to_date
         self.manifest = source.manifest()
         self.con = duckdb.connect()
-        # Optional cap on DuckDB's memory (e.g. PMA_DUCKDB_MEMORY=200MB on the 0.5 GB server): sorts then
-        # spill to a temporary folder instead of growing in memory.
+        # Optional cap on DuckDB's memory (e.g. PMA_DUCKDB_MEMORY=1GB per job on the job machines): sorts then
+        # spill to a temporary folder instead of growing in memory. Row order is kept (DuckDB's default
+        # preserve_insertion_order = true): the replay and the research tables read each file in order, and
+        # turning it off made DuckDB hand rows over out of file order, which made the Nov 24 episodes wrong
+        # (145 instead of 141; docs/RESEARCH_PAGE_DESIGN.md §4.5, fix 2).
         limit = os.environ.get("PMA_DUCKDB_MEMORY")
         if limit:
             spill = os.path.join(getattr(source, "cache_dir", None) or DEFAULT_CACHE, "duckdb_tmp")
@@ -174,7 +177,6 @@ class Data:
             self.con.execute(f"SET memory_limit = {_sql_str(limit)}")
             self.con.execute(f"SET temp_directory = {_sql_str(spill)}")
             self.con.execute(f"SET threads = {int(os.environ.get('PMA_DUCKDB_THREADS', '2'))}")
-            self.con.execute("SET preserve_insertion_order = false")
         self.tables = {}
         for table, entries in sorted(self.manifest["tables"].items()):
             if table == "ref":

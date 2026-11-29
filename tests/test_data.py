@@ -90,6 +90,17 @@ class LocalTest(unittest.TestCase):
         self.assertEqual(data.pairs("2026-11-10")[1], "ref/pairs/date=2026-11-17")
         self.assertEqual(data.tbill("2026-11-20"), (4.26, "2026-11-16"))
 
+    def test_memory_cap_keeps_row_order(self):
+        """PMA_DUCKDB_MEMORY caps DuckDB but must keep file order: the replay and the research tables read files
+        in order, and with preserve_insertion_order = false the Nov 24 episodes came out wrong (145, not 141)."""
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"PMA_DUCKDB_MEMORY": "200MB"}):
+            data = open_data(self.tmp.name)
+        setting = lambda name: data.con.execute(f"SELECT current_setting('{name}')").fetchone()[0]  # noqa: E731
+        self.assertIs(setting("preserve_insertion_order"), True)
+        self.assertNotEqual(setting("memory_limit"), open_data(self.tmp.name).con.execute(
+            "SELECT current_setting('memory_limit')").fetchone()[0])
+
     def test_pairs_fall_back_to_watchlist(self):
         empty = tempfile.TemporaryDirectory()
         try:
