@@ -160,7 +160,7 @@ until midnight, so a recorder crash spanning midnight is a hole; and the seed is
 previous day, so a seeded day peaks at 468–507 MB instead of up to 716 MB. Seeded single-day runs for Nov 17–27 equal
 the multi-day tables exactly.
 
-## 4. Stage 3.G: nightly publishing on transient machines (draft, 2026-11-29)
+## 4. Stage 3.G: nightly publishing on transient machines (for Binoy's approval, 2026-11-29)
 
 ### 4.1 Why
 
@@ -206,6 +206,19 @@ AWS scheduler ── 00:30 UTC ──────────▶ nightly machine
 4. The manifest is rebuilt; `ResultsOK` is reported only if every job succeeded.
 
 **Refresh job:** today's curated tables so far, as today; no analyses (complete days only, Stage 3 design §3.7).
+
+**Missing or incomplete days (Binoy, 2026-11-29: catch up, publish, flag).** Each day starts from the one before, so a
+missing or incomplete day affects the days after it.
+- **Catch-up:** each nightly job first builds any result days missing in the last 7, in date order, then yesterday
+  (as the nightly processing already catches up missing days). A day counts as built when its status file exists
+  (`curated/results/_status/date=D.json`, written at the end of that day's run, with its completeness and reasons;
+  not a research table).
+- **Incomplete inputs are published and flagged:** a failed Polymarket trade re-fetch (maker fills and trade counts may
+  be low), or a previous day that is missing and can't be rebuilt (the day starts from empty books). `daily_quality`
+  gains `complete` and `incomplete_reason` (Claude's call: it is already the table researchers check for data
+  quality, Q9), `ResultsOK` is withheld, and the alarm emails.
+- **Rebuild:** `infra/ops.sh rebuild D` starts a machine of the nightly kind that reruns day D and every later day in
+  date order, research tables first, then the episodes and maker runs side by side (as in the backfill, §4.9).
 
 ### 4.4 Machines and cost (on-demand, us-east-2, checked 2026-11-29)
 
