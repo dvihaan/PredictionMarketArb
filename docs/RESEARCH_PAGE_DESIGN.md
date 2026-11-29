@@ -20,7 +20,7 @@ web page:
 | Stage | What |
 |---|---|
 | 3.F | Research tables: `pair_quotes`, `pairs`, `daily_quality` (this document, §3) |
-| 3.G | Nightly publishing on EC2: results tables, Glue, backfill, server memory check |
+| 3.G | Nightly publishing on transient machines: processing and analyses off the recorder, results tables, Glue, backfill (§4) |
 | 3.H | Query library: the research questions as explained SQL, both engines where possible |
 | 3.I | Research page: guided mode and SQL mode |
 | 3.J | SQL-mode guidance |
@@ -159,4 +159,179 @@ Final review (a fresh reviewer, 2026-11-29): three fixes, all in the seeded sing
 until midnight, so a recorder crash spanning midnight is a hole; and the seed is read without loading the whole
 previous day, so a seeded day peaks at 468–507 MB instead of up to 716 MB. Seeded single-day runs for Nov 17–27 equal
 the multi-day tables exactly.
+
+## 4. Stage 3.G: nightly publishing on transient machines (draft, 2026-11-29)
+
+### 4.1 Why
+
+Researchers have no AWS access, so the page can only show what is published. Yesterday's research tables (Q1, Q2,
+Q5, Q6, Q8–Q10), episodes (Q3, Q4) and maker fills (Q7) must be built every night and published where both engines
+read them, with Nov 16 onward backfilled once.
+
+The recorder machine cannot do this work: it has about 520 MB free beside the recorder, and per day the research tables
+need 468–507 MB, the episodes 789 MB and the maker model 804 MB (laptop, 200 MB DuckDB cap). More importantly, the
+recorded data is the project's irreplaceable asset. Binoy's design principle (2026-11-29): **processing runs on
+transient machines and must not affect the recorder machine in any way**, lowering the risk of gaps in the data. So the
+existing nightly processing and 3-hourly refresh move off the recorder too, and the recorder machine runs only the
+recorder.
+
+### 4.2 Decisions (Binoy, 2026-11-29)
+
+| # | Decision | Rationale |
+|---|---|---|
+| G1 | Processing runs on **transient machines**, not on the recorder machine (rejected: a bigger shared server; reworking the algorithms to fit) | Isolation protects the data fetch; a shared server is not future-proof; the algorithms stay as they are |
+| G2 | The existing **nightly processing** (compaction, Polymarket re-fetch, reference snapshot) and the **3-hourly refresh** move as well | The principle; neither job needs anything local to the recorder (both read and write S3; only the recorder uses the Kalshi key) |
+| G3 | The transient machines are **scheduled EC2 instances** (not Fargate containers or AWS Batch), sized so memory is never a problem and with enough processors to finish quickly | Reuses EC2, the setup script and CloudFormation; finishing fast costs less than running long |
+| G4 | Claude's proposals: independent jobs in parallel; the schedules; results in `curated/results/` with manifest and Glue; backfill on the same kind of machine; the safety measures in §4.7 | Approved as proposed |
+| G5 | Machines are deleted as soon as their jobs end; one generous nightly size (32 GB) rather than choosing a size each night, with the job runner starting jobs only while memory is free and an alarm at 50% of memory (§4.4) | Binoy asked for off-when-done and growth-proof sizing without cost overrun |
+| G6 | **Each day stands alone** (§4.5), with two fixes that make memory per job bounded: book files written in time order, and DuckDB keeping row order under its memory cap | Every published day is final and reproducible, nightly equals backfill, and memory no longer depends on how a day went |
+
+### 4.3 How it works
+
+```
+AWS scheduler ── 00:30 UTC ──────────▶ nightly machine (8 cores, 32 GB) ─┐
+              ── 03:15, 06:15 … 21:15 ─▶ refresh machine (2 cores, 4 GB) ─┤
+                                                                         ▼
+  start: read the deployed commit → fetch the code at that commit → install → take the S3 lock
+  run the job (below) → upload the log → release the lock → shut down (the machine deletes itself)
+```
+
+**Nightly job** (for yesterday, D):
+1. Processing, as today (Polymarket trade re-fetch, raw files → curated books/trades/coverage, end-of-day books,
+   reference snapshot, `NightlyOK` metric), with one change: each book file is written in time order (§4.5, fix 1).
+2. Analyses, side by side on separate cores: research tables (seeded from D−1, §3.4), episodes, Vihaan's maker
+   baseline, and the live maker model with one process per reaction time. Each process takes about 0.8 GB.
+3. Each table is published as soon as its own job succeeds (an S3 upload replaces a file whole, so readers never see
+   half a file); a failed job does not hold back the others.
+4. The manifest is rebuilt; `ResultsOK` is reported only if every job succeeded.
+
+**Refresh job:** today's curated tables so far, as today; no analyses (complete days only, Stage 3 design §3.7).
+
+### 4.4 Machines and cost (on-demand, us-east-2, checked 2026-11-29)
+
+| Job | Machine | Price | Estimate |
+|---|---|---|---|
+| Nightly | m8g.2xlarge: 8 Graviton4 cores, 32 GB, not throttled | $0.359/h | ~15–20 min a night including ~3 min of setup → ~$3.6/month |
+| Refresh | c7g.large: 2 Graviton3 cores, 4 GB, not throttled | $0.072/h | 7 runs × ~8 min a day → ~$2/month |
+| Both | public IPv4 while running (the Kalshi API has no IPv6); disk deleted with the machine | | < $0.50/month |
+
+About $6 a month in total, beside today's ~$9 for the recorder, storage and alarms.
+
+**Growth (Binoy, 2026-11-29: size for growing volume, adaptively, unless one size covers it without cost overrun).**
+With the two fixes in §4.5, a job needs about 0.8–0.9 GB per day even on the busiest day, and that grows with the
+number of markets, not with time. One generous size covers it at almost no cost: 32 GB is about six times what the
+nightly jobs need in parallel (~5 GB), for ~$0.40 a month more than 16 GB (c8g.2xlarge, $0.318/h). Choosing the type automatically each night would add a moving part to save
+cents. What adapts instead:
+- The job runner starts a job only when the memory it needs (its peak from the previous night, with a margin) is
+  free, so growing needs make the night slower, never out of memory.
+- Each night reports its peak memory as a metric; an alarm emails at 50% of the machine's memory, long before
+  anything fails, and the nightly machine type is one stack setting.
+
+**Off when done (Binoy, 2026-11-29).** A machine shuts down, and so deletes itself, the moment its last job ends,
+success or failure, after uploading its log. Backstops: an operating-system shutdown timer set at start (§4.7) and,
+last, the $20 budget alert; the worst case is a machine hung for a day, about $9.
+
+### 4.5 Days and midnight (Binoy, 2026-11-29: option A, with fixes 1 and 2)
+
+Measured on Nov 25 (single-day run versus the Nov 25 part of a Nov 24–25 run):
+- Episodes: the single-day run had 11 extra episodes (165 vs 154; $2,195 vs $1,643 peak profit). They are exactly the
+  11 episodes that began on Nov 24 and ran past midnight (up to 19 h, French 2027 and Oscar pairs), which the
+  single-day run starts again about a minute after midnight, once both books have been seen. Published night by
+  night, they would be counted twice.
+- Maker: the single-day run had 40–75% more fills and 55–100% more profit, because the capital limits ($1,000 per pair,
+  $10,000 in total) apply per run and capital stays committed until resolution: in the two-day run Nov 24 had already
+  committed $4,400–5,600. One continuous run would fill the limits with long-dated pairs and stop making fills.
+
+**Each day stands alone**, like `pair_quotes` (§3.2):
+- **Books** start from the previous day's end-of-day state, so no market is blind at midnight. The nightly processing
+  already saves every market's end-of-day book (`curated/_state/books/date=D.json`); the replay uses it, cut to the 25
+  levels the curated rows keep, and treats it as current at midnight unless the coverage events say otherwise (the
+  same rule as the research tables, §3.4).
+- **Episodes:** one still open at midnight ends there (`end_reason = midnight`). If the gap is still there at 00:00,
+  the next day's episode starts at 00:00 and is marked `continues = true`, with a `chain_id` shared by all pieces of
+  one opportunity, so queries count opportunities once and can join the pieces for full length (the query library,
+  3.H, and the researcher guide, 3.L, say so).
+- **Maker:** each day is its own run, so the capital limits restart every day ("what could $10,000 earn in one day").
+  Resting quotes end at midnight.
+- Look-aheads that cross midnight (an episode's 5 s reaction check, a maker's 60 s price move after a fill) are
+  "unknown", as they already are when they fall in a coverage hole.
+- Nightly results equal the backfill, which is the same job run day by day (§4.9). Vihaan's episode and maker rules are
+  unchanged; the day boundary is how the runs are cut.
+
+**Fix 1: book files in time order.** The replay restores time order with a buffer as long as the file's latest row
+(suspect Polymarket rows wait for their repair before they are written), so its memory followed the day's longest
+repair: 0.6 min on Nov 25 (job peak ~0.8 GB), 33 min on Nov 24 (~1.9 GB), 136 min on Nov 26, 281 min on Nov 20. The
+nightly processing now writes each book file sorted by time (a stable sort, so rows of the same millisecond keep their
+order); existing files are re-sorted once. Tested on Nov 24: identical episodes, 0.80 GB instead of 1.85 GB; the sort
+took 13.6 s.
+
+**Fix 2: row order under the memory cap.** The DuckDB memory setting (`PMA_DUCKDB_MEMORY`) also set
+`preserve_insertion_order = false`, under which DuckDB may hand rows over out of file order, and the episodes came out
+wrong (Nov 24: 145 instead of 141; on a sorted file, 234). The cap stays and row order is preserved: on the sorted Nov 24
+file, identical to the uncapped result with 0.80 GB (200 MB cap) or 0.87 GB (1 GB cap). The 3.F `--check` ran with the
+old setting and is rerun after the fix. Earlier laptop results were uncapped and are unaffected.
+
+### 4.6 Code version and deploys
+
+- `infra/update.sh` records the deployed commit (SSM parameter `/prediction-market-arb/deployed-commit`), and the
+  transient machines run exactly that commit, never the branch tip. VS Code pushes every commit to GitHub, so this
+  keeps Binoy in control of what runs.
+- (Claude's proposal) `infra/update.sh jobs` changes only the commit the transient machines run, without restarting
+  the recorder. Most changes from here on touch analysis code only, so the recorder restarts less often.
+- Packages: the recorder keeps `requirements.txt`; the transient machines install `requirements-jobs.txt` (adds
+  DuckDB, which the recorder does not need).
+- Each job keeps a DuckDB memory cap (1 GB, with row order preserved, §4.5), so several jobs side by side stay
+  predictable; without a cap each DuckDB would assume most of the machine's memory is its own.
+
+### 4.7 Safety, logs and alarms
+
+- **Lock:** an object in S3, created only if absent (a conditional write), naming the job, machine and start time. A
+  refresh waits for the nightly job to finish; a lock older than the job's time limit counts as abandoned.
+- **Time limit:** each machine schedules its own shutdown at start (nightly 3 h, refresh 45 min) and deletes itself on
+  shutdown, so a stuck job cannot run up costs.
+- **Logs:** each run writes to CloudWatch Logs (one stream per run); `infra/ops.sh logs nightly|refresh` reads them.
+- **Alarms:** `nightly-job-missing` (no `NightlyOK`) stays; a new `results-missing` alarm (no `ResultsOK`) covers the
+  analyses. A machine that never starts also trips them.
+- **Recorder machine:** its definition in the stack is untouched (changing its launch template would replace the
+  machine). The new machines get their own role, templates and schedules. Only `setup.sh` changes on the recorder: it
+  stops and removes the nightly and refresh timers.
+
+### 4.8 Results layout and tables
+
+- `curated/results/<table>/date=D/part-0.parquet` for `pair_quotes`, `pairs`, `daily_quality`, `episodes`,
+  `maker_fills_baseline` and `maker_fills_live` (today the episodes and maker commands write one CSV and Parquet file
+  per run; they gain per-day Parquet output).
+- The manifest lists them as `results/<table>` (today it groups by the first folder only, so it needs a small change).
+- Glue tables with partition projection for the six results tables, plus the new columns on `books`
+  (`suspect_levels`) and `trades` (`recv_ms`, `tx_hash`).
+
+### 4.9 Backfill
+
+On a machine of the nightly kind, started by hand, for Nov 16 to yesterday:
+1. Re-sort the existing book files by time (fix 1; ~15 s a day; content unchanged).
+2. For each day in order, the nightly analyses exactly as in §4.3, day by day. The research tables need the previous
+   day's last rows, so they go in date order; the episodes and maker runs of different days are independent and run
+   side by side up to the free memory.
+Nov 16 starts from empty books (the first live day). About an hour in total by the laptop measurements, well within
+the machine's time limit (set higher for this run).
+
+### 4.10 Switching over
+
+1. Deploy the stack with the schedules **disabled**; the recorder still runs its own timers.
+2. Start the nightly job by hand for the latest complete day, between refreshes. Processing is idempotent, so its
+   curated files must equal the recorder's own run; the results appear; the log is in CloudWatch; the machine deletes
+   itself.
+3. In one deploy: the recorder's `setup.sh` removes its timers, and the schedules are enabled.
+4. Watch two nights: alarms quiet, results present, the recorder's free memory up and its swap use down.
+
+### 4.11 Checks
+
+- Unit tests: the lock (conditional create, abandoned lock), per-day output for episodes and maker, manifest grouping
+  for results, the job runner (parallel processes; one failure publishes the others and withholds `ResultsOK`);
+  sorted book output and row order kept under the cap; episodes split at midnight with `continues`/`chain_id`; books
+  seeded from the end-of-day state.
+- On real data: the Nov 24 episodes identical before and after re-sorting; the replay's books, seeded from the end-of-day
+  state, equal a multi-day replay's at every moment of a day; the 3.F `--check` rerun with the fixed setting; the
+  research tables unchanged by the re-sort.
+- `cfn-lint`; the switch-over steps above; a forced time-limit test on a short machine run.
 
