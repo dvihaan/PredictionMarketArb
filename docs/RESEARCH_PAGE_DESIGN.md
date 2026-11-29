@@ -245,18 +245,30 @@ Measured on Nov 25 (single-day run versus the Nov 25 part of a Nov 24–25 run):
 **Each day stands alone**, like `pair_quotes` (§3.2):
 - **Books** start from the previous day's end-of-day state, so no market is blind at midnight. The nightly processing
   already saves every market's end-of-day book (`curated/_state/books/date=D.json`); the replay uses it, cut to the 25
-  levels the curated rows keep, and treats it as current at midnight unless the coverage events say otherwise (the
-  same rule as the research tables, §3.4).
+  levels the curated rows keep.
+- **Which seeded books count as current at 00:00** (Claude's call, after the builder check): a market is current if a
+  pair containing it was `covered` on its last `pair_quotes` row of the previous day. The state file alone can't tell:
+  it keeps every market's last book forever, including closed markets and a venue that disconnected before
+  midnight, and day D's coverage events don't mention those. The `covered` flag already carries that history from day
+  to day, so this is the research tables' rule (§3.4) and shares its accepted limit (§3.6): a pair in a hole at
+  midnight waits for both venues, never showing false prices. The episodes and maker jobs of day D therefore read day
+  D−1's `pair_quotes`, which the previous night published.
 - **Episodes:** one still open at midnight ends there (`end_reason = midnight`). If the gap is still there at 00:00,
-  the next day's episode starts at 00:00 and is marked `continues = true`, with a `chain_id` shared by all pieces of
-  one opportunity, so queries count opportunities once and can join the pieces for full length (the query library,
-  3.H, and the researcher guide, 3.L, say so).
+  the next day's episode starts at 00:00 and is marked `continues = true` (Claude's call, after the builder check: no
+  stored chain ID, which would make each day's episodes depend on every earlier day's). The query library (3.H) joins
+  a `continues` piece to the previous day's piece of the same pair and direction that ended at midnight, so
+  opportunities are counted once and full lengths are available; the researcher guide (3.L) explains it. The existing
+  `opportunity_id` (pieces split by a gap shorter than 120 s) stays as it is, within a day.
 - **Maker:** each day is its own run, so the capital limits restart every day ("what could $10,000 earn in one day").
   Resting quotes end at midnight.
 - Look-aheads that cross midnight (an episode's 5 s reaction check, a maker's 60 s price move after a fill) are
   "unknown", as they already are when they fall in a coverage hole.
 - Nightly results equal the backfill, which is the same job run day by day (§4.9). Vihaan's episode and maker rules are
   unchanged; the day boundary is how the runs are cut.
+- **The laptop command line** (Claude's call, after the builder check): for live days, `episodes`, `maker-baseline`
+  and `maker-live` also cut at midnight by default, so Vihaan's laptop numbers match the page; `--continuous` keeps
+  one uninterrupted run for experiments. Polling-era days (Nov 9–12) stay continuous, so the permanent legacy checks
+  (157 episodes, 39 maker fills) are unchanged.
 
 **Fix 1: book files in time order.** The replay restores time order with a buffer as long as the file's latest row
 (suspect Polymarket rows wait for their repair before they are written), so its memory followed the day's longest
@@ -295,6 +307,11 @@ old setting and is rerun after the fix. Earlier laptop results were uncapped and
 - **Recorder machine:** its definition in the stack is untouched (changing its launch template would replace the
   machine). The new machines get their own role, templates and schedules. Only `setup.sh` changes on the recorder: it
   stops and removes the nightly and refresh timers.
+- **The recorder's machine image is pinned** (found by the builder check). The stack looks up the latest Amazon Linux
+  image on every update; if a newer one has been released since the recorder was created, any stack update, including
+  this stage's, would change its launch template and replace the recorder machine, causing a gap in the data. Before the
+  3.G deploy, the recorder's image is fixed to the ID it runs today (the new machines may keep using the latest), and
+  every deploy first creates a change set and stops if it would replace or restart the recorder.
 
 ### 4.8 Results layout and tables
 
@@ -310,8 +327,9 @@ old setting and is rerun after the fix. Earlier laptop results were uncapped and
 On a machine of the nightly kind, started by hand, for Nov 16 to yesterday:
 1. Re-sort the existing book files by time (fix 1; ~15 s a day; content unchanged).
 2. For each day in order, the nightly analyses exactly as in §4.3, day by day. The research tables need the previous
-   day's last rows, so they go in date order; the episodes and maker runs of different days are independent and run
-   side by side up to the free memory.
+   day's last rows, so they go in date order; the episodes and maker runs of day D need only day D−1's `pair_quotes`,
+   so once the research tables are built, the episodes and maker runs of different days run side by side up to the
+   free memory.
 Nov 16 starts from empty books (the first live day). About an hour in total by the laptop measurements, well within
 the machine's time limit (set higher for this run).
 
