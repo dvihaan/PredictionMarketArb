@@ -90,6 +90,19 @@ class LocalTest(unittest.TestCase):
         self.assertEqual(data.pairs("2026-11-10")[1], "ref/pairs/date=2026-11-17")
         self.assertEqual(data.tbill("2026-11-20"), (4.26, "2026-11-16"))
 
+    def test_results_view_and_read_key(self):
+        store = LocalStore(self.tmp.name)
+        write_parquet(store, "curated/results/pair_quotes/date=2026-11-16/part-0.parquet",
+                      [{"pair_id": "P", "ts_ms": 1}, {"pair_id": "P", "ts_ms": 2}])
+        store.write("curated/_state/books/date=2026-11-16.json", b'{"kalshi": {}, "poly": {}}')
+        write_manifest(store)
+        data = open_data(self.tmp.name)
+        self.assertEqual(data.con.sql("SELECT count(*) FROM results_pair_quotes").fetchall(), [(2,)])
+        self.assertEqual(data.tables["results_pair_quotes"], 1)
+        self.assertEqual([e["date"] for e, _ in data.files("results/pair_quotes", "2026-11-16")], ["2026-11-16"])
+        self.assertEqual(data.read_key("curated/_state/books/date=2026-11-16.json"), b'{"kalshi": {}, "poly": {}}')
+        self.assertIsNone(data.read_key("curated/_state/books/date=2026-11-15.json"))
+
     def test_memory_cap_keeps_row_order(self):
         """PMA_DUCKDB_MEMORY caps DuckDB but must keep file order: the replay and the research tables read files
         in order, and with preserve_insertion_order = false the Nov 24 episodes came out wrong (145, not 141)."""

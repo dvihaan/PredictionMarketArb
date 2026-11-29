@@ -102,7 +102,7 @@ def cmd_research(args):
     dates = research.run_research(data, args.from_date, args.to_date, seed=seed, log=log,
                                   sink=research.FileSink(args.out, data.con))
     print("\n".join(research.summary_from_files(args.out, dates)))
-    print(f"\nWritten under {os.path.join(args.out, 'research')}")
+    print(f"\nWritten under {os.path.join(args.out, 'results')}")
 
 
 def _check_research(data, out, dates, log):

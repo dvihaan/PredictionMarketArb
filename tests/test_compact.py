@@ -166,6 +166,23 @@ class CompactTest(unittest.TestCase):
         # Missed Kalshi deltas: which levels are wrong is unknown, so suspect_levels is NULL (whole book).
         self.assertTrue(all(x["suspect_levels"] is None for x in self.books("kalshi", D1)))
 
+    # ---- manifest ----
+
+    def test_manifest_lists_results_tables(self):
+        from recorder.compact import write_manifest
+        for key in ("curated/results/pair_quotes/date=2026-11-16/part-0.parquet",
+                    "curated/results/maker_fills_live/date=2026-11-16/part-l250.parquet",
+                    "curated/books/venue=poly/date=2026-11-16/part-0.parquet"):
+            self.store.write(key, b"x")
+        self.store.write("curated/results/_status/date=2026-11-16.json", b"{}")
+        self.store.write("curated/_state/books/date=2026-11-16.json", b"{}")
+        write_manifest(self.store)
+        tables = json.loads(self.store.read("curated/manifest.json"))["tables"]
+        self.assertEqual(sorted(tables), ["books", "ref", "results/maker_fills_live", "results/pair_quotes"])
+        self.assertEqual([(e["date"], e["key"].split("/")[-1]) for e in tables["results/maker_fills_live"]],
+                         [("2026-11-16", "part-l250.parquet")])
+        self.assertEqual(tables["books"][0]["venue"], "poly")
+
     # ---- time-sorted book files (docs/RESEARCH_PAGE_DESIGN.md §4.5, fix 1) ----
 
     def poly_day_out_of_order(self):

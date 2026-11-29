@@ -463,7 +463,7 @@ class OutputAndCheckTest(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             run_cli.main(["research", "--source", self.store_dir, "--from", D1, "--to", D1, "--out", self.out])
         for table in ("pair_quotes", "pairs", "daily_quality"):
-            self.assertTrue(os.path.exists(os.path.join(self.out, "research", table, f"date={D1}", "part-0.parquet")))
+            self.assertTrue(os.path.exists(os.path.join(self.out, "results", table, f"date={D1}", "part-0.parquet")))
 
     def test_cli_logs_pairs_starting_in_a_hole(self):
         """Seeding forgets the current venue of a pair in a hole at midnight (accepted limit): the log counts them."""
@@ -519,9 +519,9 @@ class FileSinkTest(unittest.TestCase):
         self.assertEqual(done, [D1, D2])
         for d in (D1, D2):
             for table in ("pair_quotes", "pairs", "daily_quality"):
-                path = os.path.join(self.out, "research", table, f"date={d}", "part-0.parquet")
+                path = os.path.join(self.out, "results", table, f"date={d}", "part-0.parquet")
                 self.assertEqual(pq.ParquetFile(path).read().to_pylist(), memory[d][table], (d, table))   # no path partitions
-            self.assertEqual(os.listdir(os.path.join(self.out, "research", "pair_quotes", f"date={d}")),
+            self.assertEqual(os.listdir(os.path.join(self.out, "results", "pair_quotes", f"date={d}")),
                              ["part-0.parquet"])
         lines = research.summary_from_files(self.out, [D1, D2])
         self.assertEqual(len(lines), 3)

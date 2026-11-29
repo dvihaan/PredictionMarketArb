@@ -67,7 +67,7 @@ Choices (Claude's, agreed by Binoy):
 
 ### 3.3 Tables
 
-Output layout (laptop: under `--out`; nightly, 3.G: under `curated/results/`):
+Output layout (laptop: under `--out`/results; nightly, 3.G: under `curated/results/`):
 `<table>/date=D/part-0.parquet`.
 
 **`pair_quotes`**: one row per pair each time either venue's best price, its size or its suspect mark changes,

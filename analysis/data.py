@@ -43,18 +43,25 @@ class LocalSource:
             with open(path, encoding="utf-8") as f:
                 return json.load(f)
         # No manifest yet (e.g. a fresh local run): index the files directly, without writing anything.
+        from recorder.compact import manifest_entry
         from recorder.store import LocalStore
         store, tables = LocalStore(self.root), {}
         for key, size, modified in store.list_meta("curated/"):
-            if key.endswith(".parquet") and not key.startswith("curated/_state/"):
-                parts = dict(p.split("=", 1) for p in key.split("/")[2:-1] if "=" in p)
-                tables.setdefault(key.split("/")[1], []).append({"key": key, **parts, "bytes": size,
-                                                                 "modified": modified})
+            found = manifest_entry(key, size, modified)
+            if found:
+                tables.setdefault(found[0], []).append(found[1])
         tables["ref"] = [{"key": k, "bytes": s, "modified": m} for k, s, m in store.list_meta("ref/")]
         return {"generated_ms": None, "tables": tables}
 
     def path(self, entry):
         return os.path.join(self.root, *entry["key"].split("/"))
+
+    def read_key(self, key):
+        path = os.path.join(self.root, *key.split("/"))
+        if not os.path.exists(path):
+            return None
+        with open(path, "rb") as f:
+            return f.read()
 
 
 class CachedSource:
@@ -92,6 +99,17 @@ class CachedSource:
         self.downloaded += 1
         self._save_index()
         return local
+
+    def read_key(self, key):
+        """Any file by key (e.g. an end-of-day state file, which the manifest doesn't list), or None if absent.
+        Fetched every time: without a manifest entry there is no size/date to tell a cached copy is current."""
+        try:
+            return self._get(key)
+        except Exception as e:      # noqa: BLE001 - only "missing" becomes None; anything else is raised
+            code = getattr(e, "code", None) or getattr(e, "response", {}).get("Error", {}).get("Code")
+            if code in (403, 404, "403", "404", "NoSuchKey"):      # CloudFront returns 403 for a missing key
+                return None
+            raise
 
     def _save_index(self):
         os.makedirs(self.cache_dir, exist_ok=True)
@@ -185,9 +203,10 @@ class Data:
             if not files:
                 continue
             paths = ", ".join(_sql_str(p) for p in files)
-            self.con.execute(f"CREATE VIEW {table} AS SELECT * FROM read_parquet([{paths}], "
+            view = table.replace("/", "_")             # results/pair_quotes -> results_pair_quotes
+            self.con.execute(f"CREATE VIEW {view} AS SELECT * FROM read_parquet([{paths}], "
                              "hive_partitioning = true, union_by_name = true)")
-            self.tables[table] = len(files)
+            self.tables[view] = len(files)
 
     # ---- files ----
 
@@ -203,6 +222,10 @@ class Data:
             if e.get("date") == d and all(e.get(k) == v for k, v in parts.items()):
                 out.append((e, self.source.path(e)))
         return out
+
+    def read_key(self, key):
+        """Bytes of any store file by key (e.g. curated/_state/books/date=D.json), or None if it doesn't exist."""
+        return self.source.read_key(key)
 
     # ---- reference data ----
 

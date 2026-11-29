@@ -189,7 +189,12 @@ def load_state(store, d):
     key = state_key(d)
     if not store.exists(key):
         return None
-    s = json.loads(store.read(key))
+    return parse_state(store.read(key))
+
+
+def parse_state(raw):
+    """End-of-day books from a state file's bytes: {"kalshi": {ticker: KalshiBook}, "poly": {token: PolyBook}}."""
+    s = json.loads(raw)
     kalshi = {}
     for t, b in s["kalshi"].items():
         kb = KalshiBook()
@@ -543,17 +548,27 @@ def process_day(store, d, log=print, depth=0, today=None, sort_books=False):
 MANIFEST_KEY = "curated/manifest.json"
 
 
+def manifest_entry(key, size, modified):
+    """(table, entry) for a curated Parquet file, or None for anything the manifest doesn't list. Results tables
+    (curated/results/<table>/...) are listed as "results/<table>"; state and status files are not listed."""
+    if not key.endswith(".parquet") or key.startswith(("curated/_state/", "curated/results/_status/")):
+        return None
+    segments = key.split("/")
+    table = f"results/{segments[2]}" if segments[1] == "results" else segments[1]
+    parts = dict(p.split("=", 1) for p in segments[2:-1] if "=" in p)
+    return table, {"key": key, **parts, "bytes": size, "modified": modified}
+
+
 def write_manifest(store):
     """Index of the curated and reference files, so tools reading over HTTPS can find them without
     listing the bucket. {"generated_ms", "tables": {"books": [{"key", "venue", "date", "bytes", "modified"}],
-    ...}}. bytes and modified (epoch ms) let a local cache tell when a file has changed and needs re-downloading."""
+    "results/episodes": [...], ...}}. bytes and modified (epoch ms) let a local cache tell when a file has changed
+    and needs re-downloading."""
     tables = defaultdict(list)
     for key, size, modified in store.list_meta("curated/"):
-        if key.startswith("curated/_state/") or not key.endswith(".parquet"):
-            continue
-        table = key.split("/")[1]
-        parts = dict(p.split("=", 1) for p in key.split("/")[2:-1] if "=" in p)
-        tables[table].append({"key": key, **parts, "bytes": size, "modified": modified})
+        found = manifest_entry(key, size, modified)
+        if found:
+            tables[found[0]].append(found[1])
     tables["ref"] = [{"key": k, "bytes": size, "modified": modified} for k, size, modified in store.list_meta("ref/")]
     body = {"generated_ms": int(time.time() * 1000), "tables": dict(tables)}
     store.write(MANIFEST_KEY, json.dumps(body, indent=1).encode())

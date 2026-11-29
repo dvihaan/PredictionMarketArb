@@ -408,7 +408,7 @@ class MemorySink:
 
 
 class FileSink:
-    """Writes each day as <out>/research/<table>/date=D/part-0.parquet with bounded memory: pair_quotes rows are
+    """Writes each day as <out>/results/<table>/date=D/part-0.parquet with bounded memory: pair_quotes rows are
     appended to a temporary file in batches, then DuckDB (which spills to disk) sorts it by pair and time."""
 
     def __init__(self, out_dir, con=None):
@@ -521,7 +521,7 @@ BASKET_DIRECTION = {"P_YES+K_NO": "pyes_kno", "P_NO+K_YES": "pno_kyes"}
 
 def _table_path(out_dir, table, d):
     import os
-    return os.path.join(out_dir, "research", table, f"date={d}", "part-0.parquet")
+    return os.path.join(out_dir, "results", table, f"date={d}", "part-0.parquet")
 
 
 def write_tables(out_dir, result):
