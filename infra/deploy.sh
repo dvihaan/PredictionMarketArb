@@ -56,13 +56,24 @@ HASH="$(aws ssm get-parameter --region "$REGION" --name "$PW_PARAM" --with-decry
 out() { aws cloudformation describe-stacks --region "$REGION" --stack-name "$STACK" \
           --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text; }
 
-STACK_EXISTS=0
-aws cloudformation describe-stacks --region "$REGION" --stack-name "$STACK" >/dev/null 2>&1 && STACK_EXISTS=1
+# Only "does not exist" means a first deploy. Any other failure (throttling, an expired session, a missing
+# permission) stops here: read as a first deploy, it would skip the image pin and the guard. A stack left in
+# REVIEW_IN_PROGRESS (an earlier first deploy that was only planned) has no resources yet: also a first deploy.
+if STACK_STATUS="$(aws cloudformation describe-stacks --region "$REGION" --stack-name "$STACK" \
+                   --query "Stacks[0].StackStatus" --output text 2>&1)"; then
+  case "$STACK_STATUS" in REVIEW_IN_PROGRESS) STACK_EXISTS=0 ;; *) STACK_EXISTS=1 ;; esac
+elif grep -q "does not exist" <<< "$STACK_STATUS"; then
+  STACK_EXISTS=0
+else
+  echo "Could not tell whether stack $STACK exists; nothing deployed:"
+  echo "$STACK_STATUS"
+  exit 1
+fi
 AMI_OVERRIDE=()
 if [ "$STACK_EXISTS" = 1 ]; then
   echo "== Pinning the recorder's machine image"
   RECORDER_IMAGE="$(aws ec2 describe-instances --region "$REGION" --instance-ids "$(out RecorderInstanceId)" \
-                    --query "Reservations[0].Instances[0].ImageId" --output text)"
+                    --query "Reservations[0].Instances[0].ImageId" --output text 2>/dev/null || true)"
   case "$RECORDER_IMAGE" in ami-*) ;; *) echo "Could not read the recorder's image; nothing deployed."; exit 1 ;; esac
   if aws ssm get-parameter --region "$REGION" --name "$AMI_PARAM" >/dev/null 2>&1; then
     aws ssm put-parameter --region "$REGION" --name "$AMI_PARAM" --type String --overwrite \
@@ -94,20 +105,18 @@ else
   CHANGE_SET="$(grep -o 'arn:aws:cloudformation:[^ ]*:changeSet/[^ ]*' <<< "$DEPLOY_OUT" | head -1)"
   [ -n "$CHANGE_SET" ] || { echo "$DEPLOY_OUT"; echo "Could not find the change set in the output above."; exit 1; }
   drop() { aws cloudformation delete-change-set --region "$REGION" --change-set-name "$CHANGE_SET"; }
-  if [ "$STACK_EXISTS" = 1 ]; then
-    if ! aws cloudformation describe-change-set --region "$REGION" --change-set-name "$CHANGE_SET" --output json \
-         | python3 "$HERE/changeset_guard.py"; then
-      if [ "${ALLOW_RECORDER_CHANGE:-}" != 1 ]; then
-        drop
-        echo "Stopped: this change set would change the recorder or the data bucket (see above). Nothing was deployed."
-        echo "To proceed anyway: ALLOW_RECORDER_CHANGE=1 infra/deploy.sh"
-        exit 1
-      fi
-      echo "   ALLOW_RECORDER_CHANGE=1: executing despite the blocked changes above"
+  # A first deploy is checked too: it may only add resources (anything else means the stack existed after all).
+  GUARD_MODE=()
+  [ "$STACK_EXISTS" = 1 ] || GUARD_MODE=(--first-deploy)
+  if ! aws cloudformation describe-change-set --region "$REGION" --change-set-name "$CHANGE_SET" --output json \
+       | python3 "$HERE/changeset_guard.py" ${GUARD_MODE[@]+"${GUARD_MODE[@]}"}; then
+    if [ "${ALLOW_RECORDER_CHANGE:-}" != 1 ]; then
+      drop
+      echo "Stopped: this change set would change the recorder or the data bucket (see above). Nothing was deployed."
+      echo "To proceed anyway: ALLOW_RECORDER_CHANGE=1 infra/deploy.sh"
+      exit 1
     fi
-  else
-    aws cloudformation describe-change-set --region "$REGION" --change-set-name "$CHANGE_SET" \
-      --query "length(Changes)" --output text | sed 's/^/   first deploy: resources to create: /'
+    echo "   ALLOW_RECORDER_CHANGE=1: executing despite the blocked changes above"
   fi
   if [ "${PLAN_ONLY:-}" = 1 ]; then
     drop

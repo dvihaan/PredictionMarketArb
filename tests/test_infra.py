@@ -257,6 +257,11 @@ class ChangeSetGuardTest(unittest.TestCase):
                                                                  change("AlertTopic")]}), [])
         self.assertEqual(self.guard.blocked_changes({"Changes": []}), [])
 
+    def test_first_deploy_allows_only_additions(self):
+        self.assertEqual(self.guard.blocked_changes({"Changes": [change("RecorderInstance", action="Add")]},
+                                                    first_deploy=True), [])
+        self.assertTrue(self.guard.blocked_changes({"Changes": [change("AlertTopic")]}, first_deploy=True))
+
     def test_cli_exit_codes(self):
         def run(changes):
             return subprocess.run([sys.executable, GUARD], input=json.dumps({"Changes": changes}),
@@ -267,6 +272,129 @@ class ChangeSetGuardTest(unittest.TestCase):
         safe = run([change("NightlySchedule", action="Add")])
         self.assertEqual(safe.returncode, 0)
         self.assertIn("NightlySchedule", safe.stdout)
+
+
+FAKE_AWS = r'''#!/usr/bin/env python3
+"""A stand-in for the AWS CLI: answers from the scenario in $FAKE_AWS_SCENARIO and logs each call to $FAKE_AWS_LOG."""
+import json, os, sys
+args = sys.argv[1:]
+sc = json.loads(os.environ["FAKE_AWS_SCENARIO"])
+with open(os.environ["FAKE_AWS_LOG"], "a") as f:
+    f.write(" ".join(args) + "\n")
+def arg(name):
+    return args[args.index(name) + 1] if name in args else ""
+svc, op = args[0], args[1]
+if (svc, op) == ("ssm", "describe-parameters"):
+    print(arg("--parameter-filters").split("Values=")[1])
+elif (svc, op) == ("ssm", "get-parameter"):
+    if arg("--name").endswith("recorder-ami") and not sc.get("ami_param"):
+        sys.exit(254)
+    print("pw")
+elif (svc, op) == ("ssm", "put-parameter"):
+    pass
+elif (svc, op) == ("cloudformation", "describe-stacks"):
+    stack = sc["stack"]
+    with open(os.environ["FAKE_AWS_LOG"]) as f:
+        created = "execute-change-set" in f.read()
+    if stack == "missing" and not created:
+        sys.stderr.write("An error occurred (ValidationError): Stack with id s does not exist\n"); sys.exit(254)
+    if stack == "error":
+        sys.stderr.write("An error occurred (Throttling): Rate exceeded\n"); sys.exit(255)
+    q = arg("--query")
+    if "StackStatus" in q:
+        print(stack)
+    elif "RecorderInstanceId" in q:
+        print("i-0abc")
+    else:
+        print("x")
+elif (svc, op) == ("ec2", "describe-instances"):
+    print("ami-0abc")
+elif (svc, op) == ("cloudformation", "deploy"):
+    if sc.get("changes") is None:
+        print("\nNo changes to deploy. Stack s is up to date")
+    else:
+        print("\nWaiting for changeset to be created..\nChangeset created successfully. Run the following command to "
+              "review changes:\naws cloudformation describe-change-set --change-set-name "
+              "arn:aws:cloudformation:us-east-2:000000000000:changeSet/awscli-cloudformation-package-deploy-1/abc\n")
+elif (svc, op) == ("cloudformation", "describe-change-set"):
+    changes = [{"Type": "Resource", "ResourceChange": c} for c in sc["changes"]]
+    print(len(changes) if "length" in arg("--query") else json.dumps({"Status": "CREATE_COMPLETE", "Changes": changes}))
+'''
+
+
+class DeployScriptTest(unittest.TestCase):
+    """infra/deploy.sh against a fake AWS CLI: which calls it makes in each situation (no real AWS)."""
+
+    def run_deploy(self, stack, changes=None, ami_param=True, **env):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        fake = os.path.join(tmp, "aws")
+        with open(fake, "w") as f:
+            f.write(FAKE_AWS.replace("/usr/bin/env python3", sys.executable, 1))
+        os.chmod(fake, 0o755)
+        log = os.path.join(tmp, "calls.log")
+        open(log, "w").close()
+        full_env = {**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "ALERT_EMAILS": "a@example.invalid",
+                    "FAKE_AWS_LOG": log,
+                    "FAKE_AWS_SCENARIO": json.dumps({"stack": stack, "changes": changes, "ami_param": ami_param}),
+                    **env}
+        p = subprocess.run(["bash", os.path.join(ROOT, "infra", "deploy.sh")], env=full_env, capture_output=True,
+                           text=True, timeout=60)
+        with open(log) as f:
+            calls = f.read()
+        return p, calls
+
+    REC = {"LogicalResourceId": "RecorderInstance", "Action": "Modify", "Replacement": "Conditional",
+           "ResourceType": "AWS::EC2::Instance"}
+    SAFE = {"LogicalResourceId": "NightlySchedule", "Action": "Add", "ResourceType": "AWS::Scheduler::Schedule"}
+
+    def test_no_changes_exits_cleanly(self):
+        p, calls = self.run_deploy("UPDATE_COMPLETE")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertNotIn("describe-change-set", calls)
+        self.assertNotIn("execute-change-set", calls)
+        self.assertIn("AmiId=/prediction-market-arb/recorder-ami", calls)
+
+    def test_recorder_change_is_blocked(self):
+        p, calls = self.run_deploy("UPDATE_COMPLETE", changes=[self.REC])
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("Stopped", p.stdout)
+        self.assertIn("delete-change-set", calls)
+        self.assertNotIn("execute-change-set", calls)
+
+    def test_override_executes(self):
+        p, calls = self.run_deploy("UPDATE_COMPLETE", changes=[self.REC], ALLOW_RECORDER_CHANGE="1")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("execute-change-set", calls)
+
+    def test_plan_only_executes_nothing(self):
+        p, calls = self.run_deploy("UPDATE_COMPLETE", changes=[self.SAFE], PLAN_ONLY="1")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("delete-change-set", calls)
+        self.assertNotIn("execute-change-set", calls)
+        self.assertNotIn("s3 cp", calls)
+
+    def test_failed_stack_check_stops_before_anything(self):
+        """A throttled or failed describe-stacks must not be read as a first deploy (no pin, no guard)."""
+        p, calls = self.run_deploy("error", changes=[self.REC])
+        self.assertNotEqual(p.returncode, 0)
+        self.assertNotIn("cloudformation deploy", calls)
+        self.assertNotIn("execute-change-set", calls)
+
+    def test_first_deploy_allows_only_additions(self):
+        p, calls = self.run_deploy("missing", changes=[dict(self.SAFE, LogicalResourceId="RecorderInstance")])
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("execute-change-set", calls)
+        self.assertNotIn("AmiId=", calls)
+        p, calls = self.run_deploy("missing", changes=[self.REC])        # a Modify on a "first deploy": wrong
+        self.assertEqual(p.returncode, 1)
+        self.assertNotIn("execute-change-set", calls)
+
+    def test_stack_left_in_review_counts_as_first_deploy(self):
+        p, calls = self.run_deploy("REVIEW_IN_PROGRESS", changes=[self.SAFE])
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertNotIn("ec2 describe-instances", calls)
+        self.assertIn("execute-change-set", calls)
 
 
 class RecorderDefinitionTest(unittest.TestCase):
