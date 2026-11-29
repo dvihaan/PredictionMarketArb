@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Progress:** Tasks 1–6 of 8 done (07c1814, d623c21, 047b455, f479917, 69e9f49, d730c5e); next: Task 7.
+**Progress:** Tasks 1–7 of 8 done (07c1814, d623c21, 047b455, f479917, 69e9f49, d730c5e, 9c7ff1d); next: Task 8 (real-data checks).
 
 **Goal:** Make every analysis produce one final, reproducible result per day that a transient machine can build and publish: book files in time order, rows read in order under a memory cap, each day started from the previous day's end state, episodes and maker runs cut at midnight, and per-day output files.
 
@@ -168,16 +168,16 @@
 - Produces: CLI flags on `episodes`, `maker-baseline`, `maker-live`: `--continuous` (old behaviour), `--partitioned` (per-day files; table names `episodes`, `maker_fills_baseline`, `maker_fills_live`; live maker files `part-l<latency>.parquet`). Without `--partitioned` the single CSV + Parquet output stays as today.
 - Produces: `research --incomplete REASON` (repeatable) and `DAILY_QUALITY_SCHEMA` gains `complete` (bool) and `incomplete_reason` (string, reasons joined with `; `). A research day that starts without a seed while its previous day is a live day is marked incomplete with `previous day's results missing: started from empty books` on its own.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `test_schemas_cover_fields` (episodes, maker live, maker baseline): schema names == `fields()`/`FIELDS`.
   - `test_cli_partitioned_episodes`: `run.main(["episodes", "--source", store, "--from", D, "--to", D+1, "--out", out, "--partitioned"])` → `out/results/episodes/date=D/part-0.parquet` and `date=D+1/part-0.parquet`, read with `pq.ParquetFile(...).read()` against `EPISODES_SCHEMA`.
   - `test_cli_partitioned_maker_live_parts`: `--latency 250 --partitioned` → only `part-l250.parquet` for each date.
   - `test_cli_continuous_matches_library_default`: `--continuous` rows equal `run_episodes(..., cut=False)`.
   - research `test_incomplete_flags`: `--incomplete "polymarket re-fetch failed"` → every `daily_quality` row of that day has `complete = False` and that reason; a second live day run alone without its previous day's results → `complete = False` with the empty-books reason; a normal seeded day → `complete = True`, reason empty.
-- [ ] **Step 2: Run** the three test modules → new tests fail.
-- [ ] **Step 3: Implement**; update the `analysis/run.py` docstring (cut by default for live days, `--continuous`, `--partitioned`).
-- [ ] **Step 4: Run** the whole suite → pass.
-- [ ] **Step 5: Commit** `git commit -m "Command line: per-day runs by default, per-day result files, research completeness flags"`.
+- [x] **Step 2: Run** the three test modules → new tests fail.
+- [x] **Step 3: Implement**; update the `analysis/run.py` docstring (cut by default for live days, `--continuous`, `--partitioned`).
+- [x] **Step 4: Run** the whole suite → pass.
+- [x] **Step 5: Commit** `git commit -m "Command line: per-day runs by default, per-day result files, research completeness flags"`.
 
 ### Task 8: Verify on real data and record the results
 
