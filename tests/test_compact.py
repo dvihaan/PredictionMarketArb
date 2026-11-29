@@ -166,6 +166,62 @@ class CompactTest(unittest.TestCase):
         # Missed Kalshi deltas: which levels are wrong is unknown, so suspect_levels is NULL (whole book).
         self.assertTrue(all(x["suspect_levels"] is None for x in self.books("kalshi", D1)))
 
+    # ---- time-sorted book files (docs/RESEARCH_PAGE_DESIGN.md §4.5, fix 1) ----
+
+    def poly_day_out_of_order(self):
+        """A held-back suspect Y row (40 s) is written at its repair (63 s), after token Z's row at 50 s."""
+        r = self.raw
+        rest_ok = pbook("Y", [(0.5, 100)], [(0.52, 10)], T1 + 1000)
+        r.poly(T1 + 1000, [pbook("Y", [(0.5, 100)], [(0.52, 10)], T1 + 1000)])
+        r.rest(T1 + 30_000, [rest_ok])
+        r.poly(T1 + 40_000, pchange("Y", 0.5, 160, "BUY", T1 + 40_000))
+        r.poly(T1 + 50_000, [pbook("Z", [(0.3, 10)], [(0.4, 10)], T1 + 50_000)])
+        r.rest(T1 + 60_000, [rest_ok])
+        r.rest(T1 + 63_000, [rest_ok])
+        r.cov(T1 + 63_001, "poly", "book_mismatch", tokens=["Y"])
+        r.close()
+
+    @staticmethod
+    def row_keys(rows):
+        return sorted(json.dumps(x, sort_keys=True) for x in rows)
+
+    def test_sorted_books_are_in_time_order(self):
+        self.poly_day_out_of_order()
+        self.run_day(D1)
+        unsorted = self.books("poly", D1)
+        ts = [x["ts_ms"] for x in unsorted]
+        self.assertNotEqual(ts, sorted(ts))                    # the default file is not in time order
+        process_day(self.store, D1, log=self.logs.append, today="2026-12-31", sort_books=True)
+        rows = self.books("poly", D1)
+        self.assertEqual([x["ts_ms"] for x in rows], sorted(ts))
+        self.assertEqual(self.row_keys(rows), self.row_keys(unsorted))
+
+    def test_sort_keeps_same_millisecond_order(self):
+        from recorder.compact import BOOKS_SCHEMA, sort_books
+        import pyarrow as pa
+        rows = [dict(ts_ms=ts, server_ms=None, market=m, yes_bids=[], no_bids=[], source="delta", suspect=False,
+                     suspect_levels=None) for ts, m in ((5, "a"), (3, "b"), (5, "c"), (3, "d"))]
+        buf = io.BytesIO()
+        pq.write_table(pa.Table.from_pylist(rows, schema=BOOKS_SCHEMA), buf)
+        out = pq.read_table(io.BytesIO(sort_books(buf.getvalue()))).to_pylist()
+        self.assertEqual([x["market"] for x in out], ["b", "d", "a", "c"])
+
+    def test_resort_existing_day(self):
+        from recorder.compact import main
+        self.poly_day_out_of_order()
+        self.run_day(D1)
+        others = {k: self.store.read(k) for k in (f"curated/coverage/date={D1}/part-0.parquet",
+                                                  f"curated/_state/books/date={D1}.json",
+                                                  f"curated/books/venue=kalshi/date={D1}/part-0.parquet")}
+        key = f"curated/books/venue=poly/date={D1}/part-0.parquet"
+        main(["--store", self.tmp.name, "--date", D1, "--resort-books"])
+        ts = [x["ts_ms"] for x in self.books("poly", D1)]
+        self.assertEqual(ts, sorted(ts))
+        self.assertEqual({k: self.store.read(k) for k in others}, others)
+        first = self.store.read(key)
+        main(["--store", self.tmp.name, "--date", D1, "--resort-books"])
+        self.assertEqual(self.store.read(key), first)
+
     # ---- Polymarket ----
 
     def test_poly_flag_and_repair(self):

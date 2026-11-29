@@ -31,7 +31,8 @@ Book rows carry:
                     or a Polymarket window with no REST book to compare).
 At each confirmed Polymarket mismatch the REST book is applied as a "rest_repair" row (Binoy's
 "flag and repair" choice), so later rows build on Polymarket's own book. Suspect Polymarket rows are held
-back until their repair is seen, so a file is not strictly in time order: sort by ts_ms when reading.
+back until their repair is seen, so a file is not strictly in time order unless written with --sort-books (the
+job machines do; --resort-books fixes days written before): otherwise sort by ts_ms when reading.
 
 Trade rows carry recv_ms, our receive time, where known: Kalshi WebSocket trades, and Polymarket REST
 trades whose settlement transaction (tx_hash) printed on the WebSocket feed (last_trade_price, same YES
@@ -136,6 +137,45 @@ class ParquetOut:
 
 def levels(pairs):
     return [{"price": p, "size": s} for p, s in pairs]
+
+
+def sort_books(data):
+    """A book file (Parquet bytes) with its rows in time order: a stable sort on ts_ms, so rows of the same
+    millisecond keep their order, written in row groups of ROW_GROUP. Returns data unchanged if already in order.
+
+    Suspect Polymarket rows are held back until their repair, so the writer's order is not time order, and readers
+    had to buffer rows for as long as the day's longest repair (up to hours; docs/RESEARCH_PAGE_DESIGN.md §4.5,
+    fix 1). Needs the whole file in memory (~1 GB for a busy Polymarket day): run it on the job machines."""
+    import pyarrow.compute as pc
+    table = pq.read_table(io.BytesIO(data))
+    ts = table.column("ts_ms")
+    if len(ts) < 2 or pc.all(pc.greater_equal(ts.slice(1), ts.slice(0, len(ts) - 1))).as_py():
+        return data
+    buf = io.BytesIO()
+    pq.write_table(table.sort_by("ts_ms"), buf, row_group_size=ROW_GROUP, compression="zstd")
+    return buf.getvalue()
+
+
+_time_sorted = sort_books            # process_day's sort_books argument shadows the name
+
+
+def resort_books(store, d, log=print):
+    """Put an existing day's book files in time order, in place (files already in order are left untouched).
+    Returns the number of files rewritten."""
+    rewritten = 0
+    for venue in ("kalshi", "poly"):
+        key = f"curated/books/venue={venue}/date={d}/part-0.parquet"
+        if not store.exists(key):
+            continue
+        data = store.read(key)
+        out = sort_books(data)
+        if out is data:
+            log(f"{d} {venue}: already in time order")
+            continue
+        store.write(key, out)
+        rewritten += 1
+        log(f"{d} {venue}: re-sorted ({pq.ParquetFile(io.BytesIO(out)).metadata.num_rows} rows)")
+    return rewritten
 
 
 # ---- end-of-day state ---------------------------------------------------------------------------
@@ -452,17 +492,18 @@ def utc_today():
     return datetime.now(timezone.utc).date().isoformat()
 
 
-def process_day(store, d, log=print, depth=0, today=None):
+def process_day(store, d, log=print, depth=0, today=None, sort_books=False):
     """Rebuild one day's curated tables. A past day also saves its end-of-day books, the starting
     point for the next day. Today (a refresh of a day still in progress) never does: a mid-day
-    snapshot saved as "end of day" would silently corrupt the next day if the nightly run failed."""
+    snapshot saved as "end of day" would silently corrupt the next day if the nightly run failed.
+    sort_books writes the book files in time order (see sort_books(); job machines only)."""
     started = time.monotonic()
     today = today or utc_today()
     prev = day_before(d)
     state = load_state(store, prev)
     if state is None and has_raw(store, prev) and depth < MAX_CATCH_UP:
         log(f"{d}: {prev} has not been processed yet; processing it first")
-        process_day(store, prev, log, depth + 1, today)
+        process_day(store, prev, log, depth + 1, today, sort_books)
         state = load_state(store, prev)
     if state is None:
         state = {"kalshi": {}, "poly": {}}
@@ -481,6 +522,8 @@ def process_day(store, d, log=print, depth=0, today=None):
         else:
             prints = fn(store, d, state["poly"], coverage, out)
         data = out.finish()
+        if sort_books:
+            data = _time_sorted(data)
         store.write(f"curated/books/venue={venue}/date={d}/part-0.parquet", data)
         summary[venue] = (out.rows, len(data))
     by_hash, by_price = time_poly_trades(trades.get("poly", []), prints)
@@ -531,11 +574,25 @@ def main(argv=None):
     ap.add_argument("--refetch-poly", action="store_true",
                     help="before processing each day, re-fetch its Polymarket trades into raw (needs --pairs): "
                          "the live poll misses trades the Data API publishes late (recorder/refetch.py)")
+    ap.add_argument("--sort-books", action="store_true",
+                    help="write book files in time order (needs ~1 GB for a busy day: job machines only)")
+    ap.add_argument("--resort-books", action="store_true",
+                    help="only put the existing book files of --date/--days in time order (one-time, for days "
+                         "written before --sort-books)")
     args = ap.parse_args(argv)
     if args.refetch_poly and not args.pairs:
         ap.error("--refetch-poly needs --pairs")
     if args.manifest_only:
         print(f"manifest: {write_manifest(open_store(args.store, args.region))}", flush=True)
+        return 0
+    if args.resort_books:
+        if not args.date:
+            ap.error("--resort-books needs --date")
+        store = open_store(args.store, args.region)
+        end = Date.fromisoformat(args.date)
+        n = sum(resort_books(store, (end - timedelta(days=i)).isoformat(), log=lambda s: print(s, flush=True))
+                for i in range(args.days - 1, -1, -1))
+        print(f"re-sorted {n} book files; manifest: {write_manifest(store)}", flush=True)
         return 0
     if args.today:
         args.date, args.days = utc_today(), 1
@@ -566,7 +623,7 @@ def main(argv=None):
                 refetch_failed.append(d)
                 print(f"{d}: Polymarket trade re-fetch FAILED ({type(e).__name__}: {e}); processing with the "
                       f"trades recorded live, which miss late-published ones", flush=True)
-        process_day(store, d, log=lambda s: print(s, flush=True))
+        process_day(store, d, log=lambda s: print(s, flush=True), sort_books=args.sort_books)
     print(f"manifest: {write_manifest(store)}", flush=True)
     if refetch_failed:
         # No NightlyOK, so the nightly-job alarm emails; re-run the night's job once the Data API answers.
