@@ -160,7 +160,7 @@ until midnight, so a recorder crash spanning midnight is a hole; and the seed is
 previous day, so a seeded day peaks at 468–507 MB instead of up to 716 MB. Seeded single-day runs for Nov 17–27 equal
 the multi-day tables exactly.
 
-## 4. Stage 3.G: nightly publishing on transient machines (for Binoy's approval, 2026-11-29)
+## 4. Stage 3.G: nightly publishing on transient machines (approved by Binoy, 2026-11-29)
 
 ### 4.1 Why
 
