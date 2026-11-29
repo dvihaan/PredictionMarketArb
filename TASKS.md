@@ -289,6 +289,7 @@ Each stage gets a short design for Binoy's approval and is checked before the ne
   - backfill from Nov 16
   - install DuckDB on the server (today it is a laptop-only dependency in `requirements-dev.txt`; 3.F's SQL step needs it)
   - the episodes and maker models start each run with no books; a nightly one-day run must seed from the previous day's end state (as `pair_quotes` does), or quiet markets stay "unknown" until their first change of the day
+  - check before running the episodes/maker on the server: `replay._file_rows` streams a file without `ORDER BY`, relying on file order, but `PMA_DUCKDB_MEMORY` also sets `preserve_insertion_order = false`, under which DuckDB may return rows out of order (found 2026-11-28 while building 3.F, which sorts explicitly)
   - **risk: memory.** Server (2026-11-28): 910 MB total, ~520 MB available, 445 MB of swap in use; the live maker model peaked at 1.5 GB on the laptop for two days. Measure on the server; if it doesn't fit, bring options to Binoy (decision of 2026-11-17)
 - [ ] 3.H Query library
   - the 10 research questions as SQL, each with: question, why it matters, what one row is, columns, filters (parameters), caveats, engines

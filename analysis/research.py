@@ -53,43 +53,47 @@ def iter_top_changes(con, path):
     """One venue book file reduced to the rows that can change a pair's quote: each market's last row per
     millisecond (several Kalshi deltas can share one), kept when its best YES or NO bid, that bid's size, its
     suspect flag or its suspect levels differ from the market's previous row; plus every millisecond that holds a
-    snapshot or REST-repair row (even if a delta follows it in that ms), because those follow a reconnect or resync, after which a market counts as current again (as in the
-    episodes). Yields dicts in time order (ties in file order), streamed in batches: ts_ms, market, source, yb, ys,
-    nb, ns, suspect, suspect_levels (list of (side, price) or None)."""
-    q = f"""
-        WITH r AS (
-          SELECT ts_ms, market, source, coalesce(suspect, false) AS suspect,
-                 {_levels_col(con, path)} AS suspect_levels, file_row_number AS rn,
-                 yes_bids[1].price AS yb, yes_bids[1].size AS ys, no_bids[1].price AS nb, no_bids[1].size AS ns
-          FROM read_parquet({_sql_str(path)}, file_row_number = true)),
-        flagged AS (
-          SELECT *, bool_or(source IN ('snapshot', 'rest_repair')) OVER (PARTITION BY market, ts_ms) AS fresh
-          FROM r),
-        last_in_ms AS (
-          SELECT * FROM flagged QUALIFY row_number() OVER (PARTITION BY market, ts_ms ORDER BY rn DESC) = 1),
-        x AS (
-          SELECT *, lag(yb) OVER w AS pyb, lag(ys) OVER w AS pys, lag(nb) OVER w AS pnb, lag(ns) OVER w AS pns,
-                 lag(suspect) OVER w AS psus, lag(suspect_levels) OVER w AS plev, row_number() OVER w AS k
-          FROM last_in_ms WINDOW w AS (PARTITION BY market ORDER BY ts_ms, rn))
-        SELECT ts_ms, market, source, yb, ys, nb, ns, suspect, suspect_levels FROM x
-        WHERE k = 1 OR fresh
-           OR yb IS DISTINCT FROM pyb OR ys IS DISTINCT FROM pys OR nb IS DISTINCT FROM pnb
-           OR ns IS DISTINCT FROM pns OR suspect IS DISTINCT FROM psus OR suspect_levels IS DISTINCT FROM plev
-        ORDER BY ts_ms, rn"""
+    snapshot or REST-repair row (even if a delta follows it in that ms), because those follow a reconnect or resync,
+    after which a market counts as current again (as in the episodes). Yields dicts in time order (ties in file
+    order), streamed: ts_ms, market, source, yb, ys, nb, ns, suspect, suspect_levels (list of (side, price) or None).
+
+    DuckDB only reads the best-level fields and sorts them by time (a sort spills to disk under a memory limit;
+    a window over a whole day did not fit in 200 MB); the comparison with each market's previous row is done here."""
+    levels = _levels_col(con, path)
+    q = (f"SELECT ts_ms, market, source, coalesce(suspect, false), CASE WHEN suspect THEN {levels} END, "
+         f"yes_bids[1].price, yes_bids[1].size, no_bids[1].price, no_bids[1].size "
+         f"FROM read_parquet({_sql_str(path)}, file_row_number = true) ORDER BY ts_ms, file_row_number")
     cur = con.cursor()          # its own cursor, so two files can stream at once
     cur.execute(q)
+    last = {}                   # market -> (yb, ys, nb, ns, suspect, levels) of its previous row
+    group, group_ms = {}, None  # market -> (row, fresh) for the current millisecond
+
+    def flush():
+        for market, (r, fresh) in group.items():
+            key = (r["yb"], r["ys"], r["nb"], r["ns"], r["suspect"], r["suspect_levels"])
+            if fresh or last.get(market) != key:
+                yield r
+            last[market] = key
+
     while True:
         batch = cur.fetchmany(FETCH_ROWS)
         if not batch:
             break
-        for ts, market, source, yb, ys, nb, ns, suspect, levels in batch:
-            yield {"ts_ms": ts, "market": market, "source": source, "yb": yb, "ys": ys, "nb": nb, "ns": ns,
-                   "suspect": bool(suspect), "suspect_levels": _decode_levels(levels)}
+        for ts, market, source, suspect, lev, yb, ys, nb, ns in batch:
+            if ts != group_ms:
+                yield from sorted(flush(), key=lambda r: r["_rn"])
+                group, group_ms = {}, ts
+            prev = group.get(market)
+            r = {"ts_ms": ts, "market": market, "source": source, "yb": yb, "ys": ys, "nb": nb, "ns": ns,
+                 "suspect": bool(suspect), "suspect_levels": _decode_levels(lev),
+                 "_rn": prev[0]["_rn"] if prev else len(group)}
+            group[market] = (r, (prev[1] if prev else False) or source in ("snapshot", "rest_repair"))
+    yield from sorted(flush(), key=lambda r: r["_rn"])
 
 
 def top_changes(con, path):
     """iter_top_changes as a list (small files and tests)."""
-    return list(iter_top_changes(con, path))
+    return [{k: v for k, v in r.items() if k != "_rn"} for r in iter_top_changes(con, path)]
 
 
 def book_counts(con, path):
