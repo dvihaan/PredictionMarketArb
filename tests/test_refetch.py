@@ -108,6 +108,24 @@ class RefetchTest(unittest.TestCase):
         self.assertIn("re-fetch failed for 2026-11-16", out.getvalue())
         metrics.assert_not_called()
 
+    def test_status_out_reports_refetch_failure(self):
+        """--status-out tells the nightly job which days were processed and whose re-fetch failed (design §4.3)."""
+        raw = Raw(self.tmp.name)
+        raw.poly(T1 + 1000, [pbook("Y", [(0.5, 100)], [], T1)])
+        raw.close()
+        pairs = os.path.join(self.tmp.name, "pairs.json")
+        with open(pairs, "w") as f:
+            json.dump({"pairs": [{"pair_id": "P", "kalshi_ticker": "K", "poly_yes_token": "Y",
+                                  "poly_condition_id": "C1"}]}, f)
+        status = os.path.join(self.tmp.name, "status.json")
+        argv = ["--store", self.tmp.name, "--pairs", pairs, "--refetch-poly", "--date", D1, "--status-out", status]
+        with mock.patch("recorder.refdata.snapshot", return_value=(1, 1, 1, 0, None)), \
+                mock.patch("recorder.refetch.refetch_poly", side_effect=OSError("down")), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(compact_main(argv), 1)
+        with open(status) as f:
+            self.assertEqual(json.load(f), {"processed": [D1], "refetch_failed": [D1]})
+
     def test_no_trades_writes_nothing(self):
         got = refetch_poly(self.store, [D1], {"C1": "Y"}, session=FakeSession([]), now_ms=T2, log=self.logs.append)
         self.assertEqual(got, {D1: 0})

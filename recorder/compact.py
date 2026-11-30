@@ -591,6 +591,8 @@ def main(argv=None):
                          "the live poll misses trades the Data API publishes late (recorder/refetch.py)")
     ap.add_argument("--sort-books", action="store_true",
                     help="write book files in time order (needs ~1 GB for a busy day: job machines only)")
+    ap.add_argument("--status-out", help="write {\"processed\": [dates], \"refetch_failed\": [dates]} to this file "
+                                         "(the nightly job uses it to flag incomplete days)")
     ap.add_argument("--resort-books", action="store_true",
                     help="only put the existing book files of --date/--days in time order (one-time, for days "
                          "written before --sort-books)")
@@ -621,7 +623,7 @@ def main(argv=None):
                 else "T-bill rate NOT fetched (analysis falls back to the latest stored rate)")
         print(f"reference data {today}: {n_pairs} pairs, {n_k} Kalshi and {n_p} Polymarket markets, "
               f"{errors} fetch errors, {rate}", flush=True)
-    conditions, refetch_failed = None, []
+    conditions, refetch_failed, processed = None, [], []
     if args.refetch_poly:
         from recorder import pairs as pairs_mod
         _, _, conditions = pairs_mod.markets(pairs_mod.load(args.pairs, args.region))
@@ -639,7 +641,11 @@ def main(argv=None):
                 print(f"{d}: Polymarket trade re-fetch FAILED ({type(e).__name__}: {e}); processing with the "
                       f"trades recorded live, which miss late-published ones", flush=True)
         process_day(store, d, log=lambda s: print(s, flush=True), sort_books=args.sort_books)
+        processed.append(d)
     print(f"manifest: {write_manifest(store)}", flush=True)
+    if args.status_out:
+        with open(args.status_out, "w") as f:
+            json.dump({"processed": processed, "refetch_failed": refetch_failed}, f)
     if refetch_failed:
         # No NightlyOK, so the nightly-job alarm emails; re-run the night's job once the Data API answers.
         print(f"re-fetch failed for {', '.join(refetch_failed)}: not reporting success", flush=True)

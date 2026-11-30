@@ -217,5 +217,134 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(peak_pct, 55.0)
 
 
+class NightlyTest(unittest.TestCase):
+    """The nightly flow (design §4.3) with a fake job runner that writes each command's files like the real one."""
+
+    def setUp(self):
+        import tempfile
+        from jobs import nightly
+        from recorder.store import LocalStore
+        self.nightly = nightly
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store_dir = os.path.join(self.tmp.name, "store")
+        self.store = LocalStore(self.store_dir)
+        self.ctx = nightly.Context(store_url=self.store_dir, bucket=None, region="us-east-2", namespace="NS",
+                                   pairs_url="pairs.json", out_dir=os.path.join(self.tmp.name, "out"),
+                                   cache_dir=os.path.join(self.tmp.name, "cache"), python="python",
+                                   log=lambda *_: None)
+        self.calls, self.fail, self.refetch_failed, self.metrics, self.compact_rc = [], set(), [], [], None
+
+    def runner(self, jobs):
+        from jobs.runner import JobResult
+        self.calls.append([j.name for j in jobs])
+        results = {}
+        for j in jobs:
+            cmd, d = j.argv[3], j.argv[j.argv.index("--from") + 1]
+            out = j.argv[j.argv.index("--out") + 1]
+            if j.name not in self.fail:
+                if cmd == "maker-live":
+                    files = [("maker_fills_live", f"part-l{j.argv[j.argv.index('--latency') + 1]}")]
+                else:
+                    files = {"research": [(t, "part-0") for t in ("pair_quotes", "pairs", "daily_quality")],
+                             "episodes": [("episodes", "part-0")],
+                             "maker-baseline": [("maker_fills_baseline", "part-0")]}[cmd]
+                for table, part in files:
+                    path = os.path.join(out, "results", table, f"date={d}", f"{part}.parquet")
+                    os.makedirs(os.path.dirname(path), exist_ok=True)
+                    with open(path, "wb") as f:
+                        f.write(b"PAR1")
+            results[j.name] = JobResult(j.name not in self.fail, 1 if j.name in self.fail else 0, 500.0, 10.0)
+        return results, 30.0
+
+    def run_cmd(self, argv):
+        import subprocess
+        if self.compact_rc is not None:
+            return subprocess.CompletedProcess(argv, self.compact_rc)
+        path = argv[argv.index("--status-out") + 1]
+        with open(path, "w") as f:
+            json.dump({"processed": [argv[argv.index("--date") + 1]], "refetch_failed": self.refetch_failed}, f)
+        return subprocess.CompletedProcess(argv, 1 if self.refetch_failed else 0)
+
+    def night(self, d):
+        return self.nightly.run_nightly(self.ctx, d, run_cmd=self.run_cmd, runner=self.runner,
+                                        metrics=self.metrics.append, store=self.store)
+
+    def test_research_runs_in_date_order_before_analyses(self):
+        self.assertTrue(self.night("2026-11-17"))                 # nothing built yet: Nov 16 and Nov 17
+        self.assertEqual(self.calls[:2], [["2026-11-16 research"], ["2026-11-17 research"]])
+        self.assertEqual(sorted(self.calls[2]), sorted(
+            f"{d} {n}" for d in ("2026-11-16", "2026-11-17")
+            for n in ("episodes", "maker-baseline", "maker-live l250", "maker-live l1000", "maker-live l5000")))
+        self.assertIn({"ResultsOK": 1, "JobsPeakMemoryPct": 30.0}, self.metrics)
+
+    def test_failed_job_publishes_others_and_flags_day(self):
+        self.fail = {"2026-11-16 maker-live l1000"}
+        self.assertFalse(self.night("2026-11-16"))
+        folder = "curated/results/maker_fills_live/date=2026-11-16"
+        self.assertTrue(self.store.exists(f"{folder}/part-l250.parquet"))
+        self.assertFalse(self.store.exists(f"{folder}/part-l1000.parquet"))
+        self.assertTrue(self.store.exists("curated/results/episodes/date=2026-11-16/part-0.parquet"))
+        status = json.loads(self.store.read("curated/results/_status/date=2026-11-16.json"))
+        self.assertEqual((status["complete"], status["reasons"]), (False, ["maker-live l1000 failed"]))
+        self.assertEqual(status["jobs"]["episodes"]["peak_mb"], 500.0)
+        self.assertFalse(any("ResultsOK" in m for m in self.metrics))
+        manifest = json.loads(self.store.read("curated/manifest.json"))["tables"]
+        self.assertIn("results/episodes", manifest)
+
+    def test_refetch_failure_flags_day(self):
+        self.refetch_failed = ["2026-11-16"]
+        self.assertFalse(self.night("2026-11-16"))
+        research = [c for c in self.calls if c == ["2026-11-16 research"]]
+        self.assertTrue(research)
+        status = json.loads(self.store.read("curated/results/_status/date=2026-11-16.json"))
+        self.assertEqual((status["complete"], status["reasons"]), (False, ["polymarket re-fetch failed"]))
+        self.assertEqual(self.research_argv[-2:], ["--incomplete", "polymarket re-fetch failed"])
+
+    def test_catch_up_builds_missing_day_first(self):
+        from jobs.status import write_status
+        write_status(self.store, "2026-11-16", True, [], {})
+        self.night("2026-11-18")
+        self.assertEqual(self.calls[:2], [["2026-11-17 research"], ["2026-11-18 research"]])
+
+    def test_failed_processing_stops_the_night(self):
+        self.compact_rc = 2
+        self.assertFalse(self.night("2026-11-16"))
+        self.assertEqual(self.calls, [])
+        self.assertFalse(any("ResultsOK" in m for m in self.metrics))
+
+    @property
+    def research_argv(self):
+        job, _ = self.nightly.day_jobs(self.ctx, "2026-11-16", ["polymarket re-fetch failed"], {})
+        return job.argv
+
+
+class MainTest(unittest.TestCase):
+    ENV = {"PMA_BUCKET": "b", "AWS_REGION": "us-east-2", "PMA_INSTANCE_ID": "i-2"}
+
+    def test_busy_lock_means_no_run(self):
+        from jobs import main
+        s3, clock = FakeS3(), Clock(1000)
+        lock.acquire(s3, "b", owner("nightly", "i-1", 1000, ttl_s=10_800), ttl_s=10_800, clock=clock, sleep=clock.sleep)
+        ran = []
+        rc = main.main(["refresh"], env=self.ENV, s3=s3, flows={"refresh": lambda ctx, args: ran.append(1) or True},
+                       clock=clock, sleep=clock.sleep)
+        self.assertEqual((rc, ran), (3, []))                     # waited 30 min for the nightly job, then gave up
+        self.assertEqual(sum(clock.slept), 1800)
+
+    def test_lock_released_even_when_the_job_fails(self):
+        from jobs import main
+        s3, clock = FakeS3(), Clock(1000)
+
+        def boom(ctx, args):
+            raise RuntimeError("job crashed")
+        with self.assertRaises(RuntimeError):
+            main.main(["nightly", "--date", "2026-11-25"], env=self.ENV, s3=s3, flows={"nightly": boom},
+                      clock=clock, sleep=clock.sleep)
+        self.assertNotIn("jobs/lock.json", s3.objects)
+        self.assertEqual(main.main(["nightly"], env=self.ENV, s3=s3, flows={"nightly": lambda c, a: False},
+                                   clock=clock, sleep=clock.sleep), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
