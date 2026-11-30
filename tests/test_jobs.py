@@ -440,6 +440,19 @@ class MainTest(unittest.TestCase):
         self.assertEqual(main.main(["nightly"], env=self.ENV, s3=s3, flows={"nightly": lambda c, a: False},
                                    clock=clock, sleep=clock.sleep), 1)
 
+    def test_lock_names_the_machine_from_the_process_environment(self):
+        """Found in the backfill (2026-11-30): boot.sh passes PMA_INSTANCE_ID in the process environment, not in
+        /etc/pma-jobs.env, and the lock said "local"."""
+        from unittest import mock
+        from jobs import main
+        s3, clock = FakeS3(), Clock(1000)
+        held = []
+        env = {"PMA_BUCKET": "b", "AWS_REGION": "us-east-2"}             # what /etc/pma-jobs.env holds
+        with mock.patch.dict(os.environ, {"PMA_INSTANCE_ID": "i-9"}):
+            main.main(["refresh"], env=env, s3=s3, flows={"refresh": lambda c, a: held.append(s3.held()) or True},
+                      clock=clock, sleep=clock.sleep)
+        self.assertEqual(held[0]["instance"], "i-9")
+
 
 class MainSignalTest(unittest.TestCase):
     def test_sigterm_releases_the_lock(self):

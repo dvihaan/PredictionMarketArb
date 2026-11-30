@@ -5,12 +5,13 @@
     python -m jobs.main rebuild --from D --to D            # redo the nights D..D: processing + re-fetch, results
 
 Settings come from /etc/pma-jobs.env (written by the machine's start-up stub): PMA_BUCKET, AWS_REGION,
-PMA_METRICS_NAMESPACE, PMA_INSTANCE_ID. The job takes the S3 lock first (a refresh waits up to 30 minutes for the
+PMA_METRICS_NAMESPACE; boot.sh passes PMA_INSTANCE_ID in the environment (it names the machine in the lock). The job takes the S3 lock first (a refresh waits up to 30 minutes for the
 nightly job, the nightly job up to an hour for a refresh; a rebuild doesn't wait) and always releases it, also when
 boot.sh stops it with SIGTERM at its time limit. Exit codes: 0 every day complete, 1 incomplete or failed, 3 the lock
 was busy, 143 stopped at the time limit.
 """
 import argparse
+import os
 import signal
 import sys
 import time
@@ -70,7 +71,8 @@ def main(argv=None, env=None, s3=None, flows=None, clock=time.time, sleep=time.s
     if s3 is None:
         import boto3
         s3 = boto3.client("s3", region_name=ctx.region)
-    me = {"job": args.job, "instance": env.get("PMA_INSTANCE_ID", "local"), "started": clock(),
+    instance = os.environ.get("PMA_INSTANCE_ID") or env.get("PMA_INSTANCE_ID", "local")     # boot.sh sets it
+    me = {"job": args.job, "instance": instance, "started": clock(),
           "ttl_s": LIMIT_MIN[args.job] * 60}
     if not lock.acquire(s3, ctx.bucket, me, me["ttl_s"], wait_s=WAIT_S[args.job], clock=clock, sleep=sleep):
         print(f"{args.job}: another job holds the lock; not running", flush=True)
