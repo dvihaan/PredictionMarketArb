@@ -45,5 +45,27 @@ class BootScriptTest(unittest.TestCase):
         self.assertNotIn("jobs.main", p.stdout)
 
 
+class OpsScriptsTest(unittest.TestCase):
+    """infra/update.sh, infra/server/pma-update and infra/ops.sh: syntax, and the new commands in ops.sh's help."""
+
+    def test_scripts_parse(self):
+        for script in ("infra/update.sh", "infra/server/pma-update", "infra/ops.sh"):
+            self.assertEqual(subprocess.run(["bash", "-n", os.path.join(ROOT, script)]).returncode, 0, script)
+
+    def test_ops_help_lists_job_commands(self):
+        p = subprocess.run(["bash", os.path.join(ROOT, "infra", "ops.sh"), "help"], capture_output=True, text=True)
+        self.assertNotEqual(p.returncode, 0)
+        for command in ("logs nightly", "jobs", "run nightly", "rebuild FROM"):
+            self.assertIn(command, p.stdout, command)
+
+    def test_update_records_the_deployed_commit(self):
+        with open(os.path.join(ROOT, "infra", "update.sh")) as f:
+            text = f.read()
+        self.assertIn("/prediction-market-arb/deployed-commit", text)
+        self.assertIn('"${1:-}" = jobs', text)
+        with open(os.path.join(ROOT, "infra", "server", "pma-update")) as f:
+            self.assertIn('reset --quiet --hard "${1:-origin/$PMA_BRANCH}"', f.read())
+
+
 if __name__ == "__main__":
     unittest.main()

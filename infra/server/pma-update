@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Pull the latest code for the configured branch and re-run setup (which restarts the recorder).
-# Run as root on the instance, or remotely with infra/update.sh (SSM Run Command).
+# Update the recorder machine's code and re-run setup (which restarts the recorder). Run as root on the instance, or
+# remotely with infra/update.sh (SSM Run Command).
+#
+#   pma-update [COMMIT]     the given commit (infra/update.sh passes the one it recorded), else the branch tip
 set -euo pipefail
 source /etc/pma.env
 APP=/opt/pma/app
@@ -8,6 +10,6 @@ if [ ! -d "$APP/.git" ]; then
   git clone --branch "$PMA_BRANCH" --single-branch "$PMA_REPO" "$APP"
 else
   git -C "$APP" fetch --quiet origin "$PMA_BRANCH"
-  git -C "$APP" reset --quiet --hard "origin/$PMA_BRANCH"
 fi
+git -C "$APP" reset --quiet --hard "${1:-origin/$PMA_BRANCH}"
 bash "$APP/infra/server/setup.sh"

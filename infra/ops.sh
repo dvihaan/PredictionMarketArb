@@ -1,14 +1,19 @@
 #!/usr/bin/env bash
 # Day-to-day operations for the recorder, from your own computer (AWS CLI with credentials).
 #
-#   infra/ops.sh status                     recorder state, timers, recent log, alarms, last heartbeat
-#   infra/ops.sh logs [unit] [lines]        recent log lines; unit = recorder (default), nightly or refresh
+#   infra/ops.sh status                     recorder state and memory, timers, recent log, alarms, last heartbeat
+#   infra/ops.sh logs [recorder|recorder-nightly|recorder-refresh] [lines]   the recorder machine's journal
+#   infra/ops.sh logs nightly|refresh|rebuild [lines]   the latest job machine run (CloudWatch Logs)
 #   infra/ops.sh stop | start | restart     control the recorder service (stop = no order-book data until start)
-#   infra/ops.sh refresh                    rebuild today's clean tables now (normally every 3 hours)
+#   infra/ops.sh refresh                    rebuild today's clean tables now on the recorder (until the switch-over)
+#   infra/ops.sh jobs                       job machines running now
+#   infra/ops.sh run nightly|refresh        start a job machine now (the nightly one processes yesterday)
+#   infra/ops.sh rebuild FROM [TO] [--resort]   start a machine that reruns result days FROM..TO (default yesterday);
+#                                           --resort first puts their book files in time order (the backfill)
 #   infra/ops.sh alarms                     state of every project alarm
 #   infra/ops.sh test-alarm [name]          force an alarm to ALARM to test the email path, no outage needed;
 #                                           it returns to OK on its next evaluation (default: recorder-down)
-#   infra/ops.sh shell                      interactive shell on the instance (needs the Session Manager plugin)
+#   infra/ops.sh shell                      interactive shell on the recorder (needs the Session Manager plugin)
 #
 # Optional environment: REGION (default us-east-2), STACK (default prediction-market-arb).
 set -euo pipefail
@@ -41,16 +46,33 @@ alarms() {
 unit_name() {
   case "${1:-recorder}" in
     recorder) echo pma-recorder ;;
-    nightly)  echo pma-compact ;;
-    refresh)  echo pma-refresh ;;
-    *) echo "unknown unit '$1' (recorder, nightly or refresh)" >&2; exit 2 ;;
+    recorder-nightly) echo pma-compact ;;
+    recorder-refresh) echo pma-refresh ;;
+    *) echo "unknown unit '$1' (recorder, recorder-nightly or recorder-refresh)" >&2; exit 2 ;;
   esac
+}
+
+output() {
+  aws cloudformation describe-stacks --region "$REGION" --stack-name "$STACK" \
+    --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text
+}
+
+# Start a job machine from a launch template, tagged with the job (the machine reads its tags at start-up).
+start_job() {
+  local template="$1"; shift
+  local tags="{Key=pma-job,Value=$1}"; shift
+  local kv
+  for kv in "$@"; do tags="$tags,{Key=pma-${kv%%=*},Value=${kv#*=}}"; done
+  aws ec2 run-instances --region "$REGION" \
+    --launch-template "LaunchTemplateId=$(output "$template"),Version=\$Latest" \
+    --tag-specifications "ResourceType=instance,Tags=[$tags]" --query "Instances[0].InstanceId" --output text
 }
 
 case "${1:-status}" in
   status)
     remote 'echo "recorder: $(systemctl is-active pma-recorder) since $(systemctl show pma-recorder -p ActiveEnterTimestamp --value)"
             echo "code:     $(git -C /opt/pma/app log -1 --format="%h %s" | cut -c1-70)"
+            free -m | awk "NR==2{print \"memory:   \" \$7 \" MB available of \" \$2 \" MB\"} NR==3{print \"swap:     \" \$3 \" MB used\"}"
             systemctl list-timers "pma-*" --no-pager | head -3
             echo; journalctl -u pma-recorder -n 3 --no-pager -o cat' status
     echo "alarms:"; alarms | sed 's/^/  /'
@@ -60,8 +82,45 @@ case "${1:-status}" in
       --query 'sort_by(Datapoints,&Timestamp)[-1].Timestamp' --output text)"
     ;;
   logs)
-    u="$(unit_name "${2:-recorder}")"
-    remote "journalctl -u $u -n ${3:-30} --no-pager -o cat" "logs $u"
+    case "${2:-recorder}" in
+      nightly|refresh|rebuild)
+        group="$(output JobsLogGroupName)"
+        stream="$(aws logs describe-log-streams --region "$REGION" --log-group-name "$group" \
+          --log-stream-name-prefix "$2/" --query 'reverse(sort_by(logStreams,&lastEventTimestamp))[0].logStreamName' \
+          --output text)"
+        if [ -z "$stream" ] || [ "$stream" = None ]; then
+          echo "no $2 job logs yet (before the switch-over, use: infra/ops.sh logs recorder-$2)"
+        else
+          echo "== $stream"
+          aws logs get-log-events --region "$REGION" --log-group-name "$group" --log-stream-name "$stream" \
+            --query 'events[].message' --output text | tr '\t' '\n' | tail -n "${3:-30}"
+        fi
+        ;;
+      *)
+        u="$(unit_name "${2:-recorder}")"
+        remote "journalctl -u $u -n ${3:-30} --no-pager -o cat" "logs $u"
+        ;;
+    esac
+    ;;
+  jobs)
+    aws ec2 describe-instances --region "$REGION" \
+      --filters Name=tag-key,Values=pma-job Name=instance-state-name,Values=pending,running,stopping,shutting-down \
+      --query 'Reservations[].Instances[].[InstanceId, Tags[?Key==`pma-job`]|[0].Value, State.Name, LaunchTime, InstanceType]' \
+      --output text | sed 's/^/  /'
+    ;;
+  run)
+    case "${2:-}" in
+      nightly) echo "started $(start_job NightlyLaunchTemplateId nightly)" ;;
+      refresh) echo "started $(start_job RefreshLaunchTemplateId refresh)" ;;
+      *) echo "usage: infra/ops.sh run nightly|refresh" >&2; exit 2 ;;
+    esac
+    ;;
+  rebuild)
+    [ -n "${2:-}" ] || { echo "usage: infra/ops.sh rebuild FROM [TO] [--resort]" >&2; exit 2; }
+    from="$2"; to="$(python3 -c 'import datetime as d; print(d.date.today() - d.timedelta(days=1))')"; extra=()
+    [ -n "${3:-}" ] && [ "${3:-}" != --resort ] && to="$3"
+    [ "${3:-}" = --resort ] || [ "${4:-}" = --resort ] && extra=(resort=yes)
+    echo "started $(start_job NightlyLaunchTemplateId rebuild "from=$from" "to=$to" ${extra[@]+"${extra[@]}"}) (rebuild $from..$to)"
     ;;
   stop|start|restart)
     remote "systemctl $1 pma-recorder; sleep 3; echo recorder: \$(systemctl is-active pma-recorder)" "$1 recorder"
@@ -82,6 +141,6 @@ case "${1:-status}" in
     aws ssm start-session --region "$REGION" --target "$(instance)"
     ;;
   *)
-    sed -n '2,13p' "$0"; exit 2
+    sed -n '2,19p' "$0"; exit 2
     ;;
 esac
