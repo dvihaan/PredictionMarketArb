@@ -162,6 +162,7 @@ def sort_books(data):
         con.execute(f"SET memory_limit = '{os.environ.get('PMA_DUCKDB_MEMORY', '1GB')}'")
         con.execute(f"SET temp_directory = '{os.path.join(tmp, 'spill')}'")
         con.execute("SET threads = 2")
+        con.execute("SET enable_progress_bar = false")         # no progress bar in job logs
         con.execute(f"COPY (SELECT * EXCLUDE (file_row_number) FROM read_parquet('{src}', file_row_number = true) "
                     f"ORDER BY ts_ms, file_row_number) TO '{dst}' "
                     f"(FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE {ROW_GROUP})")

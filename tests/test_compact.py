@@ -250,7 +250,7 @@ class CompactTest(unittest.TestCase):
         p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                            env={**os.environ, "PMA_DUCKDB_MEMORY": "256MB"})
         self.assertEqual(p.returncode, 0, p.stderr)
-        rows, ordered, maxrss = p.stdout.split()
+        rows, ordered, maxrss = p.stdout.strip().splitlines()[-1].split()
         self.assertEqual((int(rows), ordered), (n, "True"))
         peak_mb = int(maxrss) / (1e6 if sys.platform == "darwin" else 1e3)     # bytes on macOS, KB on Linux
         self.assertLess(peak_mb, 800, f"sort peaked at {peak_mb:.0f} MB")
