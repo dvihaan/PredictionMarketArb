@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Progress:** Tasks 1–2 of 9 done (88cdfb1, 987bab2); next: Task 3.
+**Progress:** Tasks 1–3 of 9 done (88cdfb1, 987bab2, 234a251); next: Task 4.
 
 **Goal:** Move all processing off the recorder machine: scheduled EC2 machines run the nightly processing and analyses (00:30 UTC) and the 3-hourly refresh, publish results to `curated/results/`, catch up and flag incomplete days, and delete themselves when done; then backfill Nov 16 onward and switch over.
 
@@ -71,9 +71,9 @@
 - Produces: `Job(name: str, argv: list[str], mem_mb: float, log_path: str)` (dataclass); `JobResult(ok: bool, returncode: int, peak_mb: float, seconds: float)`.
 - Produces: `run_jobs(jobs: list[Job], available_mb=meminfo_available_mb, spawn=..., reap=..., sample=..., clock=time.monotonic, log=print) -> tuple[dict[str, JobResult], float]`: starts jobs in list order whenever `available_mb() >= 1.25 * job.mem_mb` (always at least one running); `reap()` returns `(handle, returncode, peak_mb)` from `os.wait4` (`ru_maxrss` KB on Linux); returns results and the run's peak memory use in % of total (sampled from `/proc/meminfo` by `sample()` every 5 s). The real `spawn` redirects each job's output to its `log_path`.
 
-- [ ] **Step 1: Failing tests** with fake `spawn`/`reap`/`available_mb`: `test_starts_only_when_memory_is_free` (available 3000 MB, jobs of 1500 → at most one running until one ends), `test_one_failure_does_not_stop_others`, `test_peaks_and_durations_recorded`.
-- [ ] **Step 2: Run** → fail. **Step 3: Implement** (Linux-only defaults read `/proc/meminfo`; tests never touch it). **Step 4: Run** → pass.
-- [ ] **Step 5: Commit** `git commit -m "jobs: memory-gated parallel runner with per-job peaks"`.
+- [x] **Step 1: Failing tests** with fake `spawn`/`reap`/`available_mb`: `test_starts_only_when_memory_is_free` (available 3000 MB, jobs of 1500 → at most one running until one ends), `test_one_failure_does_not_stop_others`, `test_peaks_and_durations_recorded`.
+- [x] **Step 2: Run** → fail. **Step 3: Implement** (Linux-only defaults read `/proc/meminfo`; tests never touch it). **Step 4: Run** → pass.
+- [x] **Step 5: Commit** `git commit -m "jobs: memory-gated parallel runner with per-job peaks"`.
 
 ### Task 4: Nightly, refresh and rebuild flows
 
