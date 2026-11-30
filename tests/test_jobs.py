@@ -146,5 +146,76 @@ class StatusTest(unittest.TestCase):
         self.assertEqual(self.status.expected_peaks(self.store, "2026-11-10"), {})
 
 
+class FakeMachine:
+    """A machine for the runner: free memory falls by each running job's expected need; reap() finishes the oldest
+    running job, advancing the clock by its duration."""
+
+    def __init__(self, free_mb, outcomes=None, used_pct=(40.0,)):
+        self.free, self.outcomes, self.used = free_mb, outcomes or {}, list(used_pct)
+        self.running, self.n, self.now, self.max_running, self.started = {}, 0, 0.0, 0, []
+
+    def available(self):
+        return self.free - sum(job.mem_mb for job in self.running.values())
+
+    def spawn(self, job):
+        self.n += 1
+        self.running[self.n] = job
+        self.started.append(job.name)
+        self.max_running = max(self.max_running, len(self.running))
+        return self.n
+
+    def reap(self, timeout_s):
+        handle = min(self.running)
+        job = self.running.pop(handle)
+        rc, peak, seconds = self.outcomes.get(job.name, (0, 100.0, 1.0))
+        self.now += seconds
+        return handle, rc, peak
+
+    def clock(self):
+        return self.now
+
+    def sample(self):
+        return self.used.pop(0) if len(self.used) > 1 else self.used[0]
+
+
+class RunnerTest(unittest.TestCase):
+    def jobs(self, *names, mem=1500):
+        from jobs.runner import Job
+        return [Job(n, ["true"], mem, f"/tmp/{n}.log") for n in names]
+
+    def run_on(self, machine, jobs):
+        from jobs.runner import run_jobs
+        return run_jobs(jobs, available_mb=machine.available, spawn=machine.spawn, reap=machine.reap,
+                        sample=machine.sample, clock=machine.clock, log=lambda *_: None)
+
+    def test_starts_only_when_memory_is_free(self):
+        m = FakeMachine(3000)                       # room for one 1.5 GB job with the 25% margin, not two
+        results, _ = self.run_on(m, self.jobs("a", "b", "c"))
+        self.assertEqual(m.max_running, 1)
+        self.assertEqual(m.started, ["a", "b", "c"])
+        self.assertTrue(all(r.ok for r in results.values()))
+        m = FakeMachine(8000)
+        self.run_on(m, self.jobs("a", "b", "c"))
+        self.assertEqual(m.max_running, 3)
+
+    def test_a_job_too_big_for_free_memory_still_runs_alone(self):
+        m = FakeMachine(1000)
+        results, _ = self.run_on(m, self.jobs("a", "b"))
+        self.assertEqual((m.max_running, sorted(results)), (1, ["a", "b"]))
+
+    def test_one_failure_does_not_stop_others(self):
+        m = FakeMachine(8000, outcomes={"b": (1, 50.0, 1.0)})
+        results, _ = self.run_on(m, self.jobs("a", "b", "c"))
+        self.assertEqual({n: (r.ok, r.returncode) for n, r in results.items()},
+                         {"a": (True, 0), "b": (False, 1), "c": (True, 0)})
+
+    def test_peaks_and_durations_recorded(self):
+        m = FakeMachine(3000, outcomes={"a": (0, 812.0, 240.0), "b": (0, 470.0, 20.0)}, used_pct=(40.0, 55.0, 30.0))
+        results, peak_pct = self.run_on(m, self.jobs("a", "b"))
+        self.assertEqual((results["a"].peak_mb, results["a"].seconds), (812.0, 240.0))
+        self.assertEqual((results["b"].peak_mb, results["b"].seconds), (470.0, 20.0))
+        self.assertEqual(peak_pct, 55.0)
+
+
 if __name__ == "__main__":
     unittest.main()
