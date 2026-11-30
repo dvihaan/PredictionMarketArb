@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Progress:** Tasks 1–3 of 9 done (88cdfb1, 987bab2, 234a251); next: Task 4.
+**Progress:** Tasks 1–4 of 9 done (88cdfb1, 987bab2, 234a251, 01c7358); next: Task 5.
 
 **Goal:** Move all processing off the recorder machine: scheduled EC2 machines run the nightly processing and analyses (00:30 UTC) and the 3-hourly refresh, publish results to `curated/results/`, catch up and flag incomplete days, and delete themselves when done; then backfill Nov 16 onward and switch over.
 
@@ -89,14 +89,14 @@
 - Produces: `run_nightly(ctx, d)`: compaction (`--pairs … --refetch-poly --sort-books --metrics-namespace … --status-out …`), then `build_days(ctx, days_to_build(store, d), reasons)`; sends `ResultsOK=1` only if complete, and `JobsPeakMemoryPct`. `run_refresh(ctx)`: compaction `--today --sort-books`. `run_rebuild(ctx, from_d, to_d, resort: bool)`: optional `--resort-books` over the range, then `build_days` over the range.
 - Produces: `python -m jobs.main nightly [--date D] | refresh | rebuild --from D --to D [--resort]`: builds the context from `/etc/pma-jobs.env`, takes the lock (nightly waits up to 60 min, refresh 30, rebuild 0; TTL = the job's time limit), runs the flow, always releases the lock, exits non-zero on failure.
 
-- [ ] **Step 1: Failing tests** (fake runner and fake subprocess runner; `LocalStore`):
+- [x] **Step 1: Failing tests** (fake runner and fake subprocess runner; `LocalStore`):
   - `test_research_runs_in_date_order_before_analyses`.
   - `test_failed_job_publishes_others_and_flags_day` (Review Focus 3): maker-live `l1000` fails → its file is not published, the others are, status `complete = False` with `maker-live l1000 failed` in reasons, `ResultsOK` not sent.
   - `test_refetch_failure_flags_day`: compaction status lists the day in `refetch_failed` → research gets `--incomplete "polymarket re-fetch failed"`, status incomplete.
   - `test_catch_up_builds_missing_day_first`.
   - compaction: `test_status_out_reports_refetch_failure`.
-- [ ] **Step 2: Run** → fail. **Step 3: Implement.** **Step 4: Run** the whole suite → pass.
-- [ ] **Step 5: Commit** `git commit -m "jobs: nightly, refresh and rebuild flows with publishing, status and catch-up"`.
+- [x] **Step 2: Run** → fail. **Step 3: Implement.** **Step 4: Run** the whole suite → pass.
+- [x] **Step 5: Commit** `git commit -m "jobs: nightly, refresh and rebuild flows with publishing, status and catch-up"`.
 
 ### Task 5: CloudWatch helpers and job packages
 
