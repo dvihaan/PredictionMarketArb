@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Progress:** Tasks 1–5 of 9 done (88cdfb1, 987bab2, 234a251, 01c7358, 1655bc0); next: Task 6.
+**Progress:** Tasks 1–6 of 9 done (88cdfb1, 987bab2, 234a251, 01c7358, 1655bc0, bc1eae3); next: Task 7.
 
 **Goal:** Move all processing off the recorder machine: scheduled EC2 machines run the nightly processing and analyses (00:30 UTC) and the 3-hourly refresh, publish results to `curated/results/`, catch up and flag incomplete days, and delete themselves when done; then backfill Nov 16 onward and switch over.
 
@@ -118,9 +118,9 @@
 - Consumes: `/etc/pma-jobs.env` written by the user-data stub (Task 7): `AWS_REGION`, `PMA_BUCKET`, `PMA_METRICS_NAMESPACE`, `PMA_LOG_GROUP`, `PMA_REPO`.
 - Produces: `boot.sh`: reads the instance tags `pma-job`, `pma-from`, `pma-to` from the instance metadata service; re-arms the shutdown timer for the job (`shutdown -c; shutdown -h +N`); creates `/opt/pma/venv` and installs `requirements-jobs.txt`; runs `python -m jobs.main <job> …` with `PMA_DUCKDB_MEMORY=1GB`, output to `/var/log/pma-job.log`; uploads the log (stream `<job>/<date>/<instance-id>`); exits (the stub's exit trap shuts the machine down). `PMA_DRY_RUN=1` with `PMA_TAGS="job=… from=… to=…"` prints the commands instead of running them.
 
-- [ ] **Step 1: Failing tests** (`subprocess`, bash): `test_boot_script_parses` (`bash -n`), `test_dry_run_nightly` (prints a `shutdown -h +180` and a `python -m jobs.main nightly` line), `test_dry_run_rebuild` (`+480`, `--from`/`--to` passed through), `test_unknown_job_exits_non_zero`.
-- [ ] **Step 2–4:** run → fail; implement; run → pass.
-- [ ] **Step 5: Commit** `git commit -m "Job machine start-up script"`.
+- [x] **Step 1: Failing tests** (`subprocess`, bash): `test_boot_script_parses` (`bash -n`), `test_dry_run_nightly` (prints a `shutdown -h +180` and a `python -m jobs.main nightly` line), `test_dry_run_rebuild` (`+480`, `--from`/`--to` passed through), `test_unknown_job_exits_non_zero`.
+- [x] **Step 2–4:** run → fail; implement; run → pass.
+- [x] **Step 5: Commit** `git commit -m "Job machine start-up script"`.
 
 ### Task 7: Stack resources
 
