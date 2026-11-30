@@ -289,13 +289,27 @@ Measured on Nov 25 (single-day run versus the Nov 25 part of a Nov 24–25 run):
 repair: 0.6 min on Nov 25 (job peak ~0.8 GB), 33 min on Nov 24 (~1.9 GB), 136 min on Nov 26, 281 min on Nov 20. The
 nightly processing now writes each book file sorted by time (a stable sort, so rows of the same millisecond keep their
 order); existing files are re-sorted once. Tested on Nov 24: identical episodes, 0.80 GB instead of 1.85 GB; the sort
-took 13.6 s.
+took 13.6 s. (Final review: the first implementation sorted in memory and needed ~4.5 GB for a full Polymarket day;
+it now sorts in DuckDB under the memory cap, `PMA_DUCKDB_MEMORY`, default 1 GB, spilling to disk: Nov 24 peaks at
+~1.1–1.25 GB in ~20 s, in exactly the same row order.)
 
 **Fix 2: row order under the memory cap.** The DuckDB memory setting (`PMA_DUCKDB_MEMORY`) also set
 `preserve_insertion_order = false`, under which DuckDB may hand rows over out of file order, and the episodes came out
 wrong (Nov 24: 145 instead of 141; on a sorted file, 234). The cap stays and row order is preserved: on the sorted Nov 24
 file, identical to the uncapped result with 0.80 GB (200 MB cap) or 0.87 GB (1 GB cap). The 3.F `--check` ran with the
 old setting and is rerun after the fix. Earlier laptop results were uncapped and are unaffected.
+
+**Checked on real data (2026-11-30, daily-analyses plan Task 8):**
+- Fix 2: the Nov 24 episodes with the 200 MB cap and row order kept equal the uncapped run (141 episodes, 0 differing
+  rows).
+- Fix 1: after re-sorting, the Nov 24 episodes are identical (141, 0 differing) and peak at 785 MB instead of 1,844 MB;
+  the research tables for Nov 20 and Nov 24 are identical (194,067 and 335,149 `pair_quotes` rows).
+- Seeding: Nov 25 run alone from Nov 24's end state has exactly the 154 new episodes of a continuous Nov 24–25 run
+  (0 differing), plus 11 `continues` pieces: the 11 Nov 24 opportunities still open at midnight.
+- The 3.F check rerun with the fixed reader (Nov 16–27): 13,907 episodes, 322,245 tradable rows, 0 outside an
+  episode, 0 episodes starting without a positive gap (as before).
+- A day that starts from empty books although the previous day was recorded makes the commands exit 3 (files still
+  written); the nightly job publishes it and flags the day (final review).
 
 ### 4.6 Code version and deploys
 
@@ -360,7 +374,7 @@ the machine's time limit (set higher for this run).
 
 - Unit tests: the lock (conditional create, abandoned lock), per-day output for episodes and maker, manifest grouping
   for results, the job runner (parallel processes; one failure publishes the others and withholds `ResultsOK`);
-  sorted book output and row order kept under the cap; episodes split at midnight with `continues`/`chain_id`; books
+  sorted book output and row order kept under the cap; episodes split at midnight with `continues`; books
   seeded from the end-of-day state.
 - On real data: the Nov 24 episodes identical before and after re-sorting; the replay's books, seeded from the end-of-day
   state, equal a multi-day replay's at every moment of a day; the 3.F `--check` rerun with the fixed setting; the

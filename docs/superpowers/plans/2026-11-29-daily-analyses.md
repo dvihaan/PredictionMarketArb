@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Progress:** Tasks 1–7 of 8 done (07c1814, d623c21, 047b455, f479917, 69e9f49, d730c5e, 9c7ff1d); next: Task 8 (real-data checks).
+**Progress:** done 2026-11-30: Tasks 1–8 (07c1814 … 9c7ff1d, real-data checks recorded), final review fixes 2394c94 and 004cd12.
 
 **Goal:** Make every analysis produce one final, reproducible result per day that a transient machine can build and publish: book files in time order, rows read in order under a memory cap, each day started from the previous day's end state, episodes and maker runs cut at midnight, and per-day output files.
 
@@ -185,8 +185,8 @@
 - Modify: `TASKS.md`, `docs/RESEARCH_PAGE_DESIGN.md` (§4 results note)
 - Scratch only: comparison scripts and outputs in the session scratchpad (not committed)
 
-- [ ] **Step 1: Fix 2 on real data.** Nov 24 episodes with `PMA_DUCKDB_MEMORY=200MB`, `--continuous`, against the uncapped run. Expected: 141 episodes, $2,093.63, 0 differing rows.
-- [ ] **Step 2: Fix 1 on real data.** Copy the cached store (real folders, file links; the store lister does not follow folder links), run `--resort-books` on Nov 20 and Nov 24 in the copy, then Nov 24 episodes (`--continuous`) and the research tables for Nov 20 and Nov 24. Expected: identical to the unsorted runs; episodes peak below 1 GB with the 200 MB cap.
-- [ ] **Step 3: Seeding on real data.** Download `curated/_state/books/date=2026-11-24.json` (the cache does not hold `_state/`; `aws s3 cp` with the bucket from the stack outputs, never printed). With `results_dir` holding the research `pair_quotes` for Nov 24, run Nov 25 in cut mode. Expected: the episodes starting on Nov 25 that are not `continues` have the same `(pair_id, basket, start_utc)` set as the episodes starting on Nov 25 in a continuous Nov 24–25 run (154); the 11 Nov 24 opportunities appear as `continues` pieces at 00:00.
-- [ ] **Step 4: Rerun the 3.F check** with the fixed loader: `python -m analysis.run research --from 2026-11-16 --to 2026-11-27 --check` with `PMA_DUCKDB_MEMORY=200MB`. Expected: 0 tradable rows outside an episode, 0 episodes starting without a positive gap; record the new episode count beside the old 13,907.
-- [ ] **Step 5: Record** the numbers in TASKS.md (3.G) and a results note at the end of design §4.5; commit `git commit -m "3.G: real-data checks of sorted books, ordered reads and per-day seeding"`.
+- [x] **Step 1: Fix 2 on real data.** Nov 24 episodes with `PMA_DUCKDB_MEMORY=200MB`, `--continuous`, against the uncapped run. Expected: 141 episodes, $2,093.63, 0 differing rows.
+- [x] **Step 2: Fix 1 on real data.** Copy the cached store (real folders, file links; the store lister does not follow folder links), run `--resort-books` on Nov 20 and Nov 24 in the copy, then Nov 24 episodes (`--continuous`) and the research tables for Nov 20 and Nov 24. Expected: identical to the unsorted runs; episodes peak below 1 GB with the 200 MB cap.
+- [x] **Step 3: Seeding on real data.** Download `curated/_state/books/date=2026-11-24.json` (the cache does not hold `_state/`; `aws s3 cp` with the bucket from the stack outputs, never printed). With `results_dir` holding the research `pair_quotes` for Nov 24, run Nov 25 in cut mode. Expected: the episodes starting on Nov 25 that are not `continues` have the same `(pair_id, basket, start_utc)` set as the episodes starting on Nov 25 in a continuous Nov 24–25 run (154); the 11 Nov 24 opportunities appear as `continues` pieces at 00:00.
+- [x] **Step 4: Rerun the 3.F check** with the fixed loader: `python -m analysis.run research --from 2026-11-16 --to 2026-11-27 --check` with `PMA_DUCKDB_MEMORY=200MB`. Expected: 0 tradable rows outside an episode, 0 episodes starting without a positive gap; record the new episode count beside the old 13,907.
+- [x] **Step 5: Record** the numbers in TASKS.md (3.G) and a results note at the end of design §4.5; commit `git commit -m "3.G: real-data checks of sorted books, ordered reads and per-day seeding"`.
