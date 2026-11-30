@@ -73,6 +73,18 @@ def _log(s):
     print(s, file=sys.stderr, flush=True)
 
 
+EMPTY_START = 3            # exit code: a day started from empty books although the day before was recorded
+
+
+def _empty_start_code(days):
+    """Exit code for days that started from empty books for want of the previous day's results (design §4.3): the
+    files are written, and the nightly job flags those days incomplete."""
+    if days:
+        _log(f"started from empty books (previous day's results missing): {', '.join(days)}")
+        return EMPTY_START
+    return 0
+
+
 def cmd_episodes(args):
     data = open_data(args.source, None, args.from_date, args.to_date, args.cache)
     rows, run = episodes.run_episodes(data, args.from_date, args.to_date, args.max_gap, log=_log,
@@ -87,6 +99,7 @@ def cmd_episodes(args):
         written = f"{base}.csv"
     print("\n".join(episodes.summary(rows, run)))
     print(f"\nWritten to {written}")
+    return _empty_start_code(getattr(run, "unseeded_days", []))
 
 
 def cmd_maker_baseline(args):
@@ -104,6 +117,7 @@ def cmd_maker_baseline(args):
         written = f"{base}.csv"
     print("\n".join(maker_baseline.summary(rows, stats, b)))
     print(f"\nWritten to {written}")
+    return _empty_start_code(getattr(b, "unseeded_days", []))
 
 
 def cmd_maker_live(args):
@@ -132,6 +146,7 @@ def cmd_maker_live(args):
                                                results_dir=args.out)
     print("\n".join(maker_live.summary(rows, m, baseline)))
     print(f"\nWritten to {written}")
+    return _empty_start_code(getattr(m, "unseeded_days", []))
 
 
 def cmd_research(args):
@@ -161,6 +176,11 @@ def cmd_research(args):
                                   sink=research.FileSink(args.out, data.con))
     print("\n".join(research.summary_from_files(args.out, dates)))
     print(f"\nWritten under {os.path.join(args.out, 'results')}")
+    import pyarrow.parquet as pq
+    quality = {d: pq.ParquetFile(research._table_path(args.out, "daily_quality", d)).read().to_pylist() for d in dates}
+    flagged = [d for d, rows in quality.items()
+               if any(research.MISSING_PREVIOUS in (q["incomplete_reason"] or "") for q in rows)]
+    return _empty_start_code(flagged)
 
 
 def _check_research(data, out, dates, log):
@@ -232,8 +252,8 @@ def main(argv=None):
                     help="build the tables unseeded in a temporary directory (not --out), run the episodes over "
                          "the same days and check the two agree")
     args = ap.parse_args(argv)
-    {"episodes": cmd_episodes, "maker-baseline": cmd_maker_baseline, "maker-live": cmd_maker_live,
-     "fee-check": cmd_fee_check, "research": cmd_research}[args.command](args)
+    return {"episodes": cmd_episodes, "maker-baseline": cmd_maker_baseline, "maker-live": cmd_maker_live,
+            "fee-check": cmd_fee_check, "research": cmd_research}[args.command](args)
 
 
 if __name__ == "__main__":

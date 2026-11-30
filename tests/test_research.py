@@ -423,6 +423,11 @@ class OutputAndCheckTest(unittest.TestCase):
         self.assertEqual(quality(os.path.join(self.tmp.name, "empty"), D2),
                          {(False, "previous day's results missing: started from empty books")})
         self.assertEqual(quality(self.out, D2), {(True, None)})              # seeded from D1's results in --out
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(run_cli.main(["research", "--source", self.store_dir, "--from", D2, "--to", D2,
+                                           "--out", os.path.join(self.tmp.name, "empty2")]), 3)   # machine-readable
+            self.assertEqual(run_cli.main(["research", "--source", self.store_dir, "--from", D2, "--to", D2,
+                                           "--out", self.out]), 0)
 
     def test_load_seed_falls_back_to_source(self):
         """Nothing in --out (a fresh job machine): the previous day's pair_quotes come from the store."""

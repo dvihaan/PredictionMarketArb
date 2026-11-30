@@ -140,20 +140,34 @@ def levels(pairs):
 
 
 def sort_books(data):
-    """A book file (Parquet bytes) with its rows in time order: a stable sort on ts_ms, so rows of the same
-    millisecond keep their order, written in row groups of ROW_GROUP. Returns data unchanged if already in order.
+    """A book file (Parquet bytes) with its rows in time order: ordered by ts_ms, then by the original row order, so
+    rows of the same millisecond keep their order; row groups of ROW_GROUP. Returns data unchanged if already in order.
 
     Suspect Polymarket rows are held back until their repair, so the writer's order is not time order, and readers
     had to buffer rows for as long as the day's longest repair (up to hours; docs/RESEARCH_PAGE_DESIGN.md §4.5,
-    fix 1). Needs the whole file in memory (~1 GB for a busy Polymarket day): run it on the job machines."""
-    import pyarrow.compute as pc
-    table = pq.read_table(io.BytesIO(data))
-    ts = table.column("ts_ms")
-    if len(ts) < 2 or pc.all(pc.greater_equal(ts.slice(1), ts.slice(0, len(ts) - 1))).as_py():
+    fix 1). The sort runs in DuckDB under a memory cap (PMA_DUCKDB_MEMORY, default 1 GB), spilling to disk: a full
+    Polymarket day sorted in memory needed ~4.5 GB; capped at 1 GB it peaks at ~1.1 GB (Nov 24, ~20 s). DuckDB is
+    installed on the job machines only (requirements-jobs.txt), which are the only ones that sort."""
+    import os
+    import tempfile
+    import duckdb
+    ts = pq.read_table(io.BytesIO(data), columns=["ts_ms"]).column("ts_ms").to_pylist()
+    if all(a <= b for a, b in zip(ts, ts[1:])):
         return data
-    buf = io.BytesIO()
-    pq.write_table(table.sort_by("ts_ms"), buf, row_group_size=ROW_GROUP, compression="zstd")
-    return buf.getvalue()
+    with tempfile.TemporaryDirectory() as tmp:
+        src, dst = os.path.join(tmp, "in.parquet"), os.path.join(tmp, "out.parquet")
+        with open(src, "wb") as f:
+            f.write(data)
+        con = duckdb.connect()
+        con.execute(f"SET memory_limit = '{os.environ.get('PMA_DUCKDB_MEMORY', '1GB')}'")
+        con.execute(f"SET temp_directory = '{os.path.join(tmp, 'spill')}'")
+        con.execute("SET threads = 2")
+        con.execute(f"COPY (SELECT * EXCLUDE (file_row_number) FROM read_parquet('{src}', file_row_number = true) "
+                    f"ORDER BY ts_ms, file_row_number) TO '{dst}' "
+                    f"(FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE {ROW_GROUP})")
+        con.close()
+        with open(dst, "rb") as f:
+            return f.read()
 
 
 _time_sorted = sort_books            # process_day's sort_books argument shadows the name
@@ -590,7 +604,7 @@ def main(argv=None):
                     help="before processing each day, re-fetch its Polymarket trades into raw (needs --pairs): "
                          "the live poll misses trades the Data API publishes late (recorder/refetch.py)")
     ap.add_argument("--sort-books", action="store_true",
-                    help="write book files in time order (needs ~1 GB for a busy day: job machines only)")
+                    help="write book files in time order (DuckDB, capped by PMA_DUCKDB_MEMORY, default 1 GB: job machines only)")
     ap.add_argument("--status-out", help="write {\"processed\": [dates], \"refetch_failed\": [dates]} to this file "
                                          "(the nightly job uses it to flag incomplete days)")
     ap.add_argument("--resort-books", action="store_true",

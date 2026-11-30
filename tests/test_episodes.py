@@ -302,6 +302,24 @@ class CutEpisodesTest(unittest.TestCase):
                          [(f"{self.tr.D1} 10:00:00", False), (f"{self.tr.D2} 00:00:00", True)])
         self.assertEqual(run.first_ms, self.tr.T1 + 10 * self.H)
 
+    def test_summary_counts_an_opportunity_across_midnight_once(self):
+        """Final review: the cut-mode summary counted the D1 piece and its D2 "continues" piece as two opportunities."""
+        from analysis.episodes import summary
+        rows, run = run_episodes(open_data(self.tmp.name), cut=True, results_dir=self.results, today="2026-12-31",
+                                 log=lambda *_: None)
+        text = "\n".join(summary(rows, run))
+        self.assertIn("Episodes with positive after-fee profit: 2, forming 1 opportunities", text)
+
+    def test_cli_exits_3_when_a_day_starts_from_empty_books(self):
+        """Final review: an unseeded day (previous day recorded, its results missing) must be machine-readable."""
+        from analysis import run as run_cli
+        args = ["episodes", "--source", self.tmp.name, "--from", self.tr.D2, "--to", self.tr.D2, "--partitioned"]
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(run_cli.main(args + ["--out", os.path.join(self.tmp.name, "empty")]), 3)
+            self.assertEqual(run_cli.main(args + ["--out", self.results]), 0)        # seeded from D1's results
+            self.assertEqual(run_cli.main(["episodes", "--source", self.tmp.name, "--from", self.tr.D1, "--to",
+                                           self.tr.D1, "--out", os.path.join(self.tmp.name, "e2")]), 0)  # first day
+
     def test_schema_covers_fields(self):
         from analysis.episodes import EPISODES_SCHEMA, fields
         self.assertEqual(EPISODES_SCHEMA.names, fields())

@@ -595,9 +595,10 @@ def run_live(data, from_date=None, to_date=None, log=print, cut=False, results_d
         rows = m.run(dates)
         return rows, m
     from analysis.episodes import DAY_MS, _day_start_ms, _utc_today
+    from analysis.research import previous_day_recorded
     from analysis.seed import day_seed
     today = today or _utc_today()
-    rows, models, skipped = [], [], []
+    rows, models, skipped, unseeded = [], [], [], []
     for d in dates:
         if replay.era(data, d) != "live":
             skipped.append(d)
@@ -608,15 +609,17 @@ def run_live(data, from_date=None, to_date=None, log=print, cut=False, results_d
         seed = day_seed(data, d, results_dir)
         if seed is None:
             log(f"{d}: no starting state (previous day's end state or pair_quotes missing): starting from empty books")
+            if previous_day_recorded(data, d):
+                unseeded.append(d)
         else:
             m.seed(seed)
         rows += m.run([d], end_ms=_day_start_ms(d) + DAY_MS if d < today else None)
         models.append(m)
     rows.sort(key=lambda r: (r["cancel_model"], r["latency_ms"], r["fill_utc"]))
-    return rows, merge(models, skipped)
+    return rows, merge(models, skipped, unseeded)
 
 
-def merge(models, skipped_days=()):
+def merge(models, skipped_days=(), unseeded_days=()):
     """One summary view of per-day runs: fills, counts and quote time added up per model setting (cancel model x
     reaction time); the peak capital is the largest single day's."""
     import types
@@ -634,7 +637,7 @@ def merge(models, skipped_days=()):
             t.peak_total = max(t.peak_total, w.peak_total)
     return types.SimpleNamespace(worlds=list(worlds.values()), covered_ms=sum(m.covered_ms for m in models),
                                  n_trades=sum(m.n_trades for m in models), n_untimed=sum(m.n_untimed for m in models),
-                                 skipped_days=list(skipped_days))
+                                 skipped_days=list(skipped_days), unseeded_days=list(unseeded_days))
 
 
 # ---- summary ---------------------------------------------------------------------------------------

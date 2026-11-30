@@ -295,6 +295,19 @@ class CutLiveMakerTest(unittest.TestCase):
         self.assertEqual(day2(self.run_two(books, trades, seed_state=True, cut=True)), [(f"{D2} 00:00:06", 50.0)])
         self.assertEqual(day2(self.run_two(books, trades, seed_state=False, cut=True)), [])
 
+    def test_cli_exits_3_when_a_day_starts_from_empty_books(self):
+        import contextlib
+        from analysis import run as run_cli
+        books = {(D, "kalshi"): [at(T + 1000, self.KB)], (D, "poly"): [at(T + 1000, self.PB)],
+                 (D2, "kalshi"): [at(T2 + 1000, self.KB)], (D2, "poly"): [at(T2 + 1000, self.PB)]}
+        for seed_state, rc in ((False, 3), (True, 0)):
+            with tempfile.TemporaryDirectory() as root:
+                two_day_store(root, books, {}, seed_state)
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    got = run_cli.main(["maker-live", "--source", root, "--from", D2, "--to", D2, "--latency", "250",
+                                        "--out", os.path.join(root, "out"), "--partitioned", "--no-baseline"])
+                self.assertEqual(got, rc, seed_state)
+
     def test_schema_covers_fields(self):
         from analysis.maker_live import FIELDS, SCHEMA
         self.assertEqual(SCHEMA.names, FIELDS)

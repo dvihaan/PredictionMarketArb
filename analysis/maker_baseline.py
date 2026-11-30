@@ -305,10 +305,11 @@ def run_baseline(data, from_date=None, to_date=None, log=print, cut=False, resul
         rows, stats = b.run(dates)
         return rows, stats, b
     from analysis.episodes import DAY_MS, _day_start_ms, _utc_today
+    from analysis.research import previous_day_recorded
     from analysis.seed import day_seed
     today = today or _utc_today()
     legacy = [d for d in dates if replay.era(data, d) == "legacy"]
-    runs, rows = [], []
+    runs, rows, unseeded = [], [], []
     if legacy:
         b = Baseline(data, log=log, **kw)
         r, st = b.run(legacy)
@@ -322,13 +323,17 @@ def run_baseline(data, from_date=None, to_date=None, log=print, cut=False, resul
         seed = day_seed(data, d, results_dir)
         if seed is None:
             log(f"{d}: no starting state (previous day's end state or pair_quotes missing): starting from empty books")
+            if previous_day_recorded(data, d):
+                unseeded.append(d)
         else:
             b.seed(seed)
         r, st = b.run([d], end_ms=_day_start_ms(d) + DAY_MS if d < today else None)
         rows += r
         runs.append((b, st))
     rows.sort(key=lambda r: (r["model"], r["fill_utc"]))
-    return (rows,) + merge(runs)
+    stats, view = merge(runs)
+    view.unseeded_days = unseeded
+    return rows, stats, view
 
 
 def merge(runs):

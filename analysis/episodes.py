@@ -485,8 +485,9 @@ def run_day(data, d, seed=None, today=None, max_gap=30, latencies=LATENCIES_MS, 
     return rows, run
 
 
-def merge_runs(runs):
-    """One summary view (first/last time, gaps, latencies, stats) of several runs, for summary()."""
+def merge_runs(runs, unseeded_days=()):
+    """One summary view (first/last time, gaps, latencies, stats) of several runs, for summary(); unseeded_days:
+    live days that started from empty books although the previous day was recorded (its results were missing)."""
     import types
     firsts = [r.first_ms for r in runs if r.first_ms is not None]
     lasts = [r.last_ms for r in runs if r.last_ms is not None]
@@ -495,7 +496,8 @@ def merge_runs(runs):
         stats.update(r.stats)
     return types.SimpleNamespace(first_ms=min(firsts) if firsts else None, last_ms=max(lasts) if lasts else None,
                                  gaps=[g for r in runs for g in r.gaps], stats=stats,
-                                 latencies_seen=[x for r in runs for x in r.latencies_seen])
+                                 latencies_seen=[x for r in runs for x in r.latencies_seen],
+                                 unseeded_days=list(unseeded_days))
 
 
 def run_episodes(data, from_date=None, to_date=None, max_gap=30, latencies=LATENCIES_MS, log=print, cut=False,
@@ -510,9 +512,10 @@ def run_episodes(data, from_date=None, to_date=None, max_gap=30, latencies=LATEN
         run = Run(data, max_gap, latencies, log)
         rows = run.run(dates)
         return rows, run
+    from analysis.research import previous_day_recorded
     from analysis.seed import day_seed
     legacy = [d for d in dates if replay.era(data, d) == "legacy"]
-    rows, runs = [], []
+    rows, runs, unseeded = [], [], []
     if legacy:
         run = Run(data, max_gap, latencies, log)
         rows += run.run(legacy)
@@ -523,11 +526,33 @@ def run_episodes(data, from_date=None, to_date=None, max_gap=30, latencies=LATEN
         seed = day_seed(data, d, results_dir)
         if seed is None:
             log(f"{d}: no starting state (previous day's end state or pair_quotes missing): starting from empty books")
+            if previous_day_recorded(data, d):
+                unseeded.append(d)
         day_rows, run = run_day(data, d, seed=seed, today=today, max_gap=max_gap, latencies=latencies, log=log)
         rows += day_rows
         runs.append(run)
     rows.sort(key=lambda r: -r["peak_profit"])
-    return rows, merge_runs(runs)
+    return rows, merge_runs(runs, unseeded)
+
+
+def _summary_groups(rows):
+    """({id(row): opportunity key}, ids of joined pieces) for counting in summary(): in per-day runs a "continues"
+    piece joins the previous day's piece of the same pair and basket that ended at midnight, so an opportunity
+    across midnight counts once and is judged by its true start (the published rows are unchanged)."""
+    group, joined, ends = {}, set(), {}
+    for r in sorted(rows, key=lambda r: r["start_utc"]):
+        g = r["opportunity_id"]
+        if r.get("continues"):
+            prev = ends.get((r["pair_id"], r["basket"], r["start_utc"]))
+            if prev is not None:
+                g = prev
+                joined.add(id(r))
+        group[id(r)] = g
+        if r["end_reason"] == "midnight":
+            start = datetime.strptime(r["start_utc"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+            end = utc(int(start.timestamp() * 1000 + r["duration_s"] * 1000))
+            ends[(r["pair_id"], r["basket"], end)] = g
+    return group, joined
 
 
 def summary(rows, run):
@@ -546,11 +571,13 @@ def summary(rows, run):
     lines.append(f"Span {span / 3600:.2f} h, {len(run.gaps)} gaps totalling {lost:.0f} s; book rows {run.stats['book_rows']}")
     if not rows:
         return lines + ["\nNo episodes with positive after-fee profit."]
+    group, joined = _summary_groups(rows)
     opps = collections.defaultdict(list)
     for r in rows:
-        opps[r["opportunity_id"]].append(r)
-    act = {o for o, rs in opps.items() if any(r["actionable"] for r in rs)}
-    unknown = {o for o, rs in opps.items() if all(r["actionable"] is None for r in rs)}
+        opps[group[id(r)]].append(r)
+    starts = {o: [r for r in rs if id(r) not in joined] or rs for o, rs in opps.items()}     # true starts only
+    act = {o for o, rs in starts.items() if any(r["actionable"] for r in rs)}
+    unknown = {o for o, rs in starts.items() if all(r["actionable"] is None for r in rs)}
     lines.append(f"\nEpisodes with positive after-fee profit: {len(rows)}, forming {len(opps)} opportunities "
                  f"(episodes split only by a recorder gap < {JOIN_GAP_S} s are one opportunity)")
     lines.append(f"  ACTIONABLE opportunities: {len(act)}   (read-close rules, >= $1 at a $1k budget, total return "
@@ -559,7 +586,7 @@ def summary(rows, run):
         lines.append(f"  not assessable (polling-era days, no sub-second data): {len(unknown)}")
     lines.append("\nBy rule status (opportunities / actionable):")
     for status in sorted({r["rule_status"] for r in rows}):
-        ids = {r["opportunity_id"] for r in rows if r["rule_status"] == status}
+        ids = {group[id(r)] for r in rows if r["rule_status"] == status}
         lines.append(f"  {status:14} {len(ids):5} / {len(ids & act)}")
     for label, cond in (("beats the T-bill incl. carry (at start)", lambda r: (r["start_excess_pct"] or 0) > 0),
                         ("still profitable 1 s after start", lambda r: (r.get("profit_1000ms") or 0) > 0),
@@ -568,7 +595,7 @@ def summary(rows, run):
                         ("pairs-file resolution date already passed", lambda r: r["est_resolution_passed"])):
         lines.append(f"  episodes {label}: {sum(bool(cond(r)) for r in rows)}")
     lines.append("\nLargest opportunities by profit at the start (what a trader acting then would get):")
-    best = sorted(opps.values(), key=lambda rs: -max(r["start_profit"] for r in rs))[:15]
+    best = sorted(starts.values(), key=lambda rs: -max(r["start_profit"] for r in rs))[:15]
     for rs in best:
         r = max(rs, key=lambda x: x["start_profit"])
         tot, ex = r["start_total_annualized_pct"], r["start_excess_pct"]

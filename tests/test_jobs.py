@@ -234,6 +234,7 @@ class NightlyTest(unittest.TestCase):
                                    cache_dir=os.path.join(self.tmp.name, "cache"), python="python",
                                    log=lambda *_: None)
         self.calls, self.fail, self.refetch_failed, self.metrics, self.compact_rc = [], set(), [], [], None
+        self.empty_start = set()
 
     def runner(self, jobs):
         from jobs.runner import JobResult
@@ -254,7 +255,8 @@ class NightlyTest(unittest.TestCase):
                     os.makedirs(os.path.dirname(path), exist_ok=True)
                     with open(path, "wb") as f:
                         f.write(b"PAR1")
-            results[j.name] = JobResult(j.name not in self.fail, 1 if j.name in self.fail else 0, 500.0, 10.0)
+            rc = 1 if j.name in self.fail else 3 if j.name in self.empty_start else 0
+            results[j.name] = JobResult(rc == 0, rc, 500.0, 10.0)
         return results, 30.0
 
     def run_cmd(self, argv):
@@ -291,6 +293,16 @@ class NightlyTest(unittest.TestCase):
         self.assertFalse(any("ResultsOK" in m for m in self.metrics))
         manifest = json.loads(self.store.read("curated/manifest.json"))["tables"]
         self.assertIn("results/episodes", manifest)
+
+    def test_empty_start_publishes_and_flags_day(self):
+        """A command that exits 3 (its day started from empty books) is published but flags the day."""
+        self.empty_start = {"2026-11-16 episodes"}
+        self.assertFalse(self.night("2026-11-16"))
+        self.assertTrue(self.store.exists("curated/results/episodes/date=2026-11-16/part-0.parquet"))
+        status = json.loads(self.store.read("curated/results/_status/date=2026-11-16.json"))
+        self.assertEqual((status["complete"], status["reasons"]),
+                         (False, ["episodes: previous day's results missing, started from empty books"]))
+        self.assertFalse(any("ResultsOK" in m for m in self.metrics))
 
     def test_refetch_failure_flags_day(self):
         self.refetch_failed = ["2026-11-16"]

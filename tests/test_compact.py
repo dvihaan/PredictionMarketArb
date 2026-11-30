@@ -223,6 +223,38 @@ class CompactTest(unittest.TestCase):
         out = pq.read_table(io.BytesIO(sort_books(buf.getvalue()))).to_pylist()
         self.assertEqual([x["market"] for x in out], ["b", "d", "a", "c"])
 
+    def test_sort_memory_is_capped(self):
+        """A full Polymarket day sorted in memory needed ~4.5 GB (final review, 2026-11-29); the sort must stay
+        within the DuckDB memory cap. Measured in a separate process on a 200k-row unsorted file (~160 MB)."""
+        import subprocess
+        import pyarrow as pa
+        import pyarrow.compute as pc
+        from recorder.compact import BOOKS_SCHEMA, ROW_GROUP
+        n, lv = 200_000, 25
+
+        def levels(seed):
+            vals = pa.StructArray.from_arrays([pc.random(n * lv, initializer=seed),
+                                               pc.random(n * lv, initializer=seed + 1)], names=["price", "size"])
+            return pa.ListArray.from_arrays(pa.array(range(0, n * lv + 1, lv), pa.int32()), vals)
+        ts = pc.cast(pc.floor(pc.multiply(pc.random(n, initializer=9), 86_400_000)), pa.int64())
+        table = pa.Table.from_arrays([ts, pa.nulls(n, pa.int64()), pa.array(["m"] * n), levels(1), levels(3),
+                                      pa.array(["delta"] * n), pa.array([False] * n),
+                                      pa.nulls(n, BOOKS_SCHEMA.field("suspect_levels").type)], schema=BOOKS_SCHEMA)
+        path = os.path.join(self.tmp.name, "unsorted.parquet")
+        pq.write_table(table, path, row_group_size=ROW_GROUP, compression="zstd")
+        code = ("import resource, sys, io; import pyarrow.parquet as pq; sys.path.insert(0, %r);"
+                "from recorder.compact import sort_books; out = sort_books(open(%r, 'rb').read());"
+                "ts = pq.read_table(io.BytesIO(out), columns=['ts_ms']).column('ts_ms').to_pylist();"
+                "print(len(ts), ts == sorted(ts), resource.getrusage(resource.RUSAGE_SELF).ru_maxrss, flush=True);"
+                "import os; os._exit(0)") % (ROOT, path)       # skip interpreter shutdown (pyarrow can hang there)
+        p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                           env={**os.environ, "PMA_DUCKDB_MEMORY": "256MB"})
+        self.assertEqual(p.returncode, 0, p.stderr)
+        rows, ordered, maxrss = p.stdout.split()
+        self.assertEqual((int(rows), ordered), (n, "True"))
+        peak_mb = int(maxrss) / (1e6 if sys.platform == "darwin" else 1e3)     # bytes on macOS, KB on Linux
+        self.assertLess(peak_mb, 800, f"sort peaked at {peak_mb:.0f} MB")
+
     def test_resort_existing_day(self):
         from recorder.compact import main
         self.poly_day_out_of_order()

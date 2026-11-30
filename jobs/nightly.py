@@ -25,6 +25,7 @@ from recorder.compact import write_manifest
 from recorder.store import open_store
 
 REFETCH_FAILED = "polymarket re-fetch failed"
+EMPTY_START = 3                    # analysis.run's exit code: the day started from empty books (results still written)
 RESEARCH_TABLES = ("pair_quotes", "pairs", "daily_quality")
 
 
@@ -87,8 +88,12 @@ def publish(store, out_dir, table, d, only=None):
 
 
 def _record(store, ctx, d, name, result, status):
-    status[d]["jobs"][name] = {"ok": result.ok, "peak_mb": result.peak_mb, "seconds": round(result.seconds, 1)}
-    if not result.ok:
+    empty_start = result.returncode == EMPTY_START
+    status[d]["jobs"][name] = {"ok": result.ok or empty_start, "peak_mb": result.peak_mb,
+                               "seconds": round(result.seconds, 1)}
+    if empty_start:
+        status[d]["failed"].append(f"{name}: previous day's results missing, started from empty books")
+    elif not result.ok:
         status[d]["failed"].append(f"{name} failed")
         return
     tables, only = _outputs(name)

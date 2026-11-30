@@ -327,6 +327,12 @@ def _live_day(data, d):
     return bool(data.files("books", d)) and replay.era(data, d) == "live"
 
 
+def previous_day_recorded(data, d):
+    """The day before d was recorded live: if d starts without its results, d starts from empty books for want of
+    them (rather than because nothing came before) and is flagged incomplete (design §4.3)."""
+    return _live_day(data, _day_before(d))
+
+
 def _day_start_ms(d):
     from datetime import datetime, timezone
     return int(datetime.fromisoformat(d).replace(tzinfo=timezone.utc).timestamp() * 1000)
@@ -520,7 +526,7 @@ def run_research(data, from_date=None, to_date=None, seed=None, today=None, log=
         sink.pair_quotes(d, builder.finish(end if d < today else last_event))
         tbill = data.tbill(d)[0]
         reasons = list(incomplete)
-        if unseeded and _live_day(data, _day_before(d)):
+        if unseeded and previous_day_recorded(data, d):
             reasons.append(MISSING_PREVIOUS)            # the previous live day's results were not there to start from
         unseeded = False                                # the next consecutive day starts from this one
         quality = [dict(q, complete=not reasons, incomplete_reason="; ".join(reasons) or None)
