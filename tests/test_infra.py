@@ -381,17 +381,29 @@ class DeployScriptTest(unittest.TestCase):
         self.assertNotIn("cloudformation deploy", calls)
         self.assertNotIn("execute-change-set", calls)
 
+    def test_template_goes_through_the_data_bucket(self):
+        """The template is over CloudFormation's 51,200-byte limit for templates sent inline (2026-11-30)."""
+        _, calls = self.run_deploy("UPDATE_COMPLETE", changes=[self.SAFE], PLAN_ONLY="1")
+        self.assertIn("--s3-bucket x --s3-prefix deploy", calls)       # the fake returns "x" for DataBucketName
+
+    def test_first_deploy_needs_a_deploy_bucket(self):
+        p, calls = self.run_deploy("missing", changes=[self.SAFE])
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("DEPLOY_BUCKET", p.stdout)
+        self.assertNotIn("cloudformation deploy", calls)
+
     def test_first_deploy_allows_only_additions(self):
-        p, calls = self.run_deploy("missing", changes=[dict(self.SAFE, LogicalResourceId="RecorderInstance")])
+        p, calls = self.run_deploy("missing", changes=[dict(self.SAFE, LogicalResourceId="RecorderInstance")],
+                                   DEPLOY_BUCKET="staging")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn("execute-change-set", calls)
         self.assertNotIn("AmiId=", calls)
-        p, calls = self.run_deploy("missing", changes=[self.REC])        # a Modify on a "first deploy": wrong
+        p, calls = self.run_deploy("missing", changes=[self.REC], DEPLOY_BUCKET="staging")   # a Modify: wrong
         self.assertEqual(p.returncode, 1)
         self.assertNotIn("execute-change-set", calls)
 
     def test_stack_left_in_review_counts_as_first_deploy(self):
-        p, calls = self.run_deploy("REVIEW_IN_PROGRESS", changes=[self.SAFE])
+        p, calls = self.run_deploy("REVIEW_IN_PROGRESS", changes=[self.SAFE], DEPLOY_BUCKET="staging")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertNotIn("ec2 describe-instances", calls)
         self.assertIn("execute-change-set", calls)

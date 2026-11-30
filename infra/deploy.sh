@@ -10,6 +10,9 @@
 #   SCHEDULES_STATE=ENABLED|DISABLED   turn the job machines' nightly and refresh schedules on or off; when unset, the
 #                             stack keeps their current state (a routine deploy never flips them)
 #   NIGHTLY_INSTANCE_TYPE, REFRESH_INSTANCE_TYPE   job machine sizes; when unset, the stack keeps its current ones
+#   DEPLOY_BUCKET=<bucket>    first deploy only: an existing bucket to stage the template in (later deploys use the
+#                             project's data bucket, under deploy/; the template is over CloudFormation's 51,200-byte
+#                             limit for templates sent inline)
 #
 # Note: `cloudformation deploy` keeps the STORED value of any stack parameter not passed below, even if the
 # template's default has changed. Pass every parameter whose value should follow this script.
@@ -95,9 +98,21 @@ else
   echo "== First deploy: the recorder starts from the latest Amazon Linux 2023 image"
 fi
 
+if [ "$STACK_EXISTS" = 1 ]; then
+  TEMPLATE_BUCKET="$(out DataBucketName)"
+else
+  TEMPLATE_BUCKET="${DEPLOY_BUCKET:-}"
+  if [ -z "$TEMPLATE_BUCKET" ]; then
+    echo "A first deploy needs DEPLOY_BUCKET=<an existing S3 bucket in $REGION> to stage the template (it is over"
+    echo "CloudFormation's 51,200-byte inline limit). Nothing deployed."
+    exit 1
+  fi
+fi
+
 echo "== Preparing the change set for $STACK in $REGION (branch $BRANCH, instance $INSTANCE_TYPE)"
 DEPLOY_OUT="$(aws cloudformation deploy --region "$REGION" --stack-name "$STACK" \
   --template-file "$HERE/stack.yaml" \
+  --s3-bucket "$TEMPLATE_BUCKET" --s3-prefix deploy \
   --capabilities CAPABILITY_IAM \
   --no-execute-changeset \
   --no-fail-on-empty-changeset \
