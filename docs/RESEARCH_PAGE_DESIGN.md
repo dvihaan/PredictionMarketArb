@@ -272,7 +272,8 @@ Measured on Nov 25 (single-day run versus the Nov 25 part of a Nov 24–25 run):
   stored chain ID, which would make each day's episodes depend on every earlier day's). The query library (3.H) joins
   a `continues` piece to the previous day's piece of the same pair and direction that ended at midnight, so
   opportunities are counted once and full lengths are available; the researcher guide (3.L) explains it. The existing
-  `opportunity_id` (pieces split by a gap shorter than 120 s) stays as it is, within a day.
+  `opportunity_id` (pieces split by a gap shorter than 120 s) stays as it is, within a day. A `continues` piece's
+  `actionable` is empty (Binoy, 2026-11-30): its start is a day boundary, not a moment a trader reacted to.
 - **Maker:** each day is its own run, so the capital limits restart every day ("what could $10,000 earn in one day").
   Resting quotes end at midnight.
 - Look-aheads that cross midnight (an episode's 5 s reaction check, a maker's 60 s price move after a fill) are

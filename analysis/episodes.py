@@ -27,7 +27,7 @@ Columns, in order: Vihaan's original ones (LEGACY_FIELDS, peak-based), then (doc
     profit_<L>ms / size_<L>ms   the hedge re-walked on the books as they stood L ms after the start
                         ("would it still have paid if a trader reacted L ms later?"; live days only)
     actionable          read-close rules, profit_1k >= $1, start_excess_pct > 0 and still profitable 1 s after
-                        the start; None on polling days, which have no sub-second data
+                        the start; None on polling days, which have no sub-second data, and on continues pieces
 On live days "cycles" counts book updates evaluated during the episode, not 5 s polls.
 """
 import collections
@@ -218,7 +218,9 @@ def row(ep, run):
         res = ep["lat"].get(ms)
         out[f"profit_{ms}ms"] = None if res is None else round(res[0], 2)
         out[f"size_{ms}ms"] = None if res is None else round(res[1], 2)
-    out["actionable"] = actionable(out, ep.get("live", True))
+    # A continues piece starts at midnight, a day boundary, not a moment a trader reacted to: not assessed
+    # (Binoy, 2026-11-30), like polling-era days.
+    out["actionable"] = None if out["continues"] else actionable(out, ep.get("live", True))
     return out
 
 
@@ -583,7 +585,7 @@ def summary(rows, run):
     lines.append(f"  ACTIONABLE opportunities: {len(act)}   (read-close rules, >= $1 at a $1k budget, total return "
                  f"incl. carry above the T-bill, still profitable 1 s later)")
     if unknown:
-        lines.append(f"  not assessable (polling-era days, no sub-second data): {len(unknown)}")
+        lines.append(f"  not assessable (polling-era days, or continuing from a day outside the range): {len(unknown)}")
     lines.append("\nBy rule status (opportunities / actionable):")
     for status in sorted({r["rule_status"] for r in rows}):
         ids = {group[id(r)] for r in rows if r["rule_status"] == status}

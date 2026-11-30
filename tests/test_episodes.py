@@ -302,6 +302,14 @@ class CutEpisodesTest(unittest.TestCase):
                          [(f"{self.tr.D1} 10:00:00", False), (f"{self.tr.D2} 00:00:00", True)])
         self.assertEqual(run.first_ms, self.tr.T1 + 10 * self.H)
 
+    def test_continues_piece_is_not_assessed_as_actionable(self):
+        """Binoy, 2026-11-30: a continues piece's start is a day boundary, not a moment a trader reacted to, so
+        actionable is left empty (as on polling-era days)."""
+        rows = self.day(self.tr.D2, seeded=True)
+        self.assertEqual([(r["continues"], r["actionable"]) for r in rows], [(True, None)])
+        rows = self.day(self.tr.D2, seeded=False)                 # a real start that day is assessed as usual
+        self.assertEqual([(r["continues"], r["actionable"] is None) for r in rows], [(False, False)])
+
     def test_summary_counts_an_opportunity_across_midnight_once(self):
         """Final review: the cut-mode summary counted the D1 piece and its D2 "continues" piece as two opportunities."""
         from analysis.episodes import summary
