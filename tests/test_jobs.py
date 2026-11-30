@@ -346,5 +346,41 @@ class MainTest(unittest.TestCase):
                                    clock=clock, sleep=clock.sleep), 1)
 
 
+class CloudTest(unittest.TestCase):
+    def test_upload_log_batches(self):
+        import tempfile
+        from jobs.cloud import upload_log
+
+        class FakeLogs:
+            def __init__(self):
+                self.streams, self.batches = [], []
+
+            def create_log_stream(self, logGroupName, logStreamName):
+                self.streams.append((logGroupName, logStreamName))
+
+            def put_log_events(self, logGroupName, logStreamName, logEvents):
+                self.batches.append(logEvents)
+        logs = FakeLogs()
+        with tempfile.NamedTemporaryFile("w", suffix=".log", delete=False) as f:
+            f.write("\n".join(f"line {i}" for i in range(25_000)) + "\n\n")
+        self.addCleanup(os.remove, f.name)
+        upload_log(logs, "/g", "nightly/2026-11-25/i-1", f.name)
+        self.assertEqual(logs.streams, [("/g", "nightly/2026-11-25/i-1")])
+        self.assertEqual([len(b) for b in logs.batches], [10_000, 10_000, 5_001])     # the blank line is kept
+        self.assertTrue(all(e["message"] for b in logs.batches for e in b))           # CloudWatch rejects empty ones
+
+    def test_put_metrics(self):
+        from jobs.cloud import put_metrics
+
+        class FakeCW:
+            def put_metric_data(self, Namespace, MetricData):
+                self.call = (Namespace, MetricData)
+        cw = FakeCW()
+        put_metrics(cw, "NS", {"ResultsOK": 1, "JobsPeakMemoryPct": 31.5})
+        self.assertEqual(cw.call[0], "NS")
+        self.assertEqual(sorted((m["MetricName"], m["Value"]) for m in cw.call[1]),
+                         [("JobsPeakMemoryPct", 31.5), ("ResultsOK", 1)])
+
+
 if __name__ == "__main__":
     unittest.main()

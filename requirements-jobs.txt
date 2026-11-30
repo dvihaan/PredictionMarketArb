@@ -1,0 +1,4 @@
+# Job machines (transient EC2, see jobs/ and infra/jobs/boot.sh): the recorder's packages plus DuckDB for the
+# analyses. Not installed on the recorder machine. Versions as tested on 2026-11-29.
+-r requirements.txt
+duckdb==2.0.0
