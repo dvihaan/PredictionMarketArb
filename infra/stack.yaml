@@ -55,6 +55,27 @@ Parameters:
   MetricsNamespace:
     Type: String
     Default: PredictionMarketArb
+  JobsAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64
+    Description: >-
+      Image for the job machines (latest Amazon Linux 2023 arm64). A new machine is created for every run, so a newer
+      image only affects the next run (unlike the recorder, whose image is pinned by infra/deploy.sh).
+  NightlyInstanceType:
+    Type: String
+    Default: m8g.2xlarge
+    Description: Nightly job machine (8 Graviton4 cores, 32 GB; docs/RESEARCH_PAGE_DESIGN.md §4.4).
+  RefreshInstanceType:
+    Type: String
+    Default: c7g.large
+    Description: 3-hourly refresh machine (2 Graviton3 cores, 4 GB).
+  SchedulesState:
+    Type: String
+    Default: DISABLED
+    AllowedValues: [DISABLED, ENABLED]
+    Description: >-
+      Whether the nightly and refresh schedules launch job machines. DISABLED until the switch-over (design §4.10);
+      infra/deploy.sh passes it only when SCHEDULES_STATE is set, so a routine deploy keeps the current state.
 
 Conditions:
   HasSecondEmail: !Not [!Equals [!Ref AlertEmail2, ""]]
@@ -284,6 +305,239 @@ Resources:
         LaunchTemplateId: !Ref RecorderLaunchTemplate
         Version: !GetAtt RecorderLaunchTemplate.LatestVersionNumber
 
+  # ---------------------------------------------------------------- job machines (docs/RESEARCH_PAGE_DESIGN.md §4)
+  # The nightly processing and analyses and the 3-hourly refresh run on machines started for one job, which delete
+  # themselves when it ends; the recorder machine runs only the recorder.
+  JobsSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Job machines - outbound only, no inbound access
+      VpcId: !Ref Vpc
+      SecurityGroupEgress:
+        - {IpProtocol: "-1", CidrIp: 0.0.0.0/0, Description: "Outbound to venue APIs, GitHub, PyPI, S3, SSM, CloudWatch"}
+      Tags:
+        - {Key: Name, Value: !Sub "${ProjectTag}-jobs"}
+  JobsLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/${ProjectTag}/jobs"
+      RetentionInDays: 30
+  JobsRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - {Effect: Allow, Principal: {Service: ec2.amazonaws.com}, Action: sts:AssumeRole}
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: jobs
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: DataReadWrite
+                Effect: Allow
+                Action: [s3:GetObject, s3:PutObject]
+                Resource:
+                  - !Sub "${DataBucket.Arn}/raw/*"
+                  - !Sub "${DataBucket.Arn}/curated/*"
+                  - !Sub "${DataBucket.Arn}/ref/*"
+              - Sid: Lock
+                Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject]
+                Resource: !Sub "${DataBucket.Arn}/jobs/*"
+              - Sid: DataList
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt DataBucket.Arn
+              - Sid: DeployedCommit
+                Effect: Allow
+                Action: ssm:GetParameter
+                Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/prediction-market-arb/deployed-commit"
+              - Sid: Metrics
+                Effect: Allow
+                Action: cloudwatch:PutMetricData
+                Resource: "*"
+                Condition: {StringEquals: {"cloudwatch:namespace": !Ref MetricsNamespace}}
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub "${JobsLogGroup.Arn}:*"
+      Tags:
+        - {Key: Name, Value: !Sub "${ProjectTag}-jobs"}
+  JobsInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref JobsRole]
+  NightlyLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        ImageId: !Ref JobsAmiId
+        InstanceType: !Ref NightlyInstanceType
+        IamInstanceProfile: {Arn: !GetAtt JobsInstanceProfile.Arn}
+        InstanceInitiatedShutdownBehavior: terminate
+        MetadataOptions: {HttpTokens: required, HttpEndpoint: enabled, InstanceMetadataTags: enabled}
+        NetworkInterfaces:
+          - DeviceIndex: 0
+            SubnetId: !Ref PublicSubnet
+            Groups: [!Ref JobsSecurityGroup]
+            AssociatePublicIpAddress: true
+        BlockDeviceMappings:
+          - DeviceName: /dev/xvda
+            Ebs: {VolumeSize: 30, VolumeType: gp3, Encrypted: true, DeleteOnTermination: true}
+        TagSpecifications:
+          - ResourceType: instance
+            Tags:
+              - {Key: Name, Value: !Sub "${ProjectTag}-nightly"}
+              - {Key: Project, Value: !Ref ProjectTag}
+              - {Key: environment, Value: !Ref EnvironmentTag}
+              - {Key: owner, Value: !Ref OwnerTag}
+          - ResourceType: volume
+            Tags:
+              - {Key: Name, Value: !Sub "${ProjectTag}-nightly"}
+              - {Key: Project, Value: !Ref ProjectTag}
+              - {Key: environment, Value: !Ref EnvironmentTag}
+              - {Key: owner, Value: !Ref OwnerTag}
+          - ResourceType: network-interface
+            Tags:
+              - {Key: Project, Value: !Ref ProjectTag}
+              - {Key: environment, Value: !Ref EnvironmentTag}
+              - {Key: owner, Value: !Ref OwnerTag}
+        UserData:
+          Fn::Base64: !Sub |
+            #!/bin/bash
+            # Job machine. The shutdown backstop and the exit trap come first, so a machine whose start-up fails
+            # still shuts down, and so deletes itself (InstanceInitiatedShutdownBehavior: terminate).
+            shutdown -h +480
+            trap 'shutdown -h now' EXIT
+            set -euxo pipefail
+            cat > /etc/pma-jobs.env <<EOF
+            AWS_REGION=${AWS::Region}
+            PMA_BUCKET=${DataBucket}
+            PMA_METRICS_NAMESPACE=${MetricsNamespace}
+            PMA_LOG_GROUP=${JobsLogGroup}
+            PMA_REPO=${RepoUrl}
+            EOF
+            dnf install -y -q git python3.12 python3.12-pip
+            # The commit Binoy deployed with infra/update.sh (never the branch tip).
+            SHA="$(aws ssm get-parameter --region ${AWS::Region} --name /prediction-market-arb/deployed-commit --query Parameter.Value --output text)"
+            git clone --quiet "${RepoUrl}" /opt/pma/app
+            git -C /opt/pma/app checkout --quiet "$SHA"
+            bash /opt/pma/app/infra/jobs/boot.sh
+  RefreshLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        ImageId: !Ref JobsAmiId
+        InstanceType: !Ref RefreshInstanceType
+        IamInstanceProfile: {Arn: !GetAtt JobsInstanceProfile.Arn}
+        InstanceInitiatedShutdownBehavior: terminate
+        MetadataOptions: {HttpTokens: required, HttpEndpoint: enabled, InstanceMetadataTags: enabled}
+        NetworkInterfaces:
+          - DeviceIndex: 0
+            SubnetId: !Ref PublicSubnet
+            Groups: [!Ref JobsSecurityGroup]
+            AssociatePublicIpAddress: true
+        BlockDeviceMappings:
+          - DeviceName: /dev/xvda
+            Ebs: {VolumeSize: 30, VolumeType: gp3, Encrypted: true, DeleteOnTermination: true}
+        TagSpecifications:
+          - ResourceType: instance
+            Tags:
+              - {Key: Name, Value: !Sub "${ProjectTag}-refresh"}
+              - {Key: Project, Value: !Ref ProjectTag}
+              - {Key: environment, Value: !Ref EnvironmentTag}
+              - {Key: owner, Value: !Ref OwnerTag}
+          - ResourceType: volume
+            Tags:
+              - {Key: Name, Value: !Sub "${ProjectTag}-refresh"}
+              - {Key: Project, Value: !Ref ProjectTag}
+              - {Key: environment, Value: !Ref EnvironmentTag}
+              - {Key: owner, Value: !Ref OwnerTag}
+          - ResourceType: network-interface
+            Tags:
+              - {Key: Project, Value: !Ref ProjectTag}
+              - {Key: environment, Value: !Ref EnvironmentTag}
+              - {Key: owner, Value: !Ref OwnerTag}
+        UserData:
+          Fn::Base64: !Sub |
+            #!/bin/bash
+            # Job machine. The shutdown backstop and the exit trap come first, so a machine whose start-up fails
+            # still shuts down, and so deletes itself (InstanceInitiatedShutdownBehavior: terminate).
+            shutdown -h +480
+            trap 'shutdown -h now' EXIT
+            set -euxo pipefail
+            cat > /etc/pma-jobs.env <<EOF
+            AWS_REGION=${AWS::Region}
+            PMA_BUCKET=${DataBucket}
+            PMA_METRICS_NAMESPACE=${MetricsNamespace}
+            PMA_LOG_GROUP=${JobsLogGroup}
+            PMA_REPO=${RepoUrl}
+            EOF
+            dnf install -y -q git python3.12 python3.12-pip
+            # The commit Binoy deployed with infra/update.sh (never the branch tip).
+            SHA="$(aws ssm get-parameter --region ${AWS::Region} --name /prediction-market-arb/deployed-commit --query Parameter.Value --output text)"
+            git clone --quiet "${RepoUrl}" /opt/pma/app
+            git -C /opt/pma/app checkout --quiet "$SHA"
+            bash /opt/pma/app/infra/jobs/boot.sh
+  SchedulerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - {Effect: Allow, Principal: {Service: scheduler.amazonaws.com}, Action: sts:AssumeRole}
+      Policies:
+        - PolicyName: launch-job-machines
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: Launch
+                Effect: Allow
+                Action: ec2:RunInstances
+                Resource: "*"
+              - Sid: TagOnLaunch
+                Effect: Allow
+                Action: ec2:CreateTags
+                Resource: "*"
+                Condition: {StringEquals: {"ec2:CreateAction": RunInstances}}
+              - Sid: PassJobsRole
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !GetAtt JobsRole.Arn
+      Tags:
+        - {Key: Name, Value: !Sub "${ProjectTag}-scheduler"}
+  NightlySchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: !Sub "${ProjectTag}-nightly"
+      Description: Starts a nightly job machine (docs/RESEARCH_PAGE_DESIGN.md §4.3)
+      ScheduleExpression: "cron(30 0 * * ? *)"
+      ScheduleExpressionTimezone: UTC
+      FlexibleTimeWindow: {Mode: "OFF"}
+      State: !Ref SchedulesState
+      Target:
+        Arn: arn:aws:scheduler:::aws-sdk:ec2:runInstances
+        RoleArn: !GetAtt SchedulerRole.Arn
+        Input: !Sub '{"LaunchTemplate": {"LaunchTemplateId": "${NightlyLaunchTemplate}", "Version": "$Latest"}, "MinCount": 1, "MaxCount": 1, "TagSpecifications": [{"ResourceType": "instance", "Tags": [{"Key": "pma-job", "Value": "nightly"}]}]}'
+        RetryPolicy: {MaximumRetryAttempts: 3, MaximumEventAgeInSeconds: 3600}
+  RefreshSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: !Sub "${ProjectTag}-refresh"
+      Description: Starts a refresh job machine (docs/RESEARCH_PAGE_DESIGN.md §4.3)
+      ScheduleExpression: "cron(15 3,6,9,12,15,18,21 * * ? *)"
+      ScheduleExpressionTimezone: UTC
+      FlexibleTimeWindow: {Mode: "OFF"}
+      State: !Ref SchedulesState
+      Target:
+        Arn: arn:aws:scheduler:::aws-sdk:ec2:runInstances
+        RoleArn: !GetAtt SchedulerRole.Arn
+        Input: !Sub '{"LaunchTemplate": {"LaunchTemplateId": "${RefreshLaunchTemplate}", "Version": "$Latest"}, "MinCount": 1, "MaxCount": 1, "TagSpecifications": [{"ResourceType": "instance", "Tags": [{"Key": "pma-job", "Value": "refresh"}]}]}'
+        RetryPolicy: {MaximumRetryAttempts: 3, MaximumEventAgeInSeconds: 3600}
+
   # ---------------------------------------------------------------- alerts
   AlertTopic:
     Type: AWS::SNS::Topic
@@ -437,6 +691,47 @@ Resources:
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlertTopic]
 
+  ResultsMissingAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${ProjectTag}-results-missing"
+      AlarmDescription: >-
+        The nightly analyses have not reported every result day complete in the last 26 hours (ResultsOK): a job
+        failed, a day started from empty books, or the job machine never ran. See infra/ops.sh logs nightly.
+      Metrics:
+        - Id: m1
+          ReturnData: false
+          MetricStat:
+            Metric: {Namespace: !Ref MetricsNamespace, MetricName: ResultsOK}
+            Period: 3600
+            Stat: Sum
+        - Id: results
+          Expression: FILL(m1, 0)
+          Label: Complete nightly results per hour (missing = 0)
+          ReturnData: true
+      EvaluationPeriods: 26
+      DatapointsToAlarm: 26
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+  JobsPeakMemoryAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${ProjectTag}-jobs-peak-memory"
+      AlarmDescription: >-
+        A nightly run used more than half of its machine's memory: time to pick the next machine size
+        (NightlyInstanceType) before growth makes runs slow (design §4.4).
+      Namespace: !Ref MetricsNamespace
+      MetricName: JobsPeakMemoryPct
+      Statistic: Maximum
+      Period: 3600
+      EvaluationPeriods: 1
+      Threshold: 50
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
   # ---------------------------------------------------------------- Glue + Athena
   GlueDatabase:
     Type: AWS::Glue::Database
@@ -481,6 +776,7 @@ Resources:
             - {Name: no_bids, Type: "array<struct<price:double,size:double>>"}
             - {Name: source, Type: string}
             - {Name: suspect, Type: boolean}
+            - {Name: suspect_levels, Type: "array<struct<side:string,price:double>>"}
   TradesTable:
     Type: AWS::Glue::Table
     Properties:
@@ -517,6 +813,8 @@ Resources:
             - {Name: size, Type: double}
             - {Name: taker, Type: string}
             - {Name: source, Type: string}
+            - {Name: recv_ms, Type: bigint}
+            - {Name: tx_hash, Type: string}
   CoverageTable:
     Type: AWS::Glue::Table
     Properties:
@@ -547,6 +845,317 @@ Resources:
             - {Name: venue, Type: string}
             - {Name: event, Type: string}
             - {Name: detail, Type: string}
+  PairQuotesTable:
+    Type: AWS::Glue::Table
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseName: !Ref GlueDatabase
+      TableInput:
+        Name: pair_quotes
+        Description: "Research table: one row per pair each time either venue's best price, size or suspect mark changes, plus coverage holes and midnight splits (docs/RESEARCH_PAGE_DESIGN.md 3.3)."
+        TableType: EXTERNAL_TABLE
+        Parameters:
+          classification: parquet
+          projection.enabled: "true"
+          projection.date.type: date
+          projection.date.format: yyyy-MM-dd
+          projection.date.range: 2026-11-16,NOW
+          projection.date.interval: "1"
+          projection.date.interval.unit: DAYS
+          storage.location.template: !Sub "s3://${DataBucket}/curated/results/pair_quotes/date=${!date}/"
+        PartitionKeys:
+          - {Name: date, Type: string}
+        StorageDescriptor:
+          Location: !Sub "s3://${DataBucket}/curated/results/pair_quotes/"
+          InputFormat: org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat
+          OutputFormat: org.apache.hadoop.hive.ql.io.parquet.MapredParquetOutputFormat
+          SerdeInfo: {SerializationLibrary: org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe}
+          Columns:
+            - {Name: pair_id, Type: string}
+            - {Name: ts_ms, Type: bigint}
+            - {Name: dur_ms, Type: bigint}
+            - {Name: covered, Type: boolean}
+            - {Name: changed_venue, Type: string}
+            - {Name: k_yes_bid, Type: double}
+            - {Name: k_yes_size, Type: double}
+            - {Name: k_no_bid, Type: double}
+            - {Name: k_no_size, Type: double}
+            - {Name: p_yes_bid, Type: double}
+            - {Name: p_yes_size, Type: double}
+            - {Name: p_no_bid, Type: double}
+            - {Name: p_no_size, Type: double}
+            - {Name: gap_pyes_kno_c, Type: double}
+            - {Name: gap_pno_kyes_c, Type: double}
+            - {Name: size_pyes_kno, Type: double}
+            - {Name: size_pno_kyes, Type: double}
+            - {Name: tradable_pyes_kno, Type: boolean}
+            - {Name: tradable_pno_kyes, Type: boolean}
+            - {Name: ann_pyes_kno_pct, Type: double}
+            - {Name: ann_pno_kyes_pct, Type: double}
+            - {Name: k_age_ms, Type: bigint}
+            - {Name: p_age_ms, Type: bigint}
+            - {Name: suspect, Type: boolean}
+  PairsTable:
+    Type: AWS::Glue::Table
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseName: !Ref GlueDatabase
+      TableInput:
+        Name: pairs
+        Description: "Research table: one row per pair per day, the pairs file's fields plus that day's 3-month T-bill yield."
+        TableType: EXTERNAL_TABLE
+        Parameters:
+          classification: parquet
+          projection.enabled: "true"
+          projection.date.type: date
+          projection.date.format: yyyy-MM-dd
+          projection.date.range: 2026-11-16,NOW
+          projection.date.interval: "1"
+          projection.date.interval.unit: DAYS
+          storage.location.template: !Sub "s3://${DataBucket}/curated/results/pairs/date=${!date}/"
+        PartitionKeys:
+          - {Name: date, Type: string}
+        StorageDescriptor:
+          Location: !Sub "s3://${DataBucket}/curated/results/pairs/"
+          InputFormat: org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat
+          OutputFormat: org.apache.hadoop.hive.ql.io.parquet.MapredParquetOutputFormat
+          SerdeInfo: {SerializationLibrary: org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe}
+          Columns:
+            - {Name: pair_id, Type: string}
+            - {Name: family, Type: string}
+            - {Name: rule_status, Type: string}
+            - {Name: rule_note, Type: string}
+            - {Name: est_resolution, Type: string}
+            - {Name: kalshi_ticker, Type: string}
+            - {Name: kalshi_question, Type: string}
+            - {Name: kalshi_fee_rate, Type: double}
+            - {Name: kalshi_maker_fee_rate, Type: double}
+            - {Name: poly_market_id, Type: string}
+            - {Name: poly_question, Type: string}
+            - {Name: poly_yes_token, Type: string}
+            - {Name: poly_condition_id, Type: string}
+            - {Name: poly_fee_rate, Type: double}
+            - {Name: poly_maker_fee_rate, Type: double}
+            - {Name: poly_min_order, Type: double}
+            - {Name: tbill_pct, Type: double}
+  DailyQualityTable:
+    Type: AWS::Glue::Table
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseName: !Ref GlueDatabase
+      TableInput:
+        Name: daily_quality
+        Description: "Research table: one row per day per venue, data-quality counts and whether the day's results are complete."
+        TableType: EXTERNAL_TABLE
+        Parameters:
+          classification: parquet
+          projection.enabled: "true"
+          projection.date.type: date
+          projection.date.format: yyyy-MM-dd
+          projection.date.range: 2026-11-16,NOW
+          projection.date.interval: "1"
+          projection.date.interval.unit: DAYS
+          storage.location.template: !Sub "s3://${DataBucket}/curated/results/daily_quality/date=${!date}/"
+        PartitionKeys:
+          - {Name: date, Type: string}
+        StorageDescriptor:
+          Location: !Sub "s3://${DataBucket}/curated/results/daily_quality/"
+          InputFormat: org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat
+          OutputFormat: org.apache.hadoop.hive.ql.io.parquet.MapredParquetOutputFormat
+          SerdeInfo: {SerializationLibrary: org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe}
+          Columns:
+            - {Name: venue, Type: string}
+            - {Name: markets, Type: bigint}
+            - {Name: book_rows, Type: bigint}
+            - {Name: suspect_rows, Type: bigint}
+            - {Name: suspect_top_rows, Type: bigint}
+            - {Name: repairs, Type: bigint}
+            - {Name: disconnects, Type: bigint}
+            - {Name: hole_min, Type: double}
+            - {Name: trades, Type: bigint}
+            - {Name: trades_untimed, Type: bigint}
+            - {Name: complete, Type: boolean}
+            - {Name: incomplete_reason, Type: string}
+  EpisodesTable:
+    Type: AWS::Glue::Table
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseName: !Ref GlueDatabase
+      TableInput:
+        Name: episodes
+        Description: "Taker episodes, one row per episode piece per day; continues = already open at the previous midnight."
+        TableType: EXTERNAL_TABLE
+        Parameters:
+          classification: parquet
+          projection.enabled: "true"
+          projection.date.type: date
+          projection.date.format: yyyy-MM-dd
+          projection.date.range: 2026-11-16,NOW
+          projection.date.interval: "1"
+          projection.date.interval.unit: DAYS
+          storage.location.template: !Sub "s3://${DataBucket}/curated/results/episodes/date=${!date}/"
+        PartitionKeys:
+          - {Name: date, Type: string}
+        StorageDescriptor:
+          Location: !Sub "s3://${DataBucket}/curated/results/episodes/"
+          InputFormat: org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat
+          OutputFormat: org.apache.hadoop.hive.ql.io.parquet.MapredParquetOutputFormat
+          SerdeInfo: {SerializationLibrary: org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe}
+          Columns:
+            - {Name: pair_id, Type: string}
+            - {Name: family, Type: string}
+            - {Name: rule_status, Type: string}
+            - {Name: basket, Type: string}
+            - {Name: start_utc, Type: string}
+            - {Name: duration_s, Type: double}
+            - {Name: cycles, Type: bigint}
+            - {Name: end_reason, Type: string}
+            - {Name: peak_top_edge_c, Type: double}
+            - {Name: peak_profit, Type: double}
+            - {Name: peak_size, Type: double}
+            - {Name: peak_capital, Type: double}
+            - {Name: peak_return_pct, Type: double}
+            - {Name: peak_annualized_pct, Type: double}
+            - {Name: est_resolution, Type: string}
+            - {Name: kalshi_question, Type: string}
+            - {Name: poly_question, Type: string}
+            - {Name: rule_note, Type: string}
+            - {Name: opportunity_id, Type: string}
+            - {Name: continues, Type: boolean}
+            - {Name: start_profit, Type: double}
+            - {Name: start_size, Type: double}
+            - {Name: start_top_edge_c, Type: double}
+            - {Name: start_capital, Type: double}
+            - {Name: start_capital_kalshi, Type: double}
+            - {Name: start_capital_poly, Type: double}
+            - {Name: start_return_pct, Type: double}
+            - {Name: start_annualized_pct, Type: double}
+            - {Name: carry_pct, Type: double}
+            - {Name: start_total_annualized_pct, Type: double}
+            - {Name: tbill_pct, Type: double}
+            - {Name: start_excess_pct, Type: double}
+            - {Name: worst_case_end, Type: string}
+            - {Name: start_total_annualized_worst_pct, Type: double}
+            - {Name: est_resolution_passed, Type: boolean}
+            - {Name: profit_1k, Type: double}
+            - {Name: size_1k, Type: double}
+            - {Name: profit_10k, Type: double}
+            - {Name: size_10k, Type: double}
+            - {Name: profit_50k, Type: double}
+            - {Name: size_50k, Type: double}
+            - {Name: peak_capital_kalshi, Type: double}
+            - {Name: peak_capital_poly, Type: double}
+            - {Name: uncertain, Type: boolean}
+            - {Name: uncertain_any, Type: boolean}
+            - {Name: profit_50ms, Type: double}
+            - {Name: size_50ms, Type: double}
+            - {Name: profit_250ms, Type: double}
+            - {Name: size_250ms, Type: double}
+            - {Name: profit_1000ms, Type: double}
+            - {Name: size_1000ms, Type: double}
+            - {Name: profit_5000ms, Type: double}
+            - {Name: size_5000ms, Type: double}
+            - {Name: actionable, Type: boolean}
+  MakerFillsBaselineTable:
+    Type: AWS::Glue::Table
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseName: !Ref GlueDatabase
+      TableInput:
+        Name: maker_fills_baseline
+        Description: "Vihaan's maker baseline (QuoteSim, unchanged), one row per fill; each day is its own run."
+        TableType: EXTERNAL_TABLE
+        Parameters:
+          classification: parquet
+          projection.enabled: "true"
+          projection.date.type: date
+          projection.date.format: yyyy-MM-dd
+          projection.date.range: 2026-11-16,NOW
+          projection.date.interval: "1"
+          projection.date.interval.unit: DAYS
+          storage.location.template: !Sub "s3://${DataBucket}/curated/results/maker_fills_baseline/date=${!date}/"
+        PartitionKeys:
+          - {Name: date, Type: string}
+        StorageDescriptor:
+          Location: !Sub "s3://${DataBucket}/curated/results/maker_fills_baseline/"
+          InputFormat: org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat
+          OutputFormat: org.apache.hadoop.hive.ql.io.parquet.MapredParquetOutputFormat
+          SerdeInfo: {SerializationLibrary: org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe}
+          Columns:
+            - {Name: model, Type: string}
+            - {Name: pair_id, Type: string}
+            - {Name: family, Type: string}
+            - {Name: maker_venue, Type: string}
+            - {Name: side, Type: string}
+            - {Name: fill_utc, Type: string}
+            - {Name: kind, Type: string}
+            - {Name: price, Type: double}
+            - {Name: size, Type: double}
+            - {Name: hedged, Type: double}
+            - {Name: hedge_delay_s, Type: double}
+            - {Name: quoted_edge_c, Type: double}
+            - {Name: realized_edge_c, Type: double}
+            - {Name: profit, Type: double}
+            - {Name: capital, Type: double}
+            - {Name: annualized_pct, Type: double}
+            - {Name: est_resolution, Type: string}
+            - {Name: kalshi_question, Type: string}
+  MakerFillsLiveTable:
+    Type: AWS::Glue::Table
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseName: !Ref GlueDatabase
+      TableInput:
+        Name: maker_fills_live
+        Description: "Live maker model fills (queue tracking, latency, markouts, caps), one file per reaction time; each day is its own run."
+        TableType: EXTERNAL_TABLE
+        Parameters:
+          classification: parquet
+          projection.enabled: "true"
+          projection.date.type: date
+          projection.date.format: yyyy-MM-dd
+          projection.date.range: 2026-11-16,NOW
+          projection.date.interval: "1"
+          projection.date.interval.unit: DAYS
+          storage.location.template: !Sub "s3://${DataBucket}/curated/results/maker_fills_live/date=${!date}/"
+        PartitionKeys:
+          - {Name: date, Type: string}
+        StorageDescriptor:
+          Location: !Sub "s3://${DataBucket}/curated/results/maker_fills_live/"
+          InputFormat: org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat
+          OutputFormat: org.apache.hadoop.hive.ql.io.parquet.MapredParquetOutputFormat
+          SerdeInfo: {SerializationLibrary: org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe}
+          Columns:
+            - {Name: cancel_model, Type: string}
+            - {Name: latency_ms, Type: bigint}
+            - {Name: pair_id, Type: string}
+            - {Name: family, Type: string}
+            - {Name: maker_venue, Type: string}
+            - {Name: side, Type: string}
+            - {Name: placed_utc, Type: string}
+            - {Name: fill_utc, Type: string}
+            - {Name: trade_timed, Type: boolean}
+            - {Name: kind, Type: string}
+            - {Name: stale, Type: boolean}
+            - {Name: price, Type: double}
+            - {Name: size, Type: double}
+            - {Name: clipped, Type: boolean}
+            - {Name: queue_wait_s, Type: double}
+            - {Name: hedged, Type: double}
+            - {Name: hedge_status, Type: string}
+            - {Name: quoted_edge_c, Type: double}
+            - {Name: realized_edge_c, Type: double}
+            - {Name: profit, Type: double}
+            - {Name: capital, Type: double}
+            - {Name: annualized_pct, Type: double}
+            - {Name: markout_0s_c, Type: double}
+            - {Name: markout_1s_c, Type: double}
+            - {Name: markout_10s_c, Type: double}
+            - {Name: markout_60s_c, Type: double}
+            - {Name: uncertain, Type: boolean}
+            - {Name: rule_status, Type: string}
+            - {Name: est_resolution, Type: string}
+            - {Name: kalshi_question, Type: string}
   AthenaWorkGroup:
     Type: AWS::Athena::WorkGroup
     Properties:
@@ -853,3 +1462,9 @@ Outputs:
     Value: !Ref AthenaWorkGroup
   GlueDatabaseName:
     Value: prediction_market_arb
+  NightlyLaunchTemplateId:
+    Value: !Ref NightlyLaunchTemplate
+  RefreshLaunchTemplateId:
+    Value: !Ref RefreshLaunchTemplate
+  JobsLogGroupName:
+    Value: !Ref JobsLogGroup

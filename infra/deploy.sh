@@ -7,6 +7,9 @@
 # prediction-market-arb), INSTANCE_TYPE (default t4g.micro). Needs the AWS CLI with credentials.
 #   PLAN_ONLY=1               show what the deploy would change, then stop (nothing deployed, pages not uploaded)
 #   ALLOW_RECORDER_CHANGE=1   execute even a change set that changes the recorder machine or the data bucket
+#   SCHEDULES_STATE=ENABLED|DISABLED   turn the job machines' nightly and refresh schedules on or off; when unset, the
+#                             stack keeps their current state (a routine deploy never flips them)
+#   NIGHTLY_INSTANCE_TYPE, REFRESH_INSTANCE_TYPE   job machine sizes; when unset, the stack keeps its current ones
 #
 # Note: `cloudformation deploy` keeps the STORED value of any stack parameter not passed below, even if the
 # template's default has changed. Pass every parameter whose value should follow this script.
@@ -70,6 +73,10 @@ else
   exit 1
 fi
 AMI_OVERRIDE=()
+JOB_OVERRIDES=()
+[ -n "${SCHEDULES_STATE:-}" ] && JOB_OVERRIDES+=("SchedulesState=$SCHEDULES_STATE")
+[ -n "${NIGHTLY_INSTANCE_TYPE:-}" ] && JOB_OVERRIDES+=("NightlyInstanceType=$NIGHTLY_INSTANCE_TYPE")
+[ -n "${REFRESH_INSTANCE_TYPE:-}" ] && JOB_OVERRIDES+=("RefreshInstanceType=$REFRESH_INSTANCE_TYPE")
 if [ "$STACK_EXISTS" = 1 ]; then
   echo "== Pinning the recorder's machine image"
   RECORDER_IMAGE="$(aws ec2 describe-instances --region "$REGION" --instance-ids "$(out RecorderInstanceId)" \
@@ -96,7 +103,8 @@ DEPLOY_OUT="$(aws cloudformation deploy --region "$REGION" --stack-name "$STACK"
   --no-fail-on-empty-changeset \
   --tags "${TAGS[@]}" \
   --parameter-overrides "AlertEmail1=$EMAIL1" "AlertEmail2=${EMAIL2:-}" "WebPasswordHash=$HASH" "RepoBranch=$BRANCH" \
-    "InstanceType=$INSTANCE_TYPE" ${AMI_OVERRIDE[@]+"${AMI_OVERRIDE[@]}"} 2>&1)" || { echo "$DEPLOY_OUT"; exit 1; }
+    "InstanceType=$INSTANCE_TYPE" ${AMI_OVERRIDE[@]+"${AMI_OVERRIDE[@]}"} ${JOB_OVERRIDES[@]+"${JOB_OVERRIDES[@]}"} \
+    2>&1)" || { echo "$DEPLOY_OUT"; exit 1; }
 
 if grep -q "No changes to deploy" <<< "$DEPLOY_OUT"; then
   echo "   no changes to the stack"

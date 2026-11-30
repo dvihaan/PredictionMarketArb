@@ -397,6 +397,98 @@ class DeployScriptTest(unittest.TestCase):
         self.assertIn("execute-change-set", calls)
 
 
+def _sub_text(value):
+    """The template text of a !Sub (CfnLoader keeps it as a plain string; the list form's first item)."""
+    return value[0] if isinstance(value, list) else value
+
+
+def _glue_type(t):
+    import pyarrow as pa
+    if pa.types.is_string(t):
+        return "string"
+    if pa.types.is_int64(t):
+        return "bigint"
+    if pa.types.is_floating(t):
+        return "double"
+    if pa.types.is_boolean(t):
+        return "boolean"
+    if pa.types.is_list(t):
+        fields = ",".join(f"{f.name}:{_glue_type(f.type)}" for f in t.value_type)
+        return f"array<struct<{fields}>>"
+    raise ValueError(t)
+
+
+class JobStackTest(unittest.TestCase):
+    """The job machines' stack resources (docs/RESEARCH_PAGE_DESIGN.md §4.4, §4.7, §4.8)."""
+
+    def setUp(self):
+        self.res = resources()
+
+    def test_job_templates_terminate_on_shutdown(self):
+        for name, size in (("NightlyLaunchTemplate", "NightlyInstanceType"), ("RefreshLaunchTemplate",
+                                                                             "RefreshInstanceType")):
+            data = self.res[name]["Properties"]["LaunchTemplateData"]
+            self.assertEqual(data["InstanceInitiatedShutdownBehavior"], "terminate", name)
+            self.assertEqual(data["InstanceType"], size, name)
+            self.assertEqual(data["MetadataOptions"]["InstanceMetadataTags"], "enabled", name)
+            self.assertEqual(data["MetadataOptions"]["HttpTokens"], "required", name)
+            self.assertEqual(data["ImageId"], "JobsAmiId", name)
+
+    def test_user_data_sets_backstop_before_anything(self):
+        for name in ("NightlyLaunchTemplate", "RefreshLaunchTemplate"):
+            script = _sub_text(self.res[name]["Properties"]["LaunchTemplateData"]["UserData"]["Fn::Base64"])
+            commands = [line.strip() for line in script.splitlines() if line.strip() and not line.strip().startswith("#")]
+            self.assertEqual(commands[:2], ["shutdown -h +480", "trap 'shutdown -h now' EXIT"], name)
+            self.assertIn("/prediction-market-arb/deployed-commit", script)
+            self.assertIn("bash /opt/pma/app/infra/jobs/boot.sh", script)
+
+    def test_schedules(self):
+        for name, cron, job in (("NightlySchedule", "cron(30 0 * * ? *)", "nightly"),
+                                ("RefreshSchedule", "cron(15 3,6,9,12,15,18,21 * * ? *)", "refresh")):
+            p = self.res[name]["Properties"]
+            self.assertEqual((p["ScheduleExpression"], p["ScheduleExpressionTimezone"], p["State"]),
+                             (cron, "UTC", "SchedulesState"), name)
+            self.assertEqual(p["Target"]["Arn"], "arn:aws:scheduler:::aws-sdk:ec2:runInstances")
+            body = json.loads(_sub_text(p["Target"]["Input"]))
+            self.assertEqual(body["TagSpecifications"][0]["Tags"], [{"Key": "pma-job", "Value": job}], name)
+            self.assertEqual((body["MinCount"], body["MaxCount"]), (1, 1))
+
+    def test_alarms(self):
+        results = self.res["ResultsMissingAlarm"]["Properties"]
+        self.assertEqual(results["Metrics"][0]["MetricStat"]["Metric"]["MetricName"], "ResultsOK")
+        self.assertEqual((results["EvaluationPeriods"], results["TreatMissingData"]), (26, "breaching"))
+        peak = self.res["JobsPeakMemoryAlarm"]["Properties"]
+        self.assertEqual((peak["MetricName"], peak["Threshold"], peak["ComparisonOperator"]),
+                         ("JobsPeakMemoryPct", 50, "GreaterThanThreshold"))
+
+    def test_glue_columns_match_python_schemas(self):
+        sys.path.insert(0, ROOT)
+        from analysis import episodes, maker_baseline, maker_live, research
+        from recorder.compact import BOOKS_SCHEMA, TRADES_SCHEMA
+        tables = {"BooksTable": BOOKS_SCHEMA, "TradesTable": TRADES_SCHEMA,
+                  "PairQuotesTable": research.SCHEMAS["pair_quotes"], "PairsTable": research.SCHEMAS["pairs"],
+                  "DailyQualityTable": research.SCHEMAS["daily_quality"], "EpisodesTable": episodes.EPISODES_SCHEMA,
+                  "MakerFillsBaselineTable": maker_baseline.SCHEMA, "MakerFillsLiveTable": maker_live.SCHEMA}
+        for name, schema in tables.items():
+            cols = self.res[name]["Properties"]["TableInput"]["StorageDescriptor"]["Columns"]
+            self.assertEqual([(c["Name"], c["Type"]) for c in cols], [(f.name, _glue_type(f.type)) for f in schema],
+                             name)
+        for name, table in (("PairQuotesTable", "pair_quotes"), ("EpisodesTable", "episodes"),
+                            ("MakerFillsLiveTable", "maker_fills_live")):
+            params = self.res[name]["Properties"]["TableInput"]["Parameters"]
+            self.assertIn(f"/curated/results/{table}/date=", params["storage.location.template"])
+            self.assertEqual(params["projection.date.range"], "2026-11-16,NOW")
+
+
+class DeployScheduleStateTest(DeployScriptTest):
+    def test_schedules_state_passed_only_when_set(self):
+        safe = [self.SAFE]
+        _, calls = self.run_deploy("UPDATE_COMPLETE", changes=safe, PLAN_ONLY="1")
+        self.assertNotIn("SchedulesState=", calls)
+        _, calls = self.run_deploy("UPDATE_COMPLETE", changes=safe, PLAN_ONLY="1", SCHEDULES_STATE="ENABLED")
+        self.assertIn("SchedulesState=ENABLED", calls)
+
+
 class RecorderDefinitionTest(unittest.TestCase):
     def test_recorder_definition_unchanged(self):
         """Changing the recorder's launch template replaces the machine; its image must keep coming from AmiId."""
