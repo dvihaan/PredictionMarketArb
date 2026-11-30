@@ -2,14 +2,17 @@
 3-hourly refresh, and rebuilds.
 
 Nightly, for yesterday D:
-  1. processing (recorder.compact: Polymarket trade re-fetch, raw files -> curated tables in time order, end-of-day
-     books, reference snapshot, NightlyOK), reporting which days' re-fetch failed;
-  2. the result days to build: any missing in the last week (oldest first), then D;
+  1. the result days to build: any missing in the last week (oldest first), then D;
+  2. processing of those days (recorder.compact: Polymarket trade re-fetch, raw files -> curated tables in time order,
+     end-of-day books, reference snapshot, NightlyOK), reporting which days' re-fetch failed;
   3. the research tables day by day in date order (each starts from the day before), each published as it finishes;
   4. the episodes and maker runs of all those days side by side, as memory allows; each table is published as soon
      as its own job succeeds (an S3 upload replaces a file whole), and a failed job holds back nothing else;
   5. each day's status file (complete, or why not), the manifest, and the metrics: ResultsOK only if every day is
      complete, and the run's peak memory use.
+
+A rebuild (FROM..TO) redoes those nights: processing with the re-fetch (which also writes the book files in time
+order), then the results, so a day flagged for a failed re-fetch can become complete.
 """
 import json
 import os
@@ -87,7 +90,16 @@ def publish(store, out_dir, table, d, only=None):
     return keys
 
 
-def _record(store, ctx, d, name, result, status):
+def _log_tail(ctx, job, lines=40):
+    try:
+        with open(job.log_path, errors="replace") as f:
+            tail = f.readlines()[-lines:]
+    except OSError:
+        return
+    ctx.log(f"--- last lines of {job.name}'s log ---\n" + "".join(tail).rstrip("\n") + f"\n--- end of {job.name} ---")
+
+
+def _record(store, ctx, d, name, result, status, job=None):
     empty_start = result.returncode == EMPTY_START
     status[d]["jobs"][name] = {"ok": result.ok or empty_start, "peak_mb": result.peak_mb,
                                "seconds": round(result.seconds, 1)}
@@ -95,6 +107,8 @@ def _record(store, ctx, d, name, result, status):
         status[d]["failed"].append(f"{name}: previous day's results missing, started from empty books")
     elif not result.ok:
         status[d]["failed"].append(f"{name} failed")
+        if job is not None:
+            _log_tail(ctx, job)                        # the job's own output stays on the machine otherwise
         return
     tables, only = _outputs(name)
     for table in tables:
@@ -112,13 +126,13 @@ def build_days(ctx, days, reasons_by_day, runner=run_jobs, store=None):
     for d in days:                                     # research first, in date order: each day seeds the next
         results, pct = runner([jobs[d][0]])
         peak_pct = max(peak_pct, pct)
-        _record(store, ctx, d, "research", results[jobs[d][0].name], status)
+        _record(store, ctx, d, "research", results[jobs[d][0].name], status, jobs[d][0])
     analyses = [j for d in days for j in jobs[d][1]]
     results, pct = runner(analyses)
     peak_pct = max(peak_pct, pct)
     for j in analyses:
         d, name = j.name.split(" ", 1)
-        _record(store, ctx, d, name, results[j.name], status)
+        _record(store, ctx, d, name, results[j.name], status, j)
     complete = True
     for d in days:
         reasons = list(reasons_by_day.get(d, [])) + status[d]["failed"]
@@ -133,24 +147,38 @@ def _compact(ctx, run_cmd, *args):
     return run_cmd([ctx.python, "-m", "recorder.compact", "--store", ctx.store_url, "--region", ctx.region, *args])
 
 
-def run_nightly(ctx, d, run_cmd=subprocess.run, runner=run_jobs, metrics=None, store=None):
-    """The nightly job for yesterday d. Returns True if every result day built tonight is complete."""
+def _process(ctx, run_cmd, last_day, n_days, report_ok):
+    """Process (and re-fetch) the n_days ending at last_day. Returns the days whose Polymarket re-fetch failed, or
+    None if processing itself failed (exit code other than 0 or 1, or no status file)."""
     status_path = os.path.join(ctx.out_dir, "compact-status.json")
     os.makedirs(ctx.out_dir, exist_ok=True)
     if os.path.exists(status_path):
         os.remove(status_path)
-    args = ["--date", d, "--pairs", ctx.pairs_url, "--refetch-poly", "--sort-books", "--status-out", status_path]
-    if ctx.namespace:
+    args = ["--date", last_day, "--days", str(n_days), "--pairs", ctx.pairs_url, "--refetch-poly", "--sort-books",
+            "--status-out", status_path]
+    if report_ok and ctx.namespace:
         args += ["--metrics-namespace", ctx.namespace]
     proc = _compact(ctx, run_cmd, *args)
     if proc.returncode not in (0, 1) or not os.path.exists(status_path):      # 1 = processed, re-fetch failed
-        ctx.log(f"processing failed (exit {proc.returncode}): no analyses tonight")
-        return False
+        ctx.log(f"processing failed (exit {proc.returncode}): no analyses")
+        return None
     with open(status_path) as f:
-        refetch_failed = json.load(f)["refetch_failed"]
+        return json.load(f)["refetch_failed"]
+
+
+def _span(first, last):
+    return (date.fromisoformat(last) - date.fromisoformat(first)).days + 1
+
+
+def run_nightly(ctx, d, run_cmd=subprocess.run, runner=run_jobs, metrics=None, store=None):
+    """The nightly job for yesterday d, catching up missing result days of the last week. Returns True if every
+    result day built tonight is complete."""
     store = store or open_store(ctx.store_url, ctx.region)
-    complete, peak_pct = build_days(ctx, days_to_build(store, d), {x: [REFETCH_FAILED] for x in refetch_failed},
-                                    runner, store)
+    days = days_to_build(store, d)
+    refetch_failed = _process(ctx, run_cmd, d, _span(days[0], d), report_ok=True)
+    if refetch_failed is None:
+        return False
+    complete, peak_pct = build_days(ctx, days, {x: [REFETCH_FAILED] for x in refetch_failed}, runner, store)
     if metrics:
         metrics({"ResultsOK": 1, "JobsPeakMemoryPct": peak_pct} if complete else {"JobsPeakMemoryPct": peak_pct})
     return complete
@@ -161,13 +189,16 @@ def run_refresh(ctx, run_cmd=subprocess.run):
     return _compact(ctx, run_cmd, "--today", "--sort-books").returncode == 0
 
 
-def run_rebuild(ctx, from_d, to_d, resort=False, run_cmd=subprocess.run, runner=run_jobs, store=None):
-    """Rerun the result days from_d..to_d in date order (and first put their book files in time order if resort).
-    Returns True if every day is complete."""
-    days = [(date.fromisoformat(from_d) + timedelta(days=i)).isoformat()
-            for i in range((date.fromisoformat(to_d) - date.fromisoformat(from_d)).days + 1)]
-    if resort and _compact(ctx, run_cmd, "--resort-books", "--date", to_d, "--days", str(len(days))).returncode != 0:
-        ctx.log("re-sorting the book files failed: no rebuild")
+def run_rebuild(ctx, from_d, to_d, run_cmd=subprocess.run, runner=run_jobs, store=None):
+    """Redo the nights from_d..to_d: processing with the re-fetch (book files in time order), then every result day
+    in date order. Returns True if every day is complete."""
+    if from_d > to_d:
+        ctx.log(f"rebuild: {from_d} is after {to_d}; nothing to do")
         return False
-    complete, _ = build_days(ctx, days, {}, runner, store)
+    n = _span(from_d, to_d)
+    refetch_failed = _process(ctx, run_cmd, to_d, n, report_ok=False)
+    if refetch_failed is None:
+        return False
+    days = [(date.fromisoformat(from_d) + timedelta(days=i)).isoformat() for i in range(n)]
+    complete, _ = build_days(ctx, days, {x: [REFETCH_FAILED] for x in refetch_failed}, runner, store)
     return complete

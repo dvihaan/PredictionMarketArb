@@ -438,7 +438,10 @@ class JobStackTest(unittest.TestCase):
         for name in ("NightlyLaunchTemplate", "RefreshLaunchTemplate"):
             script = _sub_text(self.res[name]["Properties"]["LaunchTemplateData"]["UserData"]["Fn::Base64"])
             commands = [line.strip() for line in script.splitlines() if line.strip() and not line.strip().startswith("#")]
-            self.assertEqual(commands[:2], ["shutdown -h +480", "trap 'shutdown -h now' EXIT"], name)
+            self.assertEqual(commands[0], "shutdown -h +480", name)
+            self.assertTrue(commands[1].startswith("trap ") and commands[1].endswith("EXIT"), name)
+            self.assertIn("shutdown -h now", commands[1])
+            self.assertIn("cloud-init-output.log", commands[1])           # the start-up log reaches S3 even on failure
             self.assertIn("/prediction-market-arb/deployed-commit", script)
             self.assertIn("bash /opt/pma/app/infra/jobs/boot.sh", script)
 

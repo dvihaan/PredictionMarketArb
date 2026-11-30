@@ -409,9 +409,10 @@ Resources:
           Fn::Base64: !Sub |
             #!/bin/bash
             # Job machine. The shutdown backstop and the exit trap come first, so a machine whose start-up fails
-            # still shuts down, and so deletes itself (InstanceInitiatedShutdownBehavior: terminate).
+            # still shuts down, and so deletes itself (InstanceInitiatedShutdownBehavior: terminate). The trap also
+            # copies the start-up log to S3 (infra/ops.sh bootlog), so a failed start can be diagnosed.
             shutdown -h +480
-            trap 'shutdown -h now' EXIT
+            trap 'aws s3 cp --quiet /var/log/cloud-init-output.log "s3://${DataBucket}/jobs/boot-logs/$(date -u +%F)/$(cat /var/lib/cloud/data/instance-id 2>/dev/null || echo unknown).log"; shutdown -h now' EXIT
             set -euxo pipefail
             cat > /etc/pma-jobs.env <<EOF
             AWS_REGION=${AWS::Region}
@@ -465,9 +466,10 @@ Resources:
           Fn::Base64: !Sub |
             #!/bin/bash
             # Job machine. The shutdown backstop and the exit trap come first, so a machine whose start-up fails
-            # still shuts down, and so deletes itself (InstanceInitiatedShutdownBehavior: terminate).
+            # still shuts down, and so deletes itself (InstanceInitiatedShutdownBehavior: terminate). The trap also
+            # copies the start-up log to S3 (infra/ops.sh bootlog), so a failed start can be diagnosed.
             shutdown -h +480
-            trap 'shutdown -h now' EXIT
+            trap 'aws s3 cp --quiet /var/log/cloud-init-output.log "s3://${DataBucket}/jobs/boot-logs/$(date -u +%F)/$(cat /var/lib/cloud/data/instance-id 2>/dev/null || echo unknown).log"; shutdown -h now' EXIT
             set -euxo pipefail
             cat > /etc/pma-jobs.env <<EOF
             AWS_REGION=${AWS::Region}

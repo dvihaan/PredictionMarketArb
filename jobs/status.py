@@ -44,10 +44,11 @@ def days_to_build(store, yesterday, back=LOOK_BACK, first_live=FIRST_LIVE):
 
 
 def expected_peaks(store, yesterday, back=LOOK_BACK):
-    """Job name -> peak memory (MB) from the most recent status file in the last `back` days ({} if none): the job
-    runner's estimate of what each job will need tonight."""
+    """Job name -> peak memory (MB) of the jobs that succeeded, from the most recent status file in the last `back`
+    days ({} if none): the job runner's estimate of what each job will need tonight (a job that crashed early would
+    understate it)."""
     for i in range(back):
         s = read_status(store, (date.fromisoformat(yesterday) - timedelta(days=i)).isoformat())
         if s:
-            return {name: j["peak_mb"] for name, j in s.get("jobs", {}).items() if j.get("peak_mb")}
+            return {name: j["peak_mb"] for name, j in s.get("jobs", {}).items() if j.get("ok") and j.get("peak_mb")}
     return {}

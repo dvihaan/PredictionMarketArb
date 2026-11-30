@@ -2,14 +2,16 @@
 
     python -m jobs.main nightly [--date D]                 # processing and analyses for yesterday (or D)
     python -m jobs.main refresh                            # today's curated tables so far
-    python -m jobs.main rebuild --from D --to D [--resort] # rerun result days (and re-sort their book files)
+    python -m jobs.main rebuild --from D --to D            # redo the nights D..D: processing + re-fetch, results
 
 Settings come from /etc/pma-jobs.env (written by the machine's start-up stub): PMA_BUCKET, AWS_REGION,
 PMA_METRICS_NAMESPACE, PMA_INSTANCE_ID. The job takes the S3 lock first (a refresh waits up to 30 minutes for the
-nightly job, the nightly job up to an hour for a refresh; a rebuild doesn't wait) and always releases it. Exit codes:
-0 every day complete, 1 incomplete or failed, 3 the lock was busy.
+nightly job, the nightly job up to an hour for a refresh; a rebuild doesn't wait) and always releases it, also when
+boot.sh stops it with SIGTERM at its time limit. Exit codes: 0 every day complete, 1 incomplete or failed, 3 the lock
+was busy, 143 stopped at the time limit.
 """
 import argparse
+import signal
 import sys
 import time
 from datetime import datetime, timedelta, timezone
@@ -51,7 +53,7 @@ def _real_flows():
         d = args.date or (datetime.now(timezone.utc).date() - timedelta(days=1)).isoformat()
         return run_nightly(ctx, d, metrics=metrics)
     return {"nightly": nightly, "refresh": lambda ctx, args: run_refresh(ctx),
-            "rebuild": lambda ctx, args: run_rebuild(ctx, args.from_date, args.to_date, args.resort)}
+            "rebuild": lambda ctx, args: run_rebuild(ctx, args.from_date, args.to_date)}
 
 
 def main(argv=None, env=None, s3=None, flows=None, clock=time.time, sleep=time.sleep):
@@ -60,7 +62,6 @@ def main(argv=None, env=None, s3=None, flows=None, clock=time.time, sleep=time.s
     ap.add_argument("--date", help="nightly: the day to process (default yesterday, UTC)")
     ap.add_argument("--from", dest="from_date", help="rebuild: first day")
     ap.add_argument("--to", dest="to_date", help="rebuild: last day")
-    ap.add_argument("--resort", action="store_true", help="rebuild: first put the days' book files in time order")
     args = ap.parse_args(argv)
     if args.job == "rebuild" and not (args.from_date and args.to_date):
         ap.error("rebuild needs --from and --to")
@@ -74,10 +75,14 @@ def main(argv=None, env=None, s3=None, flows=None, clock=time.time, sleep=time.s
     if not lock.acquire(s3, ctx.bucket, me, me["ttl_s"], wait_s=WAIT_S[args.job], clock=clock, sleep=sleep):
         print(f"{args.job}: another job holds the lock; not running", flush=True)
         return 3
+    def stop(signum, frame):
+        raise SystemExit(143)                          # run the finally below: release the lock
+    previous = signal.signal(signal.SIGTERM, stop)
     try:
         ok = (flows or _real_flows())[args.job](ctx, args)
     finally:
         lock.release(s3, ctx.bucket, me)
+        signal.signal(signal.SIGTERM, previous)
     return 0 if ok else 1
 
 

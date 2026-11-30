@@ -27,6 +27,13 @@ class BootScriptTest(unittest.TestCase):
         self.assertIn("shutdown -h +180", p.stdout)
         self.assertIn("-m jobs.main nightly", p.stdout)
         self.assertIn("-m jobs.cloud upload-log --group /g --stream nightly/", p.stdout)
+        self.assertIn("timeout -s TERM 170m", p.stdout)                 # 10 minutes before the machine's own limit
+        self.assertIn("mkdir -p /opt/pma/work/tmp", p.stdout)
+
+    def test_temporary_files_on_disk(self):
+        """Final review: /tmp on Amazon Linux 2023 is memory-backed (tmpfs); spills must go to the 30 GB disk."""
+        with open(BOOT) as f:
+            self.assertIn("export TMPDIR=/opt/pma/work/tmp", f.read())
 
     def test_dry_run_refresh(self):
         p = dry_run("job=refresh")
@@ -34,10 +41,10 @@ class BootScriptTest(unittest.TestCase):
         self.assertIn("-m jobs.main refresh", p.stdout)
 
     def test_dry_run_rebuild(self):
-        p = dry_run("job=rebuild from=2026-11-16 to=2026-11-28 resort=yes")
+        p = dry_run("job=rebuild from=2026-11-16 to=2026-11-28")
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("shutdown -h +480", p.stdout)
-        self.assertIn("-m jobs.main rebuild --from 2026-11-16 --to 2026-11-28 --resort", p.stdout)
+        self.assertIn("-m jobs.main rebuild --from 2026-11-16 --to 2026-11-28", p.stdout)
 
     def test_unknown_job_exits_non_zero(self):
         p = dry_run("job=bogus")
@@ -55,7 +62,7 @@ class OpsScriptsTest(unittest.TestCase):
     def test_ops_help_lists_job_commands(self):
         p = subprocess.run(["bash", os.path.join(ROOT, "infra", "ops.sh"), "help"], capture_output=True, text=True)
         self.assertNotEqual(p.returncode, 0)
-        for command in ("logs nightly", "jobs", "run nightly", "rebuild FROM"):
+        for command in ("logs nightly", "jobs", "run nightly", "rebuild FROM", "bootlog"):
             self.assertIn(command, p.stdout, command)
 
     def test_update_records_the_deployed_commit(self):

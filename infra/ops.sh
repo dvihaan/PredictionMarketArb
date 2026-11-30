@@ -8,8 +8,9 @@
 #   infra/ops.sh refresh                    rebuild today's clean tables now on the recorder (until the switch-over)
 #   infra/ops.sh jobs                       job machines running now
 #   infra/ops.sh run nightly|refresh        start a job machine now (the nightly one processes yesterday)
-#   infra/ops.sh rebuild FROM [TO] [--resort]   start a machine that reruns result days FROM..TO (default yesterday);
-#                                           --resort first puts their book files in time order (the backfill)
+#   infra/ops.sh rebuild FROM [TO]          start a machine that redoes the nights FROM..TO (default yesterday,
+#                                           UTC): processing with the Polymarket re-fetch, then the results
+#   infra/ops.sh bootlog                    the latest job machine's start-up log (for a machine that failed to start)
 #   infra/ops.sh alarms                     state of every project alarm
 #   infra/ops.sh test-alarm [name]          force an alarm to ALARM to test the email path, no outage needed;
 #                                           it returns to OK on its next evaluation (default: recorder-down)
@@ -116,11 +117,15 @@ case "${1:-status}" in
     esac
     ;;
   rebuild)
-    [ -n "${2:-}" ] || { echo "usage: infra/ops.sh rebuild FROM [TO] [--resort]" >&2; exit 2; }
-    from="$2"; to="$(python3 -c 'import datetime as d; print(d.date.today() - d.timedelta(days=1))')"; extra=()
-    [ -n "${3:-}" ] && [ "${3:-}" != --resort ] && to="$3"
-    [ "${3:-}" = --resort ] || [ "${4:-}" = --resort ] && extra=(resort=yes)
-    echo "started $(start_job NightlyLaunchTemplateId rebuild "from=$from" "to=$to" ${extra[@]+"${extra[@]}"}) (rebuild $from..$to)"
+    [ -n "${2:-}" ] || { echo "usage: infra/ops.sh rebuild FROM [TO]" >&2; exit 2; }
+    from="$2"
+    to="${3:-$(python3 -c 'import datetime as d; print(d.datetime.now(d.timezone.utc).date() - d.timedelta(days=1))')}"
+    echo "started $(start_job NightlyLaunchTemplateId rebuild "from=$from" "to=$to") (rebuild $from..$to)"
+    ;;
+  bootlog)
+    bucket="$(output DataBucketName)"
+    key="$(aws s3 ls --region "$REGION" --recursive "s3://$bucket/jobs/boot-logs/" | sort | tail -1 | awk '{print $4}')"
+    if [ -z "$key" ]; then echo "no start-up logs yet"; else echo "== $key"; aws s3 cp --region "$REGION" --quiet "s3://$bucket/$key" - | tail -n 60; fi
     ;;
   stop|start|restart)
     remote "systemctl $1 pma-recorder; sleep 3; echo recorder: \$(systemctl is-active pma-recorder)" "$1 recorder"
@@ -141,6 +146,6 @@ case "${1:-status}" in
     aws ssm start-session --region "$REGION" --target "$(instance)"
     ;;
   *)
-    sed -n '2,19p' "$0"; exit 2
+    sed -n '2,20p' "$0"; exit 2
     ;;
 esac

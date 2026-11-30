@@ -353,23 +353,23 @@ old setting and is rerun after the fix. Earlier laptop results were uncapped and
 
 ### 4.9 Backfill
 
-On a machine of the nightly kind, started by hand, for Nov 16 to yesterday:
-1. Re-sort the existing book files by time (fix 1; ~15 s a day; content unchanged).
-2. For each day in order, the nightly analyses exactly as in §4.3, day by day. The research tables need the previous
-   day's last rows, so they go in date order; the episodes and maker runs of day D need only day D−1's `pair_quotes`,
-   so once the research tables are built, the episodes and maker runs of different days run side by side up to the
-   free memory.
-Nov 16 starts from empty books (the first live day). About an hour in total by the laptop measurements, well within
-the machine's time limit (set higher for this run).
+One rebuild over Nov 16 to yesterday on a machine of the nightly kind, started by hand (`infra/ops.sh rebuild`). A
+rebuild redoes the nights (final review, 2026-11-30): it re-processes each day from the raw files with the Polymarket
+trade re-fetch, which also writes the book files in time order (fix 1), then builds the result days in date order:
+the research tables day by day, then the episodes and maker runs of all days side by side, as memory allows. A day
+whose re-fetch fails is flagged and can be rebuilt again later. Nov 16 starts from empty books (the first live day).
 
 ### 4.10 Switching over
 
-1. Deploy the stack with the schedules **disabled**; the recorder still runs its own timers.
-2. Start the nightly job by hand for the latest complete day, between refreshes. Processing is idempotent, so its
-   curated files must equal the recorder's own run; the results appear; the log is in CloudWatch; the machine deletes
-   itself.
-3. In one deploy: the recorder's `setup.sh` removes its timers, and the schedules are enabled.
-4. Watch two nights: alarms quiet, results present, the recorder's free memory up and its swap use down.
+Reordered after the final review (2026-11-30): the recorder's timers use a local lock and the job machines the S3
+lock, so they must not process the same days at once.
+1. Deploy the stack with the schedules **disabled**; `update.sh jobs`. The `results-missing` alarm emails until the
+   first nightly run.
+2. A proof run: rebuild one old day, which the recorder never touches. The machine starts, carries its tags,
+   installs, processes, builds and publishes, logs to CloudWatch and S3, and deletes itself.
+3. During the day, in one deploy: the recorder's `setup.sh` removes its timers, and the schedules are enabled.
+4. The backfill (§4.9).
+5. Watch two nights: alarms quiet, results present, the recorder's free memory up and its swap use down.
 
 ### 4.11 Checks
 

@@ -145,9 +145,15 @@ class StatusTest(unittest.TestCase):
         self.assertEqual(self.status.expected_peaks(self.store, "2026-11-25"), {"episodes": 810.0, "research": 470.0})
         self.assertEqual(self.status.expected_peaks(self.store, "2026-11-10"), {})
 
+    def test_expected_peaks_ignore_failed_jobs(self):
+        self.status.write_status(self.store, "2026-11-24", False, ["episodes failed"],
+                                 {"episodes": {"ok": False, "peak_mb": 40.0}, "research": {"ok": True, "peak_mb": 470.0}})
+        self.assertEqual(self.status.expected_peaks(self.store, "2026-11-25"), {"research": 470.0})
+
 
 class FakeMachine:
-    """A machine for the runner: free memory falls by each running job's expected need; reap() finishes the oldest
+    """A machine for the runner. Like /proc/meminfo right after a start, available memory does not fall when a job
+    starts (it has allocated nothing yet), so only the runner's own reservations can gate. reap() finishes the oldest
     running job, advancing the clock by its duration."""
 
     def __init__(self, free_mb, outcomes=None, used_pct=(40.0,)):
@@ -155,7 +161,7 @@ class FakeMachine:
         self.running, self.n, self.now, self.max_running, self.started = {}, 0, 0.0, 0, []
 
     def available(self):
-        return self.free - sum(job.mem_mb for job in self.running.values())
+        return self.free
 
     def spawn(self, job):
         self.n += 1
@@ -164,7 +170,10 @@ class FakeMachine:
         self.max_running = max(self.max_running, len(self.running))
         return self.n
 
-    def reap(self, timeout_s):
+    def rss(self, handle):
+        return 0.0
+
+    def reap(self, handles, timeout_s):
         handle = min(self.running)
         job = self.running.pop(handle)
         rc, peak, seconds = self.outcomes.get(job.name, (0, 100.0, 1.0))
@@ -183,10 +192,48 @@ class RunnerTest(unittest.TestCase):
         from jobs.runner import Job
         return [Job(n, ["true"], mem, f"/tmp/{n}.log") for n in names]
 
-    def run_on(self, machine, jobs):
+    def run_on(self, machine, jobs, max_parallel=8):
         from jobs.runner import run_jobs
         return run_jobs(jobs, available_mb=machine.available, spawn=machine.spawn, reap=machine.reap,
-                        sample=machine.sample, clock=machine.clock, log=lambda *_: None)
+                        rss_mb=machine.rss, sample=machine.sample, clock=machine.clock, log=lambda *_: None,
+                        max_parallel=max_parallel)
+
+    def test_reservations_gate_when_available_memory_has_not_fallen_yet(self):
+        """Final review: /proc/meminfo doesn't fall the moment a job starts, so the gate must reserve each running
+        job's expected memory (less what it already uses) or every job starts at once."""
+        m = FakeMachine(4000)                     # room for two 1.5 GB jobs with the 25% margin (2 x 1875)
+        self.run_on(m, self.jobs("a", "b", "c", "d"))
+        self.assertEqual(m.max_running, 2)
+
+    def test_parallel_jobs_capped_at_cores(self):
+        m = FakeMachine(100_000)
+        self.run_on(m, self.jobs("a", "b", "c", "d"), max_parallel=2)
+        self.assertEqual(m.max_running, 2)
+
+    def test_real_processes_are_all_reaped(self):
+        """Final review: with the real spawn/reap, two jobs ending together while another waits must not lose a
+        child (the runner used to spin until the shutdown timer)."""
+        import signal
+        import sys as _sys
+        import tempfile
+        from jobs.runner import Job, run_jobs
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(__import__("shutil").rmtree, tmp)
+        py = _sys.executable
+        jobs = [Job("a", [py, "-c", "import time; time.sleep(0.3)"], 10, f"{tmp}/a.log"),
+                Job("b", [py, "-c", "import time; time.sleep(0.3)"], 10, f"{tmp}/b.log"),
+                Job("c", [py, "-c", "import sys; print('boom'); sys.exit(1)"], 10, f"{tmp}/c.log"),
+                Job("d", [py, "-c", "pass"], 10, f"{tmp}/d.log")]
+        signal.signal(signal.SIGALRM, lambda *_: (_ for _ in ()).throw(TimeoutError("runner hung")))
+        signal.alarm(30)
+        try:
+            results, _ = run_jobs(jobs, available_mb=lambda: 100_000.0, sample=lambda: 10.0, log=lambda *_: None,
+                                  poll_s=0.5, max_parallel=2)
+        finally:
+            signal.alarm(0)
+        self.assertEqual({n: r.returncode for n, r in results.items()}, {"a": 0, "b": 0, "c": 1, "d": 0})
+        with open(f"{tmp}/c.log") as f:
+            self.assertIn("boom", f.read())
 
     def test_starts_only_when_memory_is_free(self):
         m = FakeMachine(3000)                       # room for one 1.5 GB job with the 25% margin, not two
@@ -229,10 +276,11 @@ class NightlyTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.store_dir = os.path.join(self.tmp.name, "store")
         self.store = LocalStore(self.store_dir)
+        self.logged = []
         self.ctx = nightly.Context(store_url=self.store_dir, bucket=None, region="us-east-2", namespace="NS",
                                    pairs_url="pairs.json", out_dir=os.path.join(self.tmp.name, "out"),
                                    cache_dir=os.path.join(self.tmp.name, "cache"), python="python",
-                                   log=lambda *_: None)
+                                   log=self.logged.append)
         self.calls, self.fail, self.refetch_failed, self.metrics, self.compact_rc = [], set(), [], [], None
         self.empty_start = set()
 
@@ -256,11 +304,16 @@ class NightlyTest(unittest.TestCase):
                     with open(path, "wb") as f:
                         f.write(b"PAR1")
             rc = 1 if j.name in self.fail else 3 if j.name in self.empty_start else 0
+            if rc == 1:
+                os.makedirs(os.path.dirname(j.log_path), exist_ok=True)
+                with open(j.log_path, "w") as f:
+                    f.write("Traceback (most recent call last):\nRuntimeError: boom in " + j.name + "\n")
             results[j.name] = JobResult(rc == 0, rc, 500.0, 10.0)
         return results, 30.0
 
     def run_cmd(self, argv):
         import subprocess
+        self.compact_argv = argv
         if self.compact_rc is not None:
             return subprocess.CompletedProcess(argv, self.compact_rc)
         path = argv[argv.index("--status-out") + 1]
@@ -319,6 +372,36 @@ class NightlyTest(unittest.TestCase):
         self.night("2026-11-18")
         self.assertEqual(self.calls[:2], [["2026-11-17 research"], ["2026-11-18 research"]])
 
+    def test_failed_job_log_tail_reaches_the_main_log(self):
+        """Final review: a failed job's own output stayed on the machine; its tail now goes to the uploaded log."""
+        self.fail = {"2026-11-16 episodes"}
+        self.night("2026-11-16")
+        self.assertTrue(any("RuntimeError: boom in 2026-11-16 episodes" in line for line in self.logged))
+
+    def test_catch_up_days_are_reprocessed_with_refetch(self):
+        """Final review: a missed day was processed without the Polymarket re-fetch and marked complete."""
+        from jobs.status import write_status
+        write_status(self.store, "2026-11-16", True, [], {})
+        self.night("2026-11-18")
+        argv = self.compact_argv
+        self.assertEqual((argv[argv.index("--date") + 1], argv[argv.index("--days") + 1]), ("2026-11-18", "2"))
+        self.assertIn("--refetch-poly", argv)
+
+    def test_rebuild_reprocesses_with_refetch(self):
+        """Final review: a rebuild cleared a "re-fetch failed" flag without re-fetching; it now redoes the nights."""
+        self.refetch_failed = ["2026-11-16"]
+        self.assertFalse(self.nightly.run_rebuild(self.ctx, "2026-11-16", "2026-11-17", run_cmd=self.run_cmd,
+                                                  runner=self.runner, store=self.store))
+        argv = self.compact_argv
+        for flag in ("--refetch-poly", "--sort-books"):
+            self.assertIn(flag, argv)
+        self.assertEqual((argv[argv.index("--date") + 1], argv[argv.index("--days") + 1]), ("2026-11-17", "2"))
+        self.assertNotIn("--metrics-namespace", argv)                 # a rebuild doesn't report NightlyOK
+        s16 = json.loads(self.store.read("curated/results/_status/date=2026-11-16.json"))
+        s17 = json.loads(self.store.read("curated/results/_status/date=2026-11-17.json"))
+        self.assertEqual((s16["complete"], s16["reasons"], s17["complete"]),
+                         (False, ["polymarket re-fetch failed"], True))
+
     def test_failed_processing_stops_the_night(self):
         self.compact_rc = 2
         self.assertFalse(self.night("2026-11-16"))
@@ -356,6 +439,25 @@ class MainTest(unittest.TestCase):
         self.assertNotIn("jobs/lock.json", s3.objects)
         self.assertEqual(main.main(["nightly"], env=self.ENV, s3=s3, flows={"nightly": lambda c, a: False},
                                    clock=clock, sleep=clock.sleep), 1)
+
+
+class MainSignalTest(unittest.TestCase):
+    def test_sigterm_releases_the_lock(self):
+        """boot.sh stops a job that runs into its time limit with SIGTERM, so the lock is released and the log
+        uploaded before the machine's own shutdown timer fires."""
+        import signal
+        from jobs import main
+        s3, clock = FakeS3(), Clock(1000)
+
+        def stopped(ctx, args):
+            os.kill(os.getpid(), signal.SIGTERM)
+            return True
+        before = signal.getsignal(signal.SIGTERM)
+        with self.assertRaises(SystemExit) as stop:
+            main.main(["refresh"], env=MainTest.ENV, s3=s3, flows={"refresh": stopped}, clock=clock, sleep=clock.sleep)
+        self.assertEqual(stop.exception.code, 143)
+        self.assertNotIn("jobs/lock.json", s3.objects)
+        self.assertIs(signal.getsignal(signal.SIGTERM), before)
 
 
 class CloudTest(unittest.TestCase):
