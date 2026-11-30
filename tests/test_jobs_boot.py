@@ -65,6 +65,19 @@ class OpsScriptsTest(unittest.TestCase):
         for command in ("logs nightly", "jobs", "run nightly", "rebuild FROM", "bootlog"):
             self.assertIn(command, p.stdout, command)
 
+    def test_ops_help_has_no_recorder_processing_commands(self):
+        """Switch-over (Task 9 Step 3): the recorder machine no longer processes, so ops.sh has no commands for its
+        processing timers."""
+        p = subprocess.run(["bash", os.path.join(ROOT, "infra", "ops.sh"), "help"], capture_output=True, text=True)
+        for gone in ("recorder-nightly", "recorder-refresh", "ops.sh refresh", "until the switch-over"):
+            self.assertNotIn(gone, p.stdout, gone)
+        self.assertIn("infra/ops.sh alarms", p.stdout)                  # the whole header still prints
+        self.assertIn("infra/ops.sh shell", p.stdout)
+        with open(os.path.join(ROOT, "infra", "ops.sh")) as f:
+            text = f.read()
+        for gone in ("pma-compact", "pma-refresh", "list-timers"):
+            self.assertNotIn(gone, text, gone)
+
     def test_update_records_the_deployed_commit(self):
         with open(os.path.join(ROOT, "infra", "update.sh")) as f:
             text = f.read()
@@ -72,6 +85,29 @@ class OpsScriptsTest(unittest.TestCase):
         self.assertIn('"${1:-}" = jobs', text)
         with open(os.path.join(ROOT, "infra", "server", "pma-update")) as f:
             self.assertIn('reset --quiet --hard "${1:-origin/$PMA_BRANCH}"', f.read())
+
+
+class RecorderSetupTest(unittest.TestCase):
+    """infra/server/setup.sh after the switch-over: the recorder machine runs only the recorder (design §4.10)."""
+
+    def setUp(self):
+        with open(os.path.join(ROOT, "infra", "server", "setup.sh")) as f:
+            self.text = f.read()
+
+    def test_only_the_recorder_is_enabled(self):
+        self.assertIn("systemctl enable pma-recorder.service\n", self.text)
+        self.assertNotIn("systemctl start pma-", self.text)
+        for unit in ("pma-compact.service", "pma-compact.timer", "pma-refresh.service", "pma-refresh.timer"):
+            self.assertNotIn(f'"$APP"/infra/server/{unit}', self.text, unit)
+            self.assertFalse(os.path.exists(os.path.join(ROOT, "infra", "server", unit)), unit)
+
+    def test_processing_timers_are_removed_from_the_machine(self):
+        """An existing machine still has the timers installed: setup.sh (re-run by pma-update) stops, disables and
+        deletes them, without failing where they are already gone."""
+        self.assertIn("for unit in pma-compact.timer pma-refresh.timer pma-compact.service pma-refresh.service", self.text)
+        self.assertIn('systemctl disable --now "$unit" 2>/dev/null || true', self.text)
+        self.assertIn('rm -f "/etc/systemd/system/$unit"', self.text)
+        self.assertLess(self.text.index('rm -f "/etc/systemd/system/$unit"'), self.text.index("systemctl daemon-reload"))
 
 
 if __name__ == "__main__":

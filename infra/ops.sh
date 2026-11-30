@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
 # Day-to-day operations for the recorder, from your own computer (AWS CLI with credentials).
 #
-#   infra/ops.sh status                     recorder state and memory, timers, recent log, alarms, last heartbeat
-#   infra/ops.sh logs [recorder|recorder-nightly|recorder-refresh] [lines]   the recorder machine's journal
+#   infra/ops.sh status                     recorder state and memory, recent log, alarms, last heartbeat
+#   infra/ops.sh logs [recorder] [lines]    the recorder machine's journal
 #   infra/ops.sh logs nightly|refresh|rebuild [lines]   the latest job machine run (CloudWatch Logs)
 #   infra/ops.sh stop | start | restart     control the recorder service (stop = no order-book data until start)
-#   infra/ops.sh refresh                    rebuild today's clean tables now on the recorder (until the switch-over)
-#   infra/ops.sh jobs                       job machines running now
+#   infra/ops.sh jobs                      job machines running now
 #   infra/ops.sh run nightly|refresh        start a job machine now (the nightly one processes yesterday)
 #   infra/ops.sh rebuild FROM [TO]          start a machine that redoes the nights FROM..TO (default yesterday,
 #                                           UTC): processing with the Polymarket re-fetch, then the results
@@ -44,15 +43,6 @@ alarms() {
     --query "MetricAlarms[].[StateValue, AlarmName]" --output text | sed "s/$PREFIX-//"
 }
 
-unit_name() {
-  case "${1:-recorder}" in
-    recorder) echo pma-recorder ;;
-    recorder-nightly) echo pma-compact ;;
-    recorder-refresh) echo pma-refresh ;;
-    *) echo "unknown unit '$1' (recorder, recorder-nightly or recorder-refresh)" >&2; exit 2 ;;
-  esac
-}
-
 output() {
   aws cloudformation describe-stacks --region "$REGION" --stack-name "$STACK" \
     --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text
@@ -74,7 +64,6 @@ case "${1:-status}" in
     remote 'echo "recorder: $(systemctl is-active pma-recorder) since $(systemctl show pma-recorder -p ActiveEnterTimestamp --value)"
             echo "code:     $(git -C /opt/pma/app log -1 --format="%h %s" | cut -c1-70)"
             free -m | awk "NR==2{print \"memory:   \" \$7 \" MB available of \" \$2 \" MB\"} NR==3{print \"swap:     \" \$3 \" MB used\"}"
-            systemctl list-timers "pma-*" --no-pager | head -3
             echo; journalctl -u pma-recorder -n 3 --no-pager -o cat' status
     echo "alarms:"; alarms | sed 's/^/  /'
     echo "last heartbeat: $(aws cloudwatch get-metric-statistics --region "$REGION" --namespace PredictionMarketArb \
@@ -90,16 +79,18 @@ case "${1:-status}" in
           --log-stream-name-prefix "$2/" --query 'reverse(sort_by(logStreams,&lastEventTimestamp))[0].logStreamName' \
           --output text)"
         if [ -z "$stream" ] || [ "$stream" = None ]; then
-          echo "no $2 job logs yet (before the switch-over, use: infra/ops.sh logs recorder-$2)"
+          echo "no $2 job logs yet"
         else
           echo "== $stream"
           aws logs get-log-events --region "$REGION" --log-group-name "$group" --log-stream-name "$stream" \
             --query 'events[].message' --output text | tr '\t' '\n' | tail -n "${3:-30}"
         fi
         ;;
+      recorder)
+        remote "journalctl -u pma-recorder -n ${3:-30} --no-pager -o cat" "logs pma-recorder"
+        ;;
       *)
-        u="$(unit_name "${2:-recorder}")"
-        remote "journalctl -u $u -n ${3:-30} --no-pager -o cat" "logs $u"
+        echo "unknown log '$2' (recorder, nightly, refresh or rebuild)" >&2; exit 2
         ;;
     esac
     ;;
@@ -130,9 +121,6 @@ case "${1:-status}" in
   stop|start|restart)
     remote "systemctl $1 pma-recorder; sleep 3; echo recorder: \$(systemctl is-active pma-recorder)" "$1 recorder"
     ;;
-  refresh)
-    remote 'systemctl start pma-refresh; echo "refresh: $(systemctl show pma-refresh -p Result --value)"; journalctl -u pma-refresh -n 3 --no-pager -o cat' refresh
-    ;;
   alarms)
     alarms
     ;;
@@ -146,6 +134,6 @@ case "${1:-status}" in
     aws ssm start-session --region "$REGION" --target "$(instance)"
     ;;
   *)
-    sed -n '2,20p' "$0"; exit 2
+    awk 'NR > 1 && /^#/ { print; next } NR > 1 { exit }' "$0"; exit 2
     ;;
 esac

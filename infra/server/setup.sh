@@ -16,7 +16,7 @@ DATA=/opt/pma/data          # raw files waiting to upload, trade watermarks
 echo "== packages"
 dnf install -y -q python3.12 python3.12-pip git
 
-echo "== swap (1 GB safety margin for the nightly job on a 0.5 GB instance)"
+echo "== swap (1 GB safety margin for the recorder)"
 if [ ! -f /swapfile ]; then
   dd if=/dev/zero of=/swapfile bs=1M count=1024 status=none
   chmod 600 /swapfile
@@ -45,16 +45,17 @@ fi
 echo "== update command"
 install -m 0755 "$APP/infra/server/pma-update" /usr/local/bin/pma-update
 
+echo "== processing timers removed (this machine runs only the recorder; processing runs on job machines, infra/jobs/)"
+for unit in pma-compact.timer pma-refresh.timer pma-compact.service pma-refresh.service; do
+  systemctl disable --now "$unit" 2>/dev/null || true
+  rm -f "/etc/systemd/system/$unit"
+done
+
 echo "== systemd units"
 install -m 0644 "$APP"/infra/server/pma-recorder.service /etc/systemd/system/
-install -m 0644 "$APP"/infra/server/pma-compact.service /etc/systemd/system/
-install -m 0644 "$APP"/infra/server/pma-compact.timer /etc/systemd/system/
-install -m 0644 "$APP"/infra/server/pma-refresh.service /etc/systemd/system/
-install -m 0644 "$APP"/infra/server/pma-refresh.timer /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable pma-recorder.service pma-compact.timer pma-refresh.timer
+systemctl enable pma-recorder.service
 systemctl restart pma-recorder.service
-systemctl start pma-compact.timer pma-refresh.timer
 
 sleep 5
 systemctl --no-pager --lines=5 status pma-recorder.service || true
