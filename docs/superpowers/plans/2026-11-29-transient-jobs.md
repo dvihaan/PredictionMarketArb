@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Progress:** Tasks 1–6 of 9 done (88cdfb1, 987bab2, 234a251, 01c7358, 1655bc0, bc1eae3); next: Task 7.
+**Progress:** Tasks 1–7 of 9 done (88cdfb1, 987bab2, 234a251, 01c7358, 1655bc0, bc1eae3, 44fc2e7); next: Task 8.
 
 **Goal:** Move all processing off the recorder machine: scheduled EC2 machines run the nightly processing and analyses (00:30 UTC) and the 3-hourly refresh, publish results to `curated/results/`, catch up and flag incomplete days, and delete themselves when done; then backfill Nov 16 onward and switch over.
 
@@ -132,11 +132,11 @@
 - User-data stub (both templates): first `shutdown -h +480` and `trap 'shutdown -h now' EXIT`; write `/etc/pma-jobs.env`; install git and Python 3.12; read the deployed commit from SSM (fail if unset); clone the repository and check out that commit; run `infra/jobs/boot.sh`.
 - `deploy.sh`: passes `SchedulesState` only when `SCHEDULES_STATE` is set (Review Focus 5), the instance types only when `NIGHTLY_INSTANCE_TYPE`/`REFRESH_INSTANCE_TYPE` are set.
 
-- [ ] **Step 1: Failing tests** (`CfnLoader`): `test_job_templates_terminate_on_shutdown`, `test_user_data_sets_backstop_before_anything` (the stub's first commands are the `shutdown -h +480` and the trap; Review Focus 2), `test_schedules`, `test_alarms`, `test_glue_results_columns_match_python_schemas` (Arrow → Glue types: string→string, int64→bigint, float64→double, bool→boolean, list<struct> → array<struct<…>>; compares with `research.SCHEMAS`, `episodes.EPISODES_SCHEMA`, `maker_live.SCHEMA`, `maker_baseline.SCHEMA`), `test_recorder_definition_unchanged` (from plan 1, still passing), `test_deploy_passes_schedules_state_only_when_set` (reads `deploy.sh` text).
-- [ ] **Step 2: Run** `.venv/bin/python -m unittest tests.test_infra -v` → fail.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `.venv/bin/python -m unittest discover -s tests && .venv/bin/cfn-lint infra/stack.yaml` → pass, no lint output.
-- [ ] **Step 5: Commit** `git commit -m "Stack: job machines, schedules, alarms and Glue tables for results"`.
+- [x] **Step 1: Failing tests** (`CfnLoader`): `test_job_templates_terminate_on_shutdown`, `test_user_data_sets_backstop_before_anything` (the stub's first commands are the `shutdown -h +480` and the trap; Review Focus 2), `test_schedules`, `test_alarms`, `test_glue_results_columns_match_python_schemas` (Arrow → Glue types: string→string, int64→bigint, float64→double, bool→boolean, list<struct> → array<struct<…>>; compares with `research.SCHEMAS`, `episodes.EPISODES_SCHEMA`, `maker_live.SCHEMA`, `maker_baseline.SCHEMA`), `test_recorder_definition_unchanged` (from plan 1, still passing), `test_deploy_passes_schedules_state_only_when_set` (reads `deploy.sh` text).
+- [x] **Step 2: Run** `.venv/bin/python -m unittest tests.test_infra -v` → fail.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** `.venv/bin/python -m unittest discover -s tests && .venv/bin/cfn-lint infra/stack.yaml` → pass, no lint output.
+- [x] **Step 5: Commit** `git commit -m "Stack: job machines, schedules, alarms and Glue tables for results"`.
 
 ### Task 8: Deploy and operations commands
 
