@@ -100,5 +100,51 @@ class LockTest(unittest.TestCase):
         self.assertFalse(lock.release(s3, "b", me))              # already gone
 
 
+class StatusTest(unittest.TestCase):
+    """A day counts as built when its status file exists; each nightly builds missing days first (design §4.3)."""
+
+    def setUp(self):
+        import tempfile
+        from recorder.store import LocalStore
+        from jobs import status
+        self.status = status
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store = LocalStore(self.tmp.name)
+
+    def test_status_roundtrip(self):
+        jobs = {"research": {"ok": True, "peak_mb": 480.0, "seconds": 21.0}}
+        self.status.write_status(self.store, "2026-11-25", False, ["polymarket re-fetch failed"], jobs)
+        self.assertTrue(self.store.exists("curated/results/_status/date=2026-11-25.json"))
+        got = self.status.read_status(self.store, "2026-11-25")
+        self.assertEqual({k: got[k] for k in ("date", "complete", "reasons", "jobs")},
+                         {"date": "2026-11-25", "complete": False, "reasons": ["polymarket re-fetch failed"],
+                          "jobs": jobs})
+        self.assertIsNone(self.status.read_status(self.store, "2026-11-24"))
+
+    def test_days_to_build_fills_gaps_in_order(self):
+        for d in ("2026-11-22", "2026-11-24"):
+            self.status.write_status(self.store, d, True, [], {})
+        self.assertEqual(self.status.days_to_build(self.store, "2026-11-25", first_live="2026-11-22"),
+                         ["2026-11-23", "2026-11-25"])
+
+    def test_days_to_build_looks_back_seven_days_and_always_includes_yesterday(self):
+        self.status.write_status(self.store, "2026-11-25", True, [], {})
+        self.assertEqual(self.status.days_to_build(self.store, "2026-11-25", first_live="2026-11-01"),
+                         ["2026-11-19", "2026-11-20", "2026-11-21", "2026-11-22", "2026-11-23", "2026-11-24",
+                          "2026-11-25"])
+
+    def test_days_to_build_starts_at_first_live(self):
+        self.assertEqual(self.status.days_to_build(self.store, "2026-11-18"),
+                         ["2026-11-16", "2026-11-17", "2026-11-18"])
+
+    def test_expected_peaks_from_latest_status(self):
+        self.status.write_status(self.store, "2026-11-23", True, [], {"episodes": {"ok": True, "peak_mb": 900.0}})
+        self.status.write_status(self.store, "2026-11-24", True, [], {"episodes": {"ok": True, "peak_mb": 810.0},
+                                                                        "research": {"ok": True, "peak_mb": 470.0}})
+        self.assertEqual(self.status.expected_peaks(self.store, "2026-11-25"), {"episodes": 810.0, "research": 470.0})
+        self.assertEqual(self.status.expected_peaks(self.store, "2026-11-10"), {})
+
+
 if __name__ == "__main__":
     unittest.main()
