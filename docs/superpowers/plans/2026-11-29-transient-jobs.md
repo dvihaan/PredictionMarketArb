@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Progress:** Tasks 1–8 of 9 done (88cdfb1, 987bab2, 234a251, 01c7358, 1655bc0, bc1eae3, 44fc2e7, c2c9918); next: final review, then Task 9 (switch-over and backfill, with Binoy).
+**Progress:** Tasks 1–8 of 9 done, final review fixes in eaa1097; next: Task 9 (switch-over and backfill, with Binoy).
 
 **Goal:** Move all processing off the recorder machine: scheduled EC2 machines run the nightly processing and analyses (00:30 UTC) and the 3-hourly refresh, publish results to `curated/results/`, catch up and flag incomplete days, and delete themselves when done; then backfill Nov 16 onward and switch over.
 
