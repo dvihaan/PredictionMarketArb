@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Progress:** Tasks 1–4 of 9 done (88cdfb1, 987bab2, 234a251, 01c7358); next: Task 5.
+**Progress:** Tasks 1–5 of 9 done (88cdfb1, 987bab2, 234a251, 01c7358, 1655bc0); next: Task 6.
 
 **Goal:** Move all processing off the recorder machine: scheduled EC2 machines run the nightly processing and analyses (00:30 UTC) and the 3-hourly refresh, publish results to `curated/results/`, catch up and flag incomplete days, and delete themselves when done; then backfill Nov 16 onward and switch over.
 
@@ -106,9 +106,9 @@
 - Produces: `put_metrics(cw, namespace, values: dict[str, float])`; `upload_log(logs, group, stream, path)` (creates the stream, sends events in batches under 1 MB and 10,000 events, one event per line, timestamps = upload time); CLI `python -m jobs.cloud upload-log --group G --stream S --path P`.
 - Produces: `requirements-jobs.txt` = `-r requirements.txt` plus `duckdb==2.0.0`.
 
-- [ ] **Step 1: Failing tests** with fake clients: `test_upload_log_batches` (25,000 lines → 3 `put_log_events` calls), `test_put_metrics`.
-- [ ] **Step 2–4:** run → fail; implement; run → pass.
-- [ ] **Step 5: Commit** `git commit -m "jobs: CloudWatch metrics and log upload; job machine requirements"`.
+- [x] **Step 1: Failing tests** with fake clients: `test_upload_log_batches` (25,000 lines → 3 `put_log_events` calls), `test_put_metrics`.
+- [x] **Step 2–4:** run → fail; implement; run → pass.
+- [x] **Step 5: Commit** `git commit -m "jobs: CloudWatch metrics and log upload; job machine requirements"`.
 
 ### Task 6: Machine start-up
 
