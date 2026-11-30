@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Progress:** Task 1 of 9 done (88cdfb1); next: Task 2.
+**Progress:** Tasks 1–2 of 9 done (88cdfb1, 987bab2); next: Task 3.
 
 **Goal:** Move all processing off the recorder machine: scheduled EC2 machines run the nightly processing and analyses (00:30 UTC) and the 3-hourly refresh, publish results to `curated/results/`, catch up and flag incomplete days, and delete themselves when done; then backfill Nov 16 onward and switch over.
 
@@ -59,9 +59,9 @@
 - Produces: `days_to_build(store, yesterday: str, back: int = 7, first_live: str = "2026-11-16") -> list[str]`: dates in `[max(first_live, yesterday-back+1), yesterday]` with no status file, oldest first, always including `yesterday`.
 - Produces: `expected_peaks(store, yesterday) -> dict[str, float]`: job name → peak MB from the most recent status file found in the last 7 days.
 
-- [ ] **Step 1: Failing tests** (`recorder.store.LocalStore` in a temp dir): `test_status_roundtrip`, `test_days_to_build_fills_gaps_in_order` (statuses for D-3 and D-1 exist → `[D-2, D]`; Review Focus 4), `test_days_to_build_starts_at_first_live`, `test_expected_peaks_from_latest_status`.
-- [ ] **Step 2: Run** → fail. **Step 3: Implement.** **Step 4: Run** → pass.
-- [ ] **Step 5: Commit** `git commit -m "jobs: day status files and catch-up of missing days"`.
+- [x] **Step 1: Failing tests** (`recorder.store.LocalStore` in a temp dir): `test_status_roundtrip`, `test_days_to_build_fills_gaps_in_order` (statuses for D-3 and D-1 exist → `[D-2, D]`; Review Focus 4), `test_days_to_build_starts_at_first_live`, `test_expected_peaks_from_latest_status`.
+- [x] **Step 2: Run** → fail. **Step 3: Implement.** **Step 4: Run** → pass.
+- [x] **Step 5: Commit** `git commit -m "jobs: day status files and catch-up of missing days"`.
 
 ### Task 3: Memory-gated parallel runner
 
