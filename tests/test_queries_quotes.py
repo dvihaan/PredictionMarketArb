@@ -25,7 +25,7 @@ Q01_COLUMNS = ["pair_id", "kalshi_question", "family", "rule_status", "hours_cov
 Q02_COLUMNS = ["minute_utc", "covered_s", "max_gap_pyes_kno_c", "max_gap_pno_kyes_c", "size_at_max_pyes_kno",
                "size_at_max_pno_kyes", "kalshi_price_changes", "poly_price_changes"]
 Q05_COLUMNS = ["pair_id", "kalshi_question", "rule_status", "gap_hours", "kalshi_stale_pct", "poly_stale_pct",
-               "either_stale_pct"]
+               "either_stale_pct", "suspect_pct"]
 
 
 def at(date, start_ms, dur_ms, **changes):
@@ -317,19 +317,21 @@ class StaleTest(QuoteCase):
             at(D20, 0, 100 * SEC, gap_pyes_kno_c=1.0, k_age_ms=50 * SEC, p_age_ms=5 * SEC),
             at(D20, 100 * SEC, 20 * SEC, gap_pyes_kno_c=1.0, k_age_ms=0, p_age_ms=70 * SEC),
             at(D20, 120 * SEC, 60 * SEC, gap_pyes_kno_c=-1.0, k_age_ms=300 * SEC, p_age_ms=0),     # no gap: left out
-            at(D20, 180 * SEC, 60 * SEC, covered=False, k_age_ms=None, p_age_ms=None)])           # a hole: left out
+            at(D20, 180 * SEC, 60 * SEC, covered=False, k_age_ms=None, p_age_ms=None),            # a hole: left out
+            at(D20, 240 * SEC, 40 * SEC, suspect=True, gap_pyes_kno_c=1.0, k_age_ms=300 * SEC, p_age_ms=0)])  # left out
         # N = 60 s over 120 s of positive time. Row 1: Kalshi is older than 60 s from 10 s on, Polymarket until 55 s,
         # so Kalshi alone is stale from 10 to 55 s = 45 s. Row 2: Polymarket is older than 60 s from the start while
         # Kalshi stays fresh until 60 s = 20 s of the row. Kalshi 45 / 120, Polymarket 20 / 120, together 65 / 120.
-        want = [("P", "Will X?", "read-close", 0.03, 37.5, 16.7, 54.2)]
+        # The suspect row is 40 s of the 220 s covered (the hole is not covered): 18.2 %, in every answer below.
+        want = [("P", "Will X?", "read-close", 0.03, 37.5, 16.7, 54.2, 18.2)]
         self.assertEqual(self.q05(**self.DAY), want)
         self.assertEqual(self.q05(n_s=60, **self.DAY), want)                     # 60 is the default
         # N = 10 s. Row 1: Kalshi was already older, Polymarket is fresh for its first 5 s = 5 s. Row 2: Polymarket
         # older than 10 s from the start, Kalshi fresh for 10 s = 10 s. 5 / 120, 10 / 120, 15 / 120.
-        self.assertEqual(self.q05(n_s=10, **self.DAY), [("P", "Will X?", "read-close", 0.03, 4.2, 8.3, 12.5)])
+        self.assertEqual(self.q05(n_s=10, **self.DAY), [("P", "Will X?", "read-close", 0.03, 4.2, 8.3, 12.5, 18.2)])
         # N = 1 s: only row 2's first second (Polymarket old, Kalshi still 1 s old); N = 3600 s: nothing is that old
-        self.assertEqual(self.q05(n_s=1, **self.DAY), [("P", "Will X?", "read-close", 0.03, 0.0, 0.8, 0.8)])
-        self.assertEqual(self.q05(n_s=3600, **self.DAY), [("P", "Will X?", "read-close", 0.03, 0.0, 0.0, 0.0)])
+        self.assertEqual(self.q05(n_s=1, **self.DAY), [("P", "Will X?", "read-close", 0.03, 0.0, 0.8, 0.8, 18.2)])
+        self.assertEqual(self.q05(n_s=3600, **self.DAY), [("P", "Will X?", "read-close", 0.03, 0.0, 0.0, 0.0, 18.2)])
 
     def test_q05_one_row_each(self):
         # N = 60 s. A row (duration, Kalshi age, Polymarket age, all in s) gives the Kalshi-stale and Polymarket-stale
@@ -349,7 +351,7 @@ class StaleTest(QuoteCase):
         want = []
         for pid, ((d, _, _), k_s, p_s) in cases.items():
             want.append((pid, round(d / 3600.0, 2), round(100.0 * k_s / d, 1), round(100.0 * p_s / d, 1),
-                         round(100.0 * (k_s + p_s) / d, 1)))
+                         round(100.0 * (k_s + p_s) / d, 1), 0.0))
         want.sort(key=lambda r: (-r[4], r[0]))
         self.assertEqual([(r[0],) + r[3:] for r in self.q05(**self.DAY)], want)
         self.assertEqual([r[0] for r in want], ["F", "B", "I", "A", "G", "C", "H"])        # the order is as intended
@@ -368,16 +370,16 @@ class StaleTest(QuoteCase):
             return [tail + numbers]
 
         # both: the larger of the two gaps decides (all four minutes are positive)
-        self.assertEqual(self.q05(**self.DAY), row(0.07, 25.0, 25.0, 50.0))
-        self.assertEqual(self.q05(direction="both", **self.DAY), row(0.07, 25.0, 25.0, 50.0))
+        self.assertEqual(self.q05(**self.DAY), row(0.07, 25.0, 25.0, 50.0, 0.0))
+        self.assertEqual(self.q05(direction="both", **self.DAY), row(0.07, 25.0, 25.0, 50.0, 0.0))
         # one direction: a row where that side has no gap is not positive
-        self.assertEqual(self.q05(direction="P_YES+K_NO", **self.DAY), row(0.05, 33.3, 0.0, 33.3))
-        self.assertEqual(self.q05(direction="P_NO+K_YES", **self.DAY), row(0.03, 0.0, 50.0, 50.0))
+        self.assertEqual(self.q05(direction="P_YES+K_NO", **self.DAY), row(0.05, 33.3, 0.0, 33.3, 0.0))
+        self.assertEqual(self.q05(direction="P_NO+K_YES", **self.DAY), row(0.03, 0.0, 50.0, 50.0, 0.0))
         # positive is strictly above the minimum: the third minute (gap 1.0 in both) drops out at 1
-        self.assertEqual(self.q05(min_gap_c=1, **self.DAY), row(0.05, 33.3, 33.3, 66.7))
-        self.assertEqual(self.q05(min_gap_c=1, direction="P_YES+K_NO", **self.DAY), row(0.03, 50.0, 0.0, 50.0))
+        self.assertEqual(self.q05(min_gap_c=1, **self.DAY), row(0.05, 33.3, 33.3, 66.7, 0.0))
+        self.assertEqual(self.q05(min_gap_c=1, direction="P_YES+K_NO", **self.DAY), row(0.03, 50.0, 0.0, 50.0, 0.0))
         # nothing above 3: the pair stays, with no positive time and so no shares
-        self.assertEqual(self.q05(min_gap_c=3, **self.DAY), row(0.0, None, None, None))
+        self.assertEqual(self.q05(min_gap_c=3, **self.DAY), row(0.0, None, None, None, 0.0))
 
     def test_q05_what_counts(self):
         self.fx.add("pairs", D20, [pair(pair_id="P")])
@@ -387,10 +389,18 @@ class StaleTest(QuoteCase):
             at(D20, MIN, MIN, suspect=True, **stale),
             at(D20, 2 * MIN, MIN, covered=False, **stale)])
         tail = ("P", "Will X?", "read-close")
-        # the suspect row and the row that is not covered are left out of the time and of the stale part
-        self.assertEqual(self.q05(**self.DAY), [tail + (0.02, 0.0, 0.0, 0.0)])
-        self.assertEqual(self.q05(include_suspect="no", **self.DAY), [tail + (0.02, 0.0, 0.0, 0.0)])
-        self.assertEqual(self.q05(include_suspect="yes", **self.DAY), [tail + (0.03, 50.0, 0.0, 50.0)])
+        # the suspect row and the row that is not covered are left out of the time and of the stale part; the suspect
+        # share is of all covered time (one of two minutes), whatever is asked
+        self.assertEqual(self.q05(**self.DAY), [tail + (0.02, 0.0, 0.0, 0.0, 50.0)])
+        self.assertEqual(self.q05(include_suspect="no", **self.DAY), [tail + (0.02, 0.0, 0.0, 0.0, 50.0)])
+        self.assertEqual(self.q05(include_suspect="yes", **self.DAY), [tail + (0.03, 50.0, 0.0, 50.0, 50.0)])
+
+    def test_q05_only_suspect_time(self):
+        # nothing counted, so no shares; but all of the covered time is suspect
+        self.fx.add("pairs", D20, [pair(pair_id="P")])
+        self.fx.add("pair_quotes", D20, [at(D20, 0, MIN, suspect=True, gap_pyes_kno_c=1.0, k_age_ms=120 * SEC, p_age_ms=0),
+                                         at(D20, MIN, MIN, covered=False, k_age_ms=None, p_age_ms=None)])
+        self.assertEqual(self.q05(**self.DAY), [("P", "Will X?", "read-close", 0.0, None, None, None, 100.0)])
 
     def test_q05_incomplete_day_left_out(self):
         self.fx.add("pairs", D20, [pair(pair_id="P")])
@@ -399,9 +409,9 @@ class StaleTest(QuoteCase):
         self.fx.add("pair_quotes", D20, [at(D20, 0, MIN, gap_pyes_kno_c=1.0, k_age_ms=0, p_age_ms=0)])
         self.fx.add("pair_quotes", D21, [at(D21, 0, MIN, gap_pyes_kno_c=1.0, k_age_ms=120 * SEC, p_age_ms=0)])
         days = {"from": D20, "to": D21}
-        self.assertEqual([r[3:] for r in self.q05(**days)], [(0.02, 0.0, 0.0, 0.0)])
-        self.assertEqual([r[3:] for r in self.q05(include_incomplete="no", **days)], [(0.02, 0.0, 0.0, 0.0)])
-        self.assertEqual([r[3:] for r in self.q05(include_incomplete="yes", **days)], [(0.03, 50.0, 0.0, 50.0)])
+        self.assertEqual([r[3:] for r in self.q05(**days)], [(0.02, 0.0, 0.0, 0.0, 0.0)])
+        self.assertEqual([r[3:] for r in self.q05(include_incomplete="no", **days)], [(0.02, 0.0, 0.0, 0.0, 0.0)])
+        self.assertEqual([r[3:] for r in self.q05(include_incomplete="yes", **days)], [(0.03, 50.0, 0.0, 50.0, 0.0)])
         # a pair seen only on the incomplete day is left out with it
         self.fx.add("pair_quotes", D21, [at(D21, 0, MIN, pair_id="Z", gap_pyes_kno_c=1.0)])
         self.assertEqual([r[0] for r in self.q05(**days)], ["P"])
@@ -419,8 +429,8 @@ class StaleTest(QuoteCase):
             at(D20, 0, MIN, pair_id="N", gap_pyes_kno_c=-1.0, k_age_ms=120 * SEC, p_age_ms=0),   # no positive time
             at(D20, 0, MIN, pair_id="H", covered=False, k_age_ms=None, p_age_ms=None)])           # no pairs row
         # share descending (A and C tie, so by id), then the pairs with no share, by id
-        self.assertEqual([(r[0], r[6]) for r in self.q05(**self.DAY)],
-                         [("A", 100.0), ("C", 100.0), ("B", 0.0), ("H", None), ("N", None)])
+        self.assertEqual([(r[0], r[6], r[7]) for r in self.q05(**self.DAY)],
+                         [("A", 100.0, 0.0), ("C", 100.0, 0.0), ("B", 0.0, 0.0), ("H", None, None), ("N", None, 0.0)])
         self.assertEqual([r[0] for r in self.q05(rule_status="read-close", **self.DAY)], ["A", "C", "N"])
         self.assertEqual([r[0] for r in self.q05(rule_status="template-read", **self.DAY)], ["B"])
         self.assertEqual([r[0] for r in self.q05(rule_status="all", **self.DAY)], ["A", "C", "B", "H", "N"])
