@@ -382,3 +382,18 @@ lock, so they must not process the same days at once.
   research tables unchanged by the re-sort.
 - `cfn-lint`; the switch-over steps above; a forced time-limit test on a short machine run.
 
+### 4.12 Results (switched 2026-11-30; watched Nov 30 – Dec 2)
+
+- Backfill Nov 16–29: one m8g.2xlarge, 78 min, ~$0.47; 14 of 14 days complete; a laptop rerun of Nov 24 is identical
+  row for row; episodes Nov 16–27 equal the 3.F count (13,907) once the 147 midnight `continues` pieces are set aside.
+- Nightly: ~6–7 min on the machine (processing ~3.5 min, the six analyses ~2.5 min in parallel), at most 0.96 GB per
+  job (3% of the machine). Refresh: ~2 min. That is about **$2 a month**, not the ~$6 estimated in §4.4.
+- First night (Nov 30) incomplete: maker-baseline and maker-live l250 failed after 1 s. The analyses start together on
+  an empty download cache and fetched the same file through one temporary name (fixed in 5c58b70: each cache write
+  has its own temporary file). `ResultsOK` was withheld as designed; `ops.sh rebuild 2026-11-30 2026-11-30` then made
+  the day complete (8 min), with books and trades identical to the first run.
+- `results-missing` went to ALARM 30 min after the deploy, not INSUFFICIENT_DATA as expected: `FILL(m1, 0)` turns
+  "no data yet" into zeros. It stayed in ALARM through the incomplete first night and cleared after the first complete
+  one.
+- Recorder machine after the switch: no restart; swap 28 MB (445 MB on 2026-11-28), 476 MB available of 910 MB.
+
