@@ -1,5 +1,5 @@
-"""Tests for the pair_quotes queries of the library (Q1 gap overview, Q2 gap by minute, Q5 stale quotes; the rest of the
-pair_quotes queries are added as their tasks land), on small made-up results:
+"""Tests for the pair_quotes queries of the library (Q1 gap overview, Q2 gap by minute, Q5 stale quotes, Q6 which venue
+moves first; the rest of the pair_quotes queries are added as their tasks land), on small made-up results:
 
     .venv/bin/python -m unittest tests.test_queries_quotes -v
 
@@ -26,11 +26,25 @@ Q02_COLUMNS = ["minute_utc", "covered_s", "max_gap_pyes_kno_c", "max_gap_pno_kye
                "size_at_max_pno_kyes", "kalshi_price_changes", "poly_price_changes"]
 Q05_COLUMNS = ["pair_id", "kalshi_question", "rule_status", "gap_hours", "kalshi_stale_pct", "poly_stale_pct",
                "either_stale_pct", "suspect_pct"]
+Q06_COLUMNS = ["pair_id", "kalshi_question", "leader", "moves", "known_60s", "followed_1s_pct", "followed_10s_pct",
+               "followed_60s_pct", "median_delay_ms", "not_followed_60s_pct"]
 
 
 def at(date, start_ms, dur_ms, **changes):
     """A pair_quotes row (pair P unless said) that starts `start_ms` into the day `date` and lasts `dur_ms`."""
     return quote(ts_ms=day_ms(date) + start_ms, dur_ms=dur_ms, **changes)
+
+
+def mid_row(start_ms, dur_ms, k, p, changed=None, pair_id="P", date=D20, **changes):
+    """A covered pair_quotes row whose YES midpoints are k (Kalshi) and p (Polymarket): the YES bid at the midpoint and
+    the NO bid at its complement, so (yes bid + 1 - no bid) / 2 is the midpoint (k or p None: no bids). `changed` is
+    the venue that moved; `changes` replace any column."""
+    fields = dict(pair_id=pair_id, changed_venue=changed)
+    for prefix, mid in (("k", k), ("p", p)):
+        fields["%s_yes_bid" % prefix] = mid
+        fields["%s_no_bid" % prefix] = None if mid is None else round(1 - mid, 6)
+    fields.update(changes)
+    return at(date, start_ms, dur_ms, **fields)
 
 
 class QuoteCase(unittest.TestCase):
@@ -449,6 +463,212 @@ class StaleTest(QuoteCase):
 
     def test_lint_clean(self):
         self.assertEqual(lint(load("q05")), [])
+
+
+class MovesTest(QuoteCase):
+    DAY = {"from": D20, "to": D20}
+
+    def q06(self, **values):
+        return self.rows("q06", Q06_COLUMNS, **values)
+
+    def six_moves(self, pair_id="P"):
+        """Midpoints (Kalshi / Polymarket) that start at 0.50 / 0.50 and move at 10 s (K to 0.52), 10.5 s (P to 0.51),
+        30 s (K to 0.525), 40 s (P to 0.49), 45 s (K to 0.50) and 200 s (K to 0.52, a row of 20 s: the data ends at
+        220 s)."""
+        return [mid_row(0, 10 * SEC, 0.50, 0.50, pair_id=pair_id),
+                mid_row(10 * SEC, 500, 0.52, 0.50, "kalshi", pair_id=pair_id),
+                mid_row(10_500, 19_500, 0.52, 0.51, "poly", pair_id=pair_id),
+                mid_row(30 * SEC, 10 * SEC, 0.525, 0.51, "kalshi", pair_id=pair_id),
+                mid_row(40 * SEC, 5 * SEC, 0.525, 0.49, "poly", pair_id=pair_id),
+                mid_row(45 * SEC, 155 * SEC, 0.50, 0.49, "kalshi", pair_id=pair_id),
+                mid_row(200 * SEC, 20 * SEC, 0.52, 0.49, "kalshi", pair_id=pair_id)]
+
+    def only(self, rows, **values):
+        """Q6's columns after the names, for the pair rows written in `rows` (pair P, named Will X?)."""
+        self.fx.add("pairs", D20, [pair(pair_id="P", kalshi_question="Will X?")])
+        self.fx.add("pair_quotes", D20, rows)
+        return [r[2:] for r in self.q06(**self.DAY, **values)]
+
+    def test_header(self):
+        q = load("q06")
+        self.assertEqual(q.title, "Q6. Which venue moves first")
+        self.assertEqual([(p.name, p.kind, p.default) for p in q.params],
+                         [("from", "date", "last - 6"), ("to", "date", "last"), ("pair", "pair", "all"),
+                          ("min_move_c", "number", "0.5"), ("include_incomplete", "choice", "no")])
+        self.assertEqual((q.params[3].lo, q.params[3].hi), (0.1, 10))
+        for key in ("asks", "why", "row", "data", "caveats", "engines"):
+            self.assertTrue(q.meta.get(key), key)
+
+    def test_q06_follows(self):
+        self.fx.add("pairs", D20, [pair(pair_id="P", kalshi_question="Will X?")])
+        self.fx.add("pair_quotes", D20, self.six_moves())
+        # 1 cent: the 30 s change of half a cent is not a move. Kalshi moves up at 10 s (Polymarket follows after 0.5 s),
+        # down at 45 s (no Polymarket move down after it) and up at 200 s (no follow, and 60 s runs past the end of
+        # the data at 220 s: unknown for 60 s, not followed for 1 s and 10 s). So 1 of 3 within 1 s and 10 s, 1 of 2
+        # known within 60 s. Polymarket moves up at 10.5 s (Kalshi's next up move is 189.5 s later: not within 60 s)
+        # and down at 40 s (Kalshi follows after 5 s): 0 of 2 within 1 s, 1 of 2 within 10 s and 60 s.
+        one_cent = [("P", "Will X?", "kalshi", 3, 2, 33.3, 33.3, 50.0, 500.0, 50.0),
+                    ("P", "Will X?", "poly", 2, 2, 0.0, 50.0, 50.0, 5000.0, 50.0)]
+        self.assertEqual(self.q06(min_move_c=1, **self.DAY), one_cent)
+        # 0.5 cent (the default): the 30 s change is a Kalshi move up that follows Polymarket's 10.5 s move after
+        # 19.5 s, and it has no Polymarket follow itself. Kalshi: 4 moves, 3 known within 60 s, 1 followed within 1 s
+        # and 10 s, 1 of 3 within 60 s. Polymarket: followed after 19.5 s and 5 s, median of the two (the lower) 5 s.
+        half_cent = [("P", "Will X?", "kalshi", 4, 3, 25.0, 25.0, 33.3, 500.0, 66.7),
+                     ("P", "Will X?", "poly", 2, 2, 0.0, 50.0, 100.0, 5000.0, 0.0)]
+        self.assertEqual(self.q06(**self.DAY), half_cent)
+        self.assertEqual(self.q06(min_move_c=0.5, **self.DAY), half_cent)
+
+    def test_q06_minimum_is_inclusive(self):
+        self.fx.add("pairs", D20, [pair(pair_id="P", kalshi_question="Will X?")])
+        self.fx.add("pair_quotes", D20, self.six_moves())
+        # 2.5 cents: only Kalshi's 45 s move (down by exactly 2.5 cents) is big enough, and nothing follows it
+        self.assertEqual(self.q06(min_move_c=2.5, **self.DAY),
+                         [("P", "Will X?", "kalshi", 1, 1, 0.0, 0.0, 0.0, None, 100.0)])
+        # 0.6 cent: the half cent change at 30 s is no longer a move; the others are
+        self.assertEqual([r[2:5] for r in self.q06(min_move_c=0.6, **self.DAY)], [("kalshi", 3, 2), ("poly", 2, 2)])
+        self.assertEqual(self.q06(min_move_c=10, **self.DAY), [])             # nothing moves by 10 cents
+
+    def test_q06_hole_makes_unknown(self):
+        rows = []
+        for pid, hole_at in (("A", 500), ("B", 5 * SEC), ("C", 10 * SEC), ("D", 12 * SEC)):
+            # Kalshi moves up at 1 s; a hole starts hole_at ms after it and lasts to 10 minutes; Polymarket never moves
+            rows += [mid_row(0, SEC, 0.50, 0.50, pair_id=pid), mid_row(SEC, hole_at, 0.52, 0.50, "kalshi", pair_id=pid),
+                     mid_row(SEC + hole_at, 10 * MIN, None, None, covered=False, pair_id=pid)]
+        self.fx.add("pairs", D20, [pair(pair_id=pid) for pid in "ABCD"])
+        self.fx.add("pair_quotes", D20, rows)
+        got = {r[0]: r[2:] for r in self.q06(**self.DAY)}
+        # a hole after 0.5 s: no window is known (the share of nothing is empty, not 0)
+        self.assertEqual(got["A"], ("kalshi", 1, 0, None, None, None, None, None))
+        # a hole after 5 s: 1 s is known (not followed), 10 s and 60 s run into the hole
+        self.assertEqual(got["B"], ("kalshi", 1, 0, 0.0, None, None, None, None))
+        # a hole exactly 10 s after, or 12 s after: the 10 s window fits before it, 60 s does not
+        self.assertEqual(got["C"], ("kalshi", 1, 0, 0.0, 0.0, None, None, None))
+        self.assertEqual(got["D"], ("kalshi", 1, 0, 0.0, 0.0, None, None, None))
+        self.assertEqual(sorted(got), ["A", "B", "C", "D"])
+
+    def test_q06_window_edges(self):
+        # a follow exactly W after is within W. Polymarket follows Kalshi after exactly 1 s; the data ends at 62 s,
+        # exactly 60 s after Polymarket's move, so its 60 s window is known
+        edge = [mid_row(0, SEC, 0.50, 0.50), mid_row(SEC, SEC, 0.52, 0.50, "kalshi"),
+                mid_row(2 * SEC, 60 * SEC, 0.52, 0.52, "poly")]
+        self.assertEqual(self.only(edge),
+                         [("kalshi", 1, 1, 100.0, 100.0, 100.0, 1000.0, 0.0),
+                          ("poly", 1, 1, 0.0, 0.0, 0.0, None, 100.0)])
+
+    def test_q06_data_end(self):
+        # Kalshi moves at 1 s and the data ends at 11 s: 10 s fits exactly, 60 s runs past the end
+        rows = [mid_row(0, SEC, 0.50, 0.50), mid_row(SEC, 10 * SEC, 0.52, 0.50, "kalshi")]
+        self.assertEqual(self.only(rows), [("kalshi", 1, 0, 0.0, 0.0, None, None, None)])
+
+    def test_q06_hole_before_the_move_does_not_matter(self):
+        # a hole, then coverage resumes (no venue named: not a move even though the midpoint differs), then a Kalshi
+        # move: the hole is behind it, so the move is known for every window
+        rows = [mid_row(0, SEC, 0.50, 0.50), mid_row(SEC, 5 * SEC, None, None, covered=False),
+                mid_row(6 * SEC, 5 * SEC, 0.52, 0.50), mid_row(11 * SEC, 70 * SEC, 0.54, 0.50, "kalshi")]
+        self.assertEqual(self.only(rows), [("kalshi", 1, 1, 0.0, 0.0, 0.0, None, 100.0)])
+
+    def test_q06_empty_side_no_move(self):
+        # a row with a side missing has no midpoint for that venue: it is no move, and the row after it has no previous
+        # midpoint to differ from. E1: Kalshi's NO bid is missing between two equal midpoints (the case that must not
+        # be a move) and E2 between two different ones; E3 is Kalshi's YES bid missing, E4 Polymarket's
+        rows = []
+        for pid, venue, empty, after in (("E1", "kalshi", {"k_no_bid": None}, (0.50, 0.50)),
+                                         ("E2", "kalshi", {"k_no_bid": None}, (0.52, 0.50)),
+                                         ("E3", "kalshi", {"k_yes_bid": None}, (0.52, 0.50)),
+                                         ("E4", "poly", {"p_yes_bid": None}, (0.50, 0.52))):
+            rows += [mid_row(0, 10 * SEC, 0.50, 0.50, pair_id=pid),
+                     mid_row(10 * SEC, 10 * SEC, 0.50, 0.50, venue, pair_id=pid, **empty),
+                     mid_row(20 * SEC, 10 * SEC, *after, venue, pair_id=pid)]
+        self.fx.add("pairs", D20, [pair(pair_id=pid) for pid in ("E1", "E2", "E3", "E4")])
+        self.fx.add("pair_quotes", D20, rows)
+        self.assertEqual(self.q06(**self.DAY), [])
+
+    def test_q06_suspect_row_has_no_midpoint(self):
+        # a suspect row (a best level may be wrong) hides its midpoint: the move into it and the move out of it are
+        # both left out; the row after that has a known previous midpoint again
+        rows = [mid_row(0, 10 * SEC, 0.50, 0.50), mid_row(10 * SEC, 10 * SEC, 0.52, 0.50, "kalshi", suspect=True),
+                mid_row(20 * SEC, 10 * SEC, 0.54, 0.50, "kalshi"), mid_row(30 * SEC, 100 * SEC, 0.56, 0.50, "kalshi")]
+        self.assertEqual(self.only(rows), [("kalshi", 1, 1, 0.0, 0.0, 0.0, None, 100.0)])
+
+    def test_q06_uncovered_row_has_no_midpoint(self):
+        # a row outside covered time has none either, even if it carried bids (the real files leave them empty)
+        rows = [mid_row(0, 10 * SEC, 0.50, 0.50), mid_row(10 * SEC, 5 * SEC, 0.52, 0.50, "kalshi", covered=False),
+                mid_row(15 * SEC, 5 * SEC, 0.54, 0.50, "kalshi"), mid_row(20 * SEC, 100 * SEC, 0.56, 0.50, "kalshi")]
+        self.assertEqual(self.only(rows), [("kalshi", 1, 1, 0.0, 0.0, 0.0, None, 100.0)])
+
+    def test_q06_who_follows(self):
+        rows = [mid_row(0, SEC, 0.50, 0.50, pair_id="S"), mid_row(SEC, SEC, 0.52, 0.50, "kalshi", pair_id="S"),
+                mid_row(2 * SEC, SEC, 0.54, 0.50, "kalshi", pair_id="S"),         # Kalshi again: not a follow
+                mid_row(3 * SEC, 67 * SEC, 0.54, 0.48, "poly", pair_id="S"),      # Polymarket down: the wrong way
+                mid_row(0, SEC, 0.50, 0.50, pair_id="D"), mid_row(SEC, SEC, 0.50, 0.48, "poly", pair_id="D"),
+                mid_row(2 * SEC, 68 * SEC, 0.48, 0.48, "kalshi", pair_id="D")]    # Kalshi down 1 s after: a follow
+        self.fx.add("pairs", D20, [pair(pair_id="S"), pair(pair_id="D")])
+        self.fx.add("pair_quotes", D20, rows)
+        self.assertEqual([r[:1] + r[2:] for r in self.q06(**self.DAY)],
+                         [("D", "kalshi", 1, 1, 0.0, 0.0, 0.0, None, 100.0),
+                          ("D", "poly", 1, 1, 100.0, 100.0, 100.0, 1000.0, 0.0),
+                          ("S", "kalshi", 2, 2, 0.0, 0.0, 0.0, None, 100.0),
+                          ("S", "poly", 1, 1, 0.0, 0.0, 0.0, None, 100.0)])
+
+    def test_q06_same_ms_not_a_follow(self):
+        # Kalshi and Polymarket both move up in the same millisecond, one of the two rows having no length: neither
+        # follows the other, and the answer does not depend on the order the rows are written in (the pair's rows are
+        # ordered by time, length, venue, so the row of no length is the earlier one). In M1 to M3 it is Kalshi's, in
+        # M4 and M5 Polymarket's; "s" is the row before, "1" and "2" the earlier and the later row of the millisecond.
+        rows, written = [], (("M1", "kalshi", "s12"), ("M2", "kalshi", "s21"), ("M3", "kalshi", "21s"),
+                             ("M4", "poly", "s12"), ("M5", "poly", "s21"))
+        for pid, zero, order in written:
+            if zero == "kalshi":
+                one = mid_row(10 * SEC, 0, 0.52, 0.50, "kalshi", pair_id=pid)
+                two = mid_row(10 * SEC, 10 * SEC, 0.52, 0.52, "poly", pair_id=pid)
+            else:
+                one = mid_row(10 * SEC, 0, 0.50, 0.52, "poly", pair_id=pid)
+                two = mid_row(10 * SEC, 10 * SEC, 0.52, 0.52, "kalshi", pair_id=pid)
+            made = {"s": mid_row(0, 10 * SEC, 0.50, 0.50, pair_id=pid), "1": one, "2": two}
+            rows += [made[c] for c in order]
+        self.fx.add("pairs", D20, [pair(pair_id=w[0]) for w in written])
+        self.fx.add("pair_quotes", D20, rows)
+        # the data ends at 20 s: 1 s and 10 s are known and not followed, 60 s is unknown
+        want = [(w[0], leader, 1, 0, 0.0, 0.0, None, None, None) for w in written for leader in ("kalshi", "poly")]
+        self.assertEqual([r[:1] + r[2:] for r in self.q06(**self.DAY)], want)
+
+    def test_q06_incomplete_day_left_out(self):
+        self.fx.add("daily_quality", D21, [quality(venue="kalshi", complete=False), quality(venue="poly")])
+        self.fx.add("pairs", D20, [pair(pair_id="P", kalshi_question="Will X?")])
+        self.fx.add("pair_quotes", D20, self.six_moves())
+        self.fx.add("pair_quotes", D21, [mid_row(0, SEC, 0.50, 0.50, date=D21),
+                                         mid_row(SEC, 100 * SEC, 0.52, 0.50, "kalshi", date=D21)])
+        days = {"from": D20, "to": D21}
+        self.assertEqual([r[3] for r in self.q06(**days)], [4, 2])
+        self.assertEqual([r[3] for r in self.q06(include_incomplete="no", **days)], [4, 2])
+        self.assertEqual([r[3] for r in self.q06(include_incomplete="yes", **days)], [5, 2])
+
+    def test_q06_pairs_filter_and_order(self):
+        self.fx.add("pairs", D19, [pair(pair_id="B", kalshi_question="Old B?")])
+        self.fx.add("pairs", D20, [pair(pair_id="A", kalshi_question="Will A?"),
+                                   pair(pair_id="B", kalshi_question="Will B?")])
+        self.fx.add("pair_quotes", D20, self.six_moves("B") + self.six_moves("A") + self.six_moves("Z"))
+        def pairs(**values):
+            return [r[:3] for r in self.q06(**self.DAY, **values)]
+
+        # by pair id, then leader; the name is that of the pair's latest row, none for a pair with no pairs row
+        self.assertEqual(pairs(), [("A", "Will A?", "kalshi"), ("A", "Will A?", "poly"), ("B", "Will B?", "kalshi"),
+                                   ("B", "Will B?", "poly"), ("Z", None, "kalshi"), ("Z", None, "poly")])
+        self.assertEqual(pairs(pair="all"), pairs())
+        self.assertEqual(pairs(pair="B"), [("B", "Will B?", "kalshi"), ("B", "Will B?", "poly")])
+        # pairs are separate (A's rows are not B's previous rows, though all three move at the same moments), and
+        # the name is that of the latest pairs row within the dates asked
+        self.assertEqual(self.q06(pair="A", **self.DAY), [r for r in self.q06(**self.DAY) if r[0] == "A"])
+        self.assertEqual([r[:2] for r in self.q06(pair="B", **{"from": D19, "to": D20})],
+                         [("B", "Will B?"), ("B", "Will B?")])
+        self.assertEqual([r[:2] for r in self.q06(pair="B", **{"from": D19, "to": D19})], [])
+        for bad in ({"min_move_c": 0.05}, {"min_move_c": 11}, {"pair": "nope"}, {"include_incomplete": "maybe"}):
+            with self.subTest(bad):
+                with self.assertRaises(FillError):
+                    self.q06(**bad, **self.DAY)
+
+    def test_lint_clean(self):
+        self.assertEqual(lint(load("q06")), [])
 
 
 if __name__ == "__main__":
