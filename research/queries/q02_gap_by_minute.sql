@@ -30,7 +30,8 @@ r AS (
   WHERE q.date BETWEEN {{from}} AND {{to}} AND q.pair_id = {{pair}}
     AND q.covered AND ({{include_suspect}} = 'yes' OR NOT q.suspect)
     AND ({{include_incomplete}} = 'yes' OR q.date NOT IN (SELECT dq.date FROM daily_quality dq WHERE NOT dq.complete))),
--- one line per row and minute it overlaps: the ms of the row inside the minute, and the largest gap of that minute
+-- one line per row and minute it overlaps (a row with no length overlaps none): the ms of the row inside the minute,
+-- and the largest gap of that minute
 ov AS (
   SELECT r.date, mi.m,
          least(r.s + r.dur_ms, 60000 * (mi.m + 1)) - greatest(r.s, 60000 * mi.m) AS ms,
@@ -38,7 +39,7 @@ ov AS (
          r.changed_venue, r.k_age_ms, r.p_age_ms, r.g1, r.s1, r.g2, r.s2,
          max(r.g1) OVER (PARTITION BY r.date, mi.m) AS g1_top,
          max(r.g2) OVER (PARTITION BY r.date, mi.m) AS g2_top
-  FROM r JOIN minutes mi ON r.s < 60000 * (mi.m + 1) AND r.s + r.dur_ms > 60000 * mi.m),
+  FROM r JOIN minutes mi ON r.dur_ms > 0 AND r.s < 60000 * (mi.m + 1) AND r.s + r.dur_ms > 60000 * mi.m),
 per_minute AS (
   SELECT ov.date, ov.m, sum(ov.ms) AS ms,
          max(ov.g1) AS g1_max, max(CASE WHEN ov.g1 = ov.g1_top THEN ov.s1 END) AS s1_at_max,
