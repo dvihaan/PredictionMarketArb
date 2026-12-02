@@ -417,7 +417,7 @@ coverage holes or suspect book levels as gap or no gap.
 | # | Decision | By |
 |---|---|---|
 | H1 | Write the library from RESEARCH_QUESTIONS.md as it stands | Binoy, 2026-12-02 |
-| H2 | Q6 "the other venue followed" = definition A: a venue *moves* when its YES midpoint changes by at least 1¢ (a filter); the other venue *follows* if its midpoint moves the same way within 1, 10 or 60 s | Binoy, 2026-12-02 |
+| H2 | Q6 "the other venue followed" = definition A: a venue *moves* when its YES midpoint changes by at least the minimum (a filter, default 0.5¢: a 1¢ tick on one side of a book moves the midpoint by 0.5¢, found while planning); the other venue *follows* if its midpoint moves the same way within 1, 10 or 60 s | Binoy, 2026-12-02 |
 | H3 | One version per engine only where the SQL must differ; an automatic check that both engines return the same result on the same days; numbers rounded in the SQL | Binoy, 2026-11-28 (TASKS.md 3.H) |
 | H4 | Opportunities split at midnight (`continues`) are joined by the library, so each is counted once with its full length; a `continues` piece's `actionable` is empty | Binoy, 2026-11-29 / 11-30 (§4.5) |
 
@@ -545,7 +545,7 @@ Filters are as in RESEARCH_QUESTIONS.md unless stated; defaults: the last 7 days
 - **Q6 Which venue moves first** (`pair_quotes`, definition H2). Each venue's YES midpoint = (best YES bid + YES offer)
   ÷ 2, the offer being 1 − best NO bid; empty if either side is missing, outside covered time, or on a suspect row. A
   *move* = a row where that venue changed and its midpoint differs from its previous value on the pair's previous
-  covered row by at least the minimum (default 1¢). *Followed within W* = the other venue's first move in the same
+  covered row by at least the minimum (default 0.5¢). *Followed within W* = the other venue's first move in the same
   direction strictly after it comes within W. One row per pair and leading venue: moves, share followed within 1, 10
   and 60 s, typical delay of those followed within 60 s (median), share not followed within 60 s. A window that runs
   into a coverage hole or past the end of the data before a follow is unknown and left out of that window's share

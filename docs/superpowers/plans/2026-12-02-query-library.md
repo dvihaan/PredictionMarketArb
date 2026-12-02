@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Progress:** not started (plan written 2026-12-02, awaiting Binoy's review and choice of execution method).
+**Progress:** plan approved 2026-12-02 (Binoy: subagent-driven; Q6 default 0.5¢); Tasks 0 of 10 done.
 
 **Goal:** The ten research questions as a library of readable `.sql` files with headers and `{{blank}}` filters,
 giving identical answers in DuckDB (browser, laptop) and Athena, with tests, a lint, an engine check and a laptop command.
@@ -309,7 +309,8 @@ other than numbers are rendered as `'…'`. Unknown names in `values` and missin
 
 **Interfaces:**
 - Consumes: Task 2.
-- Produces **q06**: params `from`, `to`, `pair` (default `all`), `min_move_c: number(0.1, 10)` (default 1),
+- Produces **q06**: params `from`, `to`, `pair` (default `all`), `min_move_c: number(0.1, 10)` (default 0.5: a 1¢
+  tick on one side of a book moves the midpoint by 0.5¢; Binoy, 2026-12-02),
   `include_incomplete`. Algorithm:
   1. Midpoints on rows that are `covered` and not `suspect`, with both bids present:
      `k_mid = (k_yes_bid + 1 − k_no_bid) / 2`, `p_mid` likewise; otherwise NULL.
@@ -326,11 +327,15 @@ other than numbers are rendered as `'…'`. Unknown names in `values` and missin
   within 60 s, unweighted). Order `pair_id, leader`.
 
 - [ ] **Step 1: Write the failing tests** (`test_q06_follows`; mids built from bids; data ends at 220 s):
-  t = 0 both mids 0.50; 10 s K → 0.52; 10.5 s P → 0.51; 30 s K → 0.525 (below 1¢: not a move); 40 s P → 0.49;
-  45 s K → 0.50; 200 s K → 0.52 (row lasts 20 s). Expected
-  `kalshi: moves 3, known_60s 2, followed_1s 33.3, followed_10s 33.3, followed_60s 50.0, median_delay_ms 500,
-  not_followed_60s 50.0` and `poly: moves 2, known_60s 2, followed_1s 0.0, followed_10s 50.0, followed_60s 50.0,
-  median_delay_ms 5000, not_followed_60s 50.0`. `test_q06_hole_makes_unknown`: a K move at 0 then a hole at 0.5 s →
+  t = 0 both mids 0.50; 10 s K → 0.52; 10.5 s P → 0.51; 30 s K → 0.525; 40 s P → 0.49; 45 s K → 0.50;
+  200 s K → 0.52 (row lasts 20 s).
+  With `min_move_c=1` (the 30 s change of 0.5¢ is not a move): `kalshi: moves 3, known_60s 2, followed_1s 33.3,
+  followed_10s 33.3, followed_60s 50.0, median_delay_ms 500, not_followed_60s 50.0` and `poly: moves 2, known_60s 2,
+  followed_1s 0.0, followed_10s 50.0, followed_60s 50.0, median_delay_ms 5000, not_followed_60s 50.0`.
+  With the default 0.5¢ (the 30 s change is a K move up, and it follows P's 10.5 s move after 19.5 s):
+  `kalshi: moves 4, known_60s 3, followed_1s 25.0, followed_10s 25.0, followed_60s 33.3, median_delay_ms 500,
+  not_followed_60s 66.7` and `poly: moves 2, known_60s 2, followed_1s 0.0, followed_10s 50.0, followed_60s 100.0,
+  median_delay_ms 5000, not_followed_60s 0.0`. `test_q06_hole_makes_unknown`: a K move at 0 then a hole at 0.5 s →
   `moves 1, known_60s 0`, shares NULL. `test_q06_empty_side_no_move`: a row with `k_no_bid` NULL between two equal
   midpoints gives no move. `test_q06_same_ms_not_a_follow`: a K move and a P move in the same direction with the same
   `ts_ms` (the K row has `dur_ms` 0) → the P move is not a follow of the K move, and the result is the same with the two
@@ -494,8 +499,8 @@ other than numbers are rendered as `'…'`. Unknown names in `values` and missin
   `python -m research.crosscheck --date D --pair P [--source S]` printing SQL and Python values side by side.
 
 - [ ] **Step 1: Write the failing tests** `tests/test_crosscheck.py`: each function on the Task 4–7 fixture scenarios
-  gives the same numbers as the SQL tests (Q1 75.0/25.0; Q5 37.5/16.7 within 0.2; Q6 moves 3 and 2;
-  opportunities 5).
+  gives the same numbers as the SQL tests (Q1 75.0/25.0; Q5 37.5/16.7 within 0.2; Q6 moves 3 and 2 at 1¢, 4 and 2
+  at 0.5¢; opportunities 5).
 - [ ] **Step 2: Run** → fail. **Step 3: Implement.** **Step 4: Run** tests and suite → pass. **Commit**
   `git commit -m "Query library: Python cross-checks for real data"`.
 - [ ] **Step 5: Real data (after the Nov 21 fee rebuild).** With AWS credentials:
