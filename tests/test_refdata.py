@@ -108,12 +108,53 @@ class SnapshotTest(unittest.TestCase):
                 json.dump({"pairs": pairs}, f)
             store = LocalStore(os.path.join(d, "store"))
             with mock.patch.object(refdata.requests, "Session", Session):
-                n_pairs, n_k, n_p, errors, tbill = refdata.snapshot(store, "2026-11-17", src, pause_s=0)
+                n_pairs, n_k, n_p, errors, tbill, fees = refdata.snapshot(store, "2026-11-17", src, pause_s=0)
             lines = store.read("ref/pairs/date=2026-11-17/pairs.jsonl").decode().splitlines()
             self.assertEqual([json.loads(x)["pair_id"] for x in lines], ["A", "B"])
             rate = json.loads(store.read("ref/rates/date=2026-11-17/tbill.json"))
             self.assertEqual((rate["rate_date"], rate["yield_pct"]), ("2026-11-16", 4.26))
             self.assertEqual((n_pairs, n_k, n_p, errors), (2, 2, 2, 0))
+            self.assertTrue(fees.startswith("fees published for 0 of 2 Polymarket and 0 of 2 Kalshi pairs"), fees)
+
+
+class PublishedFeeTest(unittest.TestCase):
+    """The venues' own taker fee rates, read from the daily snapshot records: the analyses use these
+    (Binoy, 2026-12-02, after Polymarket changed most rates on 2026-11-21)."""
+
+    def test_polymarket_rate(self):
+        rate = refdata.poly_taker_rate
+        self.assertEqual(rate({"feesEnabled": True, "feeSchedule": {"rate": 0.01, "exponent": 1, "takerOnly": True}}),
+                         0.01)
+        self.assertEqual(rate({"feesEnabled": True, "feeSchedule": {"rate": 0.04}}), 0.04)     # no exponent: 1
+        self.assertEqual(rate({"feesEnabled": False, "feeSchedule": {"rate": 0.05}}), 0.0)      # fees off
+        self.assertIsNone(rate({"id": "11", "error": "HTTPError: 500"}))                        # not fetched
+        self.assertIsNone(rate(None))
+        self.assertIsNone(rate({"feesEnabled": True}))                                          # no schedule
+        self.assertIsNone(rate({"feesEnabled": True, "feeSchedule": {"rate": 0.02, "exponent": 2}}))  # other formula
+
+    def test_kalshi_rate(self):
+        rate = refdata.kalshi_taker_rate
+        self.assertEqual(rate({"fee_type": "quadratic", "fee_multiplier": 1}), 0.07)
+        self.assertEqual(rate({"fee_type": "quadratic", "fee_multiplier": 0.5}), 0.035)
+        self.assertIsNone(rate({"fee_type": "flat", "fee_multiplier": 1}))
+        self.assertIsNone(rate({"fee_type": "quadratic"}))
+        self.assertIsNone(rate(None))
+
+    def test_rates_per_pair_and_summary(self):
+        pairs = [{"pair_id": "A", "kalshi_ticker": "KXA-1", "poly_market_id": "11", "kalshi_fee_rate": 0.07,
+                  "poly_fee_rate": 0.05},
+                 {"pair_id": "B", "kalshi_ticker": "KXB-1", "poly_market_id": 22, "kalshi_fee_rate": 0.07,
+                  "poly_fee_rate": 0.04}]
+        kalshi = {"KXA-1": {"ticker": "KXA-1", "event_ticker": "KXA-26"},
+                  "KXB-1": {"ticker": "KXB-1", "event_ticker": "KXB-26NOV"}}
+        series = {"KXA": {"fee_type": "quadratic", "fee_multiplier": 1}}                 # KXB's series missing
+        poly = {"11": {"feesEnabled": True, "feeSchedule": {"rate": 0.01, "exponent": 1}},
+                "22": {"feesEnabled": True, "feeSchedule": {"rate": 0.04, "exponent": 1}}}
+        self.assertEqual(refdata.published_rates(pairs[0], kalshi, poly, series), {"kalshi": 0.07, "poly": 0.01})
+        self.assertEqual(refdata.published_rates(pairs[1], kalshi, poly, series), {"kalshi": None, "poly": 0.04})
+        self.assertEqual(refdata.fee_summary(pairs, kalshi, poly, series),
+                         "fees published for 2 of 2 Polymarket and 1 of 2 Kalshi pairs (the analyses use these, "
+                         "else the pairs file's rate); 1 differ from the pairs file")
 
 
 if __name__ == "__main__":

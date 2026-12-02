@@ -94,13 +94,13 @@ class RefetchTest(unittest.TestCase):
                                   "poly_condition_id": "C1"}]}, f)
         argv = ["--store", self.tmp.name, "--pairs", pairs, "--refetch-poly", "--date", D1]
         calls = []
-        with mock.patch("recorder.refdata.snapshot", return_value=(1, 1, 1, 0, None)), \
+        with mock.patch("recorder.refdata.snapshot", return_value=(1, 1, 1, 0, None, "fees published for 1 of 1")), \
                 mock.patch("recorder.refetch.refetch_poly", side_effect=lambda *a, **k: calls.append(a[1:3])), \
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(compact_main(argv), 0)
         self.assertEqual(calls, [([D1], {"C1": "Y"})])
         os.remove(os.path.join(self.tmp.name, *f"curated/books/venue=poly/date={D1}/part-0.parquet".split("/")))
-        with mock.patch("recorder.refdata.snapshot", return_value=(1, 1, 1, 0, None)), \
+        with mock.patch("recorder.refdata.snapshot", return_value=(1, 1, 1, 0, None, "fees published for 1 of 1")), \
                 mock.patch("recorder.refetch.refetch_poly", side_effect=OSError("down")), \
                 mock.patch("recorder.metrics.Metrics") as metrics, contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(compact_main(argv + ["--metrics-namespace", "NS"]), 1)
@@ -119,7 +119,7 @@ class RefetchTest(unittest.TestCase):
                                   "poly_condition_id": "C1"}]}, f)
         status = os.path.join(self.tmp.name, "status.json")
         argv = ["--store", self.tmp.name, "--pairs", pairs, "--refetch-poly", "--date", D1, "--status-out", status]
-        with mock.patch("recorder.refdata.snapshot", return_value=(1, 1, 1, 0, None)), \
+        with mock.patch("recorder.refdata.snapshot", return_value=(1, 1, 1, 0, None, "fees published for 1 of 1")), \
                 mock.patch("recorder.refetch.refetch_poly", side_effect=OSError("down")), \
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(compact_main(argv), 1)

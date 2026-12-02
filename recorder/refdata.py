@@ -115,4 +115,54 @@ def snapshot(store, d, pairs_source, region=None, pause_s=0.1):
     store.write(f"ref/markets/date={d}/kalshi_series.jsonl.gz", _jsonl_gz(series))
     store.write(f"ref/markets/date={d}/poly.jsonl.gz", _jsonl_gz(poly))
     errors = sum("error" in r for r in kalshi + poly)
-    return len(raw_pairs), len(kalshi), len(poly), errors, tbill
+    fees = fee_summary(raw_pairs, {r.get("ticker"): r for r in kalshi}, {str(r.get("id")): r for r in poly},
+                       {r.get("ticker"): r for r in series})
+    return len(raw_pairs), len(kalshi), len(poly), errors, tbill, fees
+
+
+# ---- published taker fee rates (the analyses use these, Binoy 2026-12-02; the pairs file's rate is the fallback) ----
+
+KALSHI_BASE_RATE = 0.07
+
+
+def poly_taker_rate(market):
+    """Polymarket's taker fee rate from its market record (fee per contract = rate x p x (1 - p)): feeSchedule.rate,
+    0 if the market's fees are off, None if the record is missing or failed, or uses another formula (exponent != 1)."""
+    if not market or "error" in market or market.get("feesEnabled") is None:
+        return None
+    if not market["feesEnabled"]:
+        return 0.0
+    sched = market.get("feeSchedule") or {}
+    if sched.get("rate") is None or sched.get("exponent", 1) != 1:
+        return None
+    return float(sched["rate"])
+
+
+def kalshi_taker_rate(series):
+    """Kalshi's taker fee rate from a series record: 0.07 x fee_multiplier for the standard quadratic fee, else None."""
+    if not series or series.get("fee_type") != "quadratic" or series.get("fee_multiplier") is None:
+        return None
+    return round(KALSHI_BASE_RATE * float(series["fee_multiplier"]), 6)
+
+
+def published_rates(pair, kalshi, poly, series):
+    """{"kalshi": rate or None, "poly": rate or None} for one pair, from one day's snapshot records: {ticker: market},
+    {Polymarket market id: market}, {series ticker: series}. Kalshi's fee settings live on the series (KXA for
+    KXA-26...)."""
+    km = kalshi.get(pair.get("kalshi_ticker")) or {}
+    series_ticker = (km.get("event_ticker") or "").split("-")[0]
+    return {"kalshi": kalshi_taker_rate(series.get(series_ticker)),
+            "poly": poly_taker_rate(poly.get(str(pair.get("poly_market_id"))))}
+
+
+def fee_summary(pairs, kalshi, poly, series):
+    """One line for the nightly log: how many rates the venues publish and how many differ from the pairs file."""
+    n = {"kalshi": 0, "poly": 0}
+    differ = 0
+    for p in pairs:
+        for venue, rate in published_rates(p, kalshi, poly, series).items():
+            if rate is not None:
+                n[venue] += 1
+                differ += p.get(f"{venue}_fee_rate") is None or abs(float(p[f"{venue}_fee_rate"]) - rate) > 1e-9
+    return (f"fees published for {n['poly']} of {len(pairs)} Polymarket and {n['kalshi']} of {len(pairs)} Kalshi "
+            f"pairs (the analyses use these, else the pairs file's rate); {differ} differ from the pairs file")

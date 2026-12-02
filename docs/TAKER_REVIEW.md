@@ -98,6 +98,9 @@ the position is unhedged.
 per series.
 - *Proposal:* keep "per-pair rates from the pairs file" (Binoy's decision), but have the nightly job **compare**
   them with the venues' published fees and flag any mismatch in the report.
+- *Update 2026-12-02:* Polymarket changed most rates on 2026-11-21 (29 pairs 0.05 → 0.01, 3 pairs 0.04 → 0.01,
+  25 pairs 0.04 → 0.05) and nobody ran the check. The analyses now use the published rates, the pairs file as
+  fallback (Binoy), and the nightly log prints how many are published and how many differ from the file.
 
 ## Not changing (noted)
 

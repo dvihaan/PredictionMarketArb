@@ -18,6 +18,7 @@ DuckDB always reads local files, so venue/date columns come from the paths and q
 Views: one per curated table in the date range (books, trades, coverage, and result tables when present),
 each with venue/date columns from the file paths. Book files are not strictly time-ordered: sort by ts_ms.
 """
+import gzip
 import json
 import os
 import re
@@ -257,15 +258,54 @@ class Data:
         chosen = max(before) if before else min(by_date)
         return chosen, by_date[chosen]
 
-    def pairs(self, d):
+    def pairs(self, d, fees="published"):
         """(pairs, where they came from) for day d. Before the first daily snapshot (the legacy Nov 9-12 data),
-        the nearest snapshot is used, else the repository's watchlist.json."""
+        the nearest snapshot is used, else the repository's watchlist.json.
+
+        fees="published" (what the analyses use, Binoy 2026-12-02): each pair's taker fee rates are the venues' own,
+        from the market snapshot taken on or before day d (never a later one, so a fee change never reaches back),
+        keeping the pairs file's rate where the venue's record has none; "where" then also names the snapshot and how
+        many rates came from the file. fees="file": the pairs file's rates as written (the fee check compares them)."""
         chosen, entry = self._nearest(self._ref("pairs", "pairs.json"), d)
-        if entry is not None:
-            with open(self.source.path(entry), encoding="utf-8") as f:
-                return json.load(f)["pairs"], f"ref/pairs/date={chosen}"
-        with open(os.path.join(ROOT, "watchlist.json"), encoding="utf-8") as f:
-            return json.load(f)["pairs"], "watchlist.json"
+        if entry is None:
+            with open(os.path.join(ROOT, "watchlist.json"), encoding="utf-8") as f:
+                return json.load(f)["pairs"], "watchlist.json"
+        with open(self.source.path(entry), encoding="utf-8") as f:
+            pairs = json.load(f)["pairs"]
+        used = f"ref/pairs/date={chosen}"
+        snaps = [x for x in self._ref("markets", "poly.jsonl.gz") if x <= d]
+        if fees != "published" or not snaps:
+            return pairs, used
+        from recorder import refdata
+        snap = max(snaps)
+        kal, poly, series = self.market_records(snap)
+        out, from_file = [], 0
+        for p in pairs:
+            p = dict(p)
+            for venue, rate in refdata.published_rates(p, kal, poly, series).items():
+                if rate is None:
+                    from_file += 1
+                else:
+                    p[f"{venue}_fee_rate"] = rate
+            out.append(p)
+        note = f" ({from_file} of {2 * len(pairs)} from the pairs file)" if from_file else ""
+        return out, f"{used}, fees ref/markets/date={snap}{note}"
+
+    def market_records(self, snap):
+        """({Kalshi ticker: market}, {Polymarket market id: market}, {Kalshi series ticker: series}) from the market
+        snapshot of date snap; empty where a file is missing."""
+        out = []
+        for name, key in (("kalshi.jsonl.gz", "ticker"), ("poly.jsonl.gz", "id"), ("kalshi_series.jsonl.gz", "ticker")):
+            entry = self._ref("markets", name).get(snap)
+            recs = {}
+            if entry is not None:
+                with gzip.open(self.source.path(entry), "rt", encoding="utf-8") as f:
+                    for line in f:
+                        r = json.loads(line)
+                        if r.get(key) is not None:
+                            recs[str(r[key])] = r
+            out.append(recs)
+        return tuple(out)
 
     def markets(self, d):
         """({kalshi ticker: record}, {polymarket market id: record}) from the nearest daily market snapshot to

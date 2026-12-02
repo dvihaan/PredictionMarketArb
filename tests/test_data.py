@@ -115,6 +115,36 @@ class LocalTest(unittest.TestCase):
         self.assertNotEqual(setting("memory_limit"), open_data(self.tmp.name).con.execute(
             "SELECT current_setting('memory_limit')").fetchone()[0])
 
+    def test_pairs_take_the_published_fee_rates(self):
+        """The analyses use each day's published taker rates (Binoy, 2026-12-02): the market snapshot on or before the
+        day; the pairs file's rate only where the venue's record has none. The fee check still reads the file."""
+        import gzip
+        gz = lambda rows: gzip.compress("".join(json.dumps(r) + "\n" for r in rows).encode())  # noqa: E731
+        store = LocalStore(self.tmp.name)
+        pairs = [{"pair_id": "A", "kalshi_ticker": "KXA-1", "poly_market_id": "11", "kalshi_fee_rate": 0.07,
+                  "poly_fee_rate": 0.05},
+                 {"pair_id": "B", "kalshi_ticker": "KXB-1", "poly_market_id": "22", "kalshi_fee_rate": 0.07,
+                  "poly_fee_rate": 0.04}]
+        for d, poly_rate in (("2026-11-20", 0.05), ("2026-11-21", 0.01)):
+            store.write(f"ref/pairs/date={d}/pairs.json", json.dumps({"pairs": pairs}).encode())
+            store.write(f"ref/markets/date={d}/kalshi.jsonl.gz", gz([{"ticker": "KXA-1", "event_ticker": "KXA-26"},
+                                                                       {"ticker": "KXB-1", "event_ticker": "KXB-26"}]))
+            store.write(f"ref/markets/date={d}/kalshi_series.jsonl.gz",
+                        gz([{"ticker": "KXA", "fee_type": "quadratic", "fee_multiplier": 0.5}]))     # no KXB series
+            store.write(f"ref/markets/date={d}/poly.jsonl.gz",
+                        gz([{"id": "11", "feesEnabled": True, "feeSchedule": {"rate": poly_rate, "exponent": 1}},
+                            {"id": "22", "error": "HTTPError: 500"}]))
+        write_manifest(store)
+        data = open_data(self.tmp.name)
+        rates = lambda d, **kw: {p["pair_id"]: (p["kalshi_fee_rate"], p["poly_fee_rate"])  # noqa: E731
+                                 for p in data.pairs(d, **kw)[0]}
+        self.assertEqual(rates("2026-11-20"), {"A": (0.035, 0.05), "B": (0.07, 0.04)})
+        self.assertEqual(rates("2026-11-22"), {"A": (0.035, 0.01), "B": (0.07, 0.04)})
+        self.assertEqual(data.pairs("2026-11-21")[1],
+                         "ref/pairs/date=2026-11-21, fees ref/markets/date=2026-11-21 (2 of 4 from the pairs file)")
+        self.assertEqual(rates("2026-11-21", fees="file"), {"A": (0.07, 0.05), "B": (0.07, 0.04)})
+        self.assertEqual(data.pairs("2026-11-18")[1], "ref/pairs/date=2026-11-17")   # no snapshot yet: the file's
+
     def test_pairs_fall_back_to_watchlist(self):
         empty = tempfile.TemporaryDirectory()
         try:

@@ -1,7 +1,8 @@
 """Compare the pairs file's fee rates with what the venues publish (docs/TAKER_REVIEW.md, D2).
 
-The analysis uses the per-pair rates from the pairs file (Binoy's decision). This check flags where those differ
-from the venues' own published settings, so a stale or mistyped rate gets noticed:
+Since 2026-12-02 the analyses use the venues' published taker rates from each day's market snapshot (Binoy's
+decision, after Polymarket changed most rates on 2026-11-21), with the pairs file's rate as the fallback where a venue
+publishes none (analysis/data.py, Data.pairs). This check shows where the pairs file differs from the venues:
   Polymarket: market record feesEnabled and feeSchedule.rate (taker) vs poly_fee_rate
               (maker rebates are left out of the analysis, Binoy 2026-11-17, so feeSchedule.rebateRate isn't checked)
   Kalshi:     series record fee_type / fee_multiplier; the standard quadratic taker fee is
@@ -10,18 +11,15 @@ from the venues' own published settings, so a stale or mistyped rate gets notice
     python -m analysis.run fee-check --date 2026-11-18          # from the stored daily snapshot
     python -m analysis.run fee-check --live                     # fetch the venues' records now
 """
-import gzip
-import json
+from recorder import refdata
 
-KALSHI_BASE_RATE = 0.07
 TOL = 1e-9
 
 
 def _published(data, d, live):
     if live:
         import requests
-        from recorder import refdata
-        pairs, _ = data.pairs(d)
+        pairs, _ = data.pairs(d, fees="file")
         s = requests.Session()
         poly = {str(p["poly_market_id"]): refdata.fetch_market(s, refdata.GAMMA_MARKET, str(p["poly_market_id"]))
                 for p in pairs}
@@ -31,21 +29,13 @@ def _published(data, d, live):
             rec = refdata.fetch_market(s, refdata.KALSHI_SERIES, st)
             series[st] = rec.get("series", rec)
         return kal, poly, series
-    kal, poly = data.markets(d)
-    series = {}
-    _, entry = data._nearest(data._ref("markets", "kalshi_series.jsonl.gz"), d)
-    if entry is not None:
-        with gzip.open(data.source.path(entry), "rt", encoding="utf-8") as f:
-            for line in f:
-                r = json.loads(line)
-                if r.get("ticker"):
-                    series[r["ticker"]] = r
-    return kal, poly, series
+    snap, _ = data._nearest(data._ref("markets", "poly.jsonl.gz"), d)
+    return data.market_records(snap) if snap else ({}, {}, {})
 
 
 def check(data, d, live=False):
     """[{pair_id, venue, item, pairs_file, published, ok}] for every pair and checked fee item."""
-    pairs, _ = data.pairs(d)
+    pairs, _ = data.pairs(d, fees="file")
     kal, poly, series = _published(data, d, live)
     out = []
 
@@ -54,18 +44,11 @@ def check(data, d, live=False):
         out.append(dict(pair_id=pid, venue=venue, item=item, pairs_file=mine, published=theirs, ok=ok))
 
     for p in pairs:
-        pm = poly.get(str(p.get("poly_market_id"))) or {}
-        sched = pm.get("feeSchedule") or {}
-        enabled = pm.get("feesEnabled")
-        add(p["pair_id"], "poly", "taker fee rate", p.get("poly_fee_rate"),
-            None if enabled is None else (sched.get("rate") if enabled else 0.0))
-        km = kal.get(p["kalshi_ticker"]) or {}
-        sr = series.get((km.get("event_ticker") or "").split("-")[0]) or {}
-        expected = None
-        if sr.get("fee_type") == "quadratic" and sr.get("fee_multiplier") is not None:
-            expected = round(KALSHI_BASE_RATE * float(sr["fee_multiplier"]), 6)
+        rates = refdata.published_rates(p, kal, poly, series)
+        add(p["pair_id"], "poly", "taker fee rate", p.get("poly_fee_rate"), rates["poly"])
+        sr = series.get((((kal.get(p["kalshi_ticker"]) or {}).get("event_ticker")) or "").split("-")[0]) or {}
         add(p["pair_id"], "kalshi", f"taker fee rate ({sr.get('fee_type', 'series not found')})",
-            p.get("kalshi_fee_rate"), expected)
+            p.get("kalshi_fee_rate"), rates["kalshi"])
     return out
 
 

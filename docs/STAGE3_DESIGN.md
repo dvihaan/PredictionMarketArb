@@ -25,7 +25,7 @@ short-lived or stale quotes.
 | Maker simulation | **Improve now**, as a new model next to the unchanged `maker.py` (kept as the "legacy" mode) |
 | Maker improvements | Queue tracking; hedge latency; markouts; position caps (rebates and liquidity rewards dropped, 2026-11-17) |
 | Research additions | Latency sensitivity; gap time series; lead-lag and stale quotes; daily report page |
-| Fees | Per-pair rates from that day's pairs file (no separate schedule) |
+| Fees | Per-pair rates from that day's pairs file (no separate schedule). **Changed 2026-12-02 (Binoy):** each day's published taker rates from the venues' records, the pairs file as fallback (TASKS.md decisions log) |
 
 ## 3. Architecture
 

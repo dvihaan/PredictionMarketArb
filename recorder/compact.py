@@ -633,11 +633,11 @@ def main(argv=None):
     if args.pairs:
         from recorder import refdata
         today = datetime.now(timezone.utc).date().isoformat()
-        n_pairs, n_k, n_p, errors, tbill = refdata.snapshot(store, today, args.pairs, args.region)
+        n_pairs, n_k, n_p, errors, tbill, fees = refdata.snapshot(store, today, args.pairs, args.region)
         rate = (f"T-bill {tbill['yield_pct']}% ({tbill['rate_date']})" if tbill
                 else "T-bill rate NOT fetched (analysis falls back to the latest stored rate)")
         print(f"reference data {today}: {n_pairs} pairs, {n_k} Kalshi and {n_p} Polymarket markets, "
-              f"{errors} fetch errors, {rate}", flush=True)
+              f"{errors} fetch errors, {rate}\n  {fees}", flush=True)
     conditions, refetch_failed, processed = None, [], []
     if args.refetch_poly:
         from recorder import pairs as pairs_mod
