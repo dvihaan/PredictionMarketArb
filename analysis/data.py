@@ -21,6 +21,7 @@ each with venue/date columns from the file paths. Book files are not strictly ti
 import json
 import os
 import re
+import tempfile
 import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -91,10 +92,7 @@ class CachedSource:
             return local
         data = self._get(key)
         os.makedirs(os.path.dirname(local), exist_ok=True)
-        tmp = local + ".tmp"
-        with open(tmp, "wb") as f:
-            f.write(data)
-        os.replace(tmp, local)
+        _write_whole(local, data)
         self.index[key] = stamp
         self.downloaded += 1
         self._save_index()
@@ -113,10 +111,22 @@ class CachedSource:
 
     def _save_index(self):
         os.makedirs(self.cache_dir, exist_ok=True)
-        tmp = self.index_path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(self.index, f)
-        os.replace(tmp, self.index_path)
+        _write_whole(self.index_path, json.dumps(self.index).encode())
+
+
+def _write_whole(path, data):
+    """Write through a temporary file of this call's own, so a reader never sees half a file. Own, not path + ".tmp":
+    the analyses on a job machine share the cache and start together, and two fetching the same file at once renamed
+    each other's temporary file away (the Nov 30 nightly). Last rename wins; both wrote the same bytes."""
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=os.path.basename(path) + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
 
 
 class HttpsSource(CachedSource):

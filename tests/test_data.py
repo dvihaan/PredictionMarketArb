@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -19,7 +20,7 @@ import pyarrow.parquet as pq
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from analysis.data import open_data  # noqa: E402
+from analysis.data import CachedSource, open_data  # noqa: E402
 from recorder.compact import write_manifest  # noqa: E402
 from recorder.store import LocalStore  # noqa: E402
 
@@ -176,6 +177,34 @@ class HttpsCacheTest(unittest.TestCase):
     def test_wrong_password_fails(self):
         with self.assertRaises(Exception):
             open_data(self.url, "wrong", cache_dir=self.cache)
+
+
+class SharedCacheTest(unittest.TestCase):
+    """The analyses on a job machine share one cache directory and start together, so two of them can fetch the same
+    file at once (the Nov 30 nightly: maker-baseline and maker-live l250 failed renaming pairs.json.tmp)."""
+
+    class Source(CachedSource):
+        def _get(self, key):
+            return b'{"pairs": []}'
+
+    def test_two_analyses_fetching_the_same_file_at_once(self):
+        entry = {"key": "ref/pairs/date=2026-11-29/pairs.json", "bytes": 13, "modified": "2026-11-30T00:31:00Z"}
+        real_replace = os.replace
+        for n in (1, 2):        # the other analysis fetches the file while we rename the file (1), then the index (2)
+            with self.subTest(rename=n), tempfile.TemporaryDirectory() as cache:
+                a, b = self.Source(cache), self.Source(cache)
+                calls = []
+
+                def replace(src, dst):
+                    calls.append(dst)
+                    if len(calls) == n:
+                        b.path(entry)
+                    real_replace(src, dst)
+                with mock.patch("analysis.data.os.replace", side_effect=replace):
+                    local = a.path(entry)
+                with open(local, "rb") as f:
+                    self.assertEqual(f.read(), b'{"pairs": []}')
+                self.assertEqual([f for _, _, fs in os.walk(cache) for f in fs if f.endswith(".tmp")], [])
 
 
 if __name__ == "__main__":
