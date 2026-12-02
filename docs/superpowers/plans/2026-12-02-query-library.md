@@ -98,16 +98,18 @@ minutes AS (SELECT a.d + 10 * b.d + 100 * c.d + 1000 * e.d AS m FROM digits a, d
   - `class FillError(ValueError)` (message names the filter's label)
   - `parse(text: str, path: str = "") -> Query`; `load(qid: str, folder: str = QUERIES_DIR) -> Query` (`"q01"` or the
     full stem); `load_all(folder: str = QUERIES_DIR) -> list[Query]` (sorted by id)
-  - `resolve_defaults(query: Query, last_date: str) -> dict[str, str]`
+  - `resolve_defaults(query: Query, last_date: str, first_date: str | None = None) -> dict[str, str]` (date
+    defaults clamped to `first_date` when given, so "the last 7 days" on less data means all of it)
   - `fill(query: Query, values: dict[str, str], dates: tuple[str, str], pairs: set[str] = frozenset(),
     families: set[str] = frozenset()) -> str` (the filled body; `dates` = first and last day with results)
 
 Header grammar (the page's JavaScript parser in 3.I must match it):
 - Line 1: `-- Q<id>. <title>`; `title` keeps everything after `-- `.
 - `-- <key>: <value>` for `asks`, `why`, `row`, `data`, `caveats`, `engines`. A following line `--` + at least two
-  spaces continues the previous value (joined with one space).
+  spaces continues the previous value (joined with one space). Any other `--` line inside the header is an error.
 - `-- param <name>: <type> | <label> | default: <value>`; types `date`, `number(<lo>, <hi>)`, `choice(<a>, <b>, …)`,
-  `pair`, `family`, `text`. An empty default makes the filter required.
+  `pair`, `family`, `text`. An empty default makes the filter required, except for `text`, whose empty default is the
+  empty string (Q10's search matches everything when empty).
 - The header ends at the first line that does not start with `--`; the body is the rest, stripped of surrounding blank
   lines.
 
@@ -154,7 +156,8 @@ other than numbers are rendered as `'…'`. Unknown names in `values` and missin
     files at all gets no view
   - `data_dates(data) -> tuple[str, str]` (first and last `daily_quality` date); `pair_ids(con) -> set[str]`;
     `families(con) -> set[str]`
-  - `run(query: Query, values: dict[str, str], data, con=None) -> tuple[list[str], list[tuple]]` (resolve defaults, fill
+  - `run(query: Query, values: dict[str, str], data, con=None) -> tuple[list[str], list[tuple]]` (resolve defaults with
+    both `data_dates`, so date defaults clamp to the first day; fill
     with the data's dates, pairs and families, build views for the filled `from`/`to`, execute)
   - `lint(query: Query) -> list[str]` (problems; empty when clean): the forbidden syntax of the Global Constraints
     (searched with `--` comments removed), a missing `date BETWEEN {{from}} AND {{to}}`, no final `ORDER BY`, a body not
