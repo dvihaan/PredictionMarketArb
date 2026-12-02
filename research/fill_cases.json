@@ -1,0 +1,849 @@
+[
+  {
+    "name": "full header; defaults give from = last - 6, to = last, switchable filters 'all'",
+    "query": "-- Q9. Shared cases\n-- asks: What is the gap?\n-- why: The base rate.\n-- row: one pair\n-- data: pair_quotes\n-- caveats: Best prices only,\n--   so the size can be small.\n-- engines: both\n-- param from: date | From date | default: last - 6\n-- param to: date | To date | default: last\n-- param min_gap_c: number(0, 100) | Minimum gap (¢) | default: 0\n-- param rule_status: choice(all, read-close, template-read) | Rule status | default: all\n-- param pair: pair | Pair | default: all\n-- param family: family | Family | default: all\n-- param search: text | Name contains | default:\n\nSELECT q.pair_id FROM pair_quotes q\nWHERE q.date BETWEEN {{from}} AND {{to}} AND q.gap_c >= {{min_gap_c}}\n  AND ({{rule_status}} = 'all' OR q.rule_status = {{rule_status}})\n  AND ({{pair}} = 'all' OR q.pair_id = {{pair}})\n  AND ({{family}} = 'all' OR q.family = {{family}})\n  AND ({{search}} = '' OR q.name LIKE '%' || {{search}} || '%')\nORDER BY q.pair_id\n",
+    "values": {
+      "search": "x"
+    },
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "expected": "SELECT q.pair_id FROM pair_quotes q\nWHERE q.date BETWEEN '2026-11-24' AND '2026-11-30' AND q.gap_c >= 0\n  AND ('all' = 'all' OR q.rule_status = 'all')\n  AND ('all' = 'all' OR q.pair_id = 'all')\n  AND ('all' = 'all' OR q.family = 'all')\n  AND ('x' = '' OR q.name LIKE '%' || 'x' || '%')\nORDER BY q.pair_id"
+  },
+  {
+    "name": "full header; every filter given",
+    "query": "-- Q9. Shared cases\n-- asks: What is the gap?\n-- why: The base rate.\n-- row: one pair\n-- data: pair_quotes\n-- caveats: Best prices only,\n--   so the size can be small.\n-- engines: both\n-- param from: date | From date | default: last - 6\n-- param to: date | To date | default: last\n-- param min_gap_c: number(0, 100) | Minimum gap (¢) | default: 0\n-- param rule_status: choice(all, read-close, template-read) | Rule status | default: all\n-- param pair: pair | Pair | default: all\n-- param family: family | Family | default: all\n-- param search: text | Name contains | default:\n\nSELECT q.pair_id FROM pair_quotes q\nWHERE q.date BETWEEN {{from}} AND {{to}} AND q.gap_c >= {{min_gap_c}}\n  AND ({{rule_status}} = 'all' OR q.rule_status = {{rule_status}})\n  AND ({{pair}} = 'all' OR q.pair_id = {{pair}})\n  AND ({{family}} = 'all' OR q.family = {{family}})\n  AND ({{search}} = '' OR q.name LIKE '%' || {{search}} || '%')\nORDER BY q.pair_id\n",
+    "values": {
+      "from": "2026-11-21",
+      "to": "2026-11-23",
+      "min_gap_c": "0.5",
+      "rule_status": "read-close",
+      "pair": "B-1",
+      "family": "nba",
+      "search": "O'Brien"
+    },
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "expected": "SELECT q.pair_id FROM pair_quotes q\nWHERE q.date BETWEEN '2026-11-21' AND '2026-11-23' AND q.gap_c >= 0.5\n  AND ('read-close' = 'all' OR q.rule_status = 'read-close')\n  AND ('B-1' = 'all' OR q.pair_id = 'B-1')\n  AND ('nba' = 'all' OR q.family = 'nba')\n  AND ('O''Brien' = '' OR q.name LIKE '%' || 'O''Brien' || '%')\nORDER BY q.pair_id"
+  },
+  {
+    "name": "date: first and last day with results",
+    "query": "-- Q9. Dates\n-- param from: date | From date | default: last - 6\n-- param to: date | To date | default: last\nSELECT {{from}}, {{to}}",
+    "values": {
+      "from": "2026-11-20",
+      "to": "2026-11-30"
+    },
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "expected": "SELECT '2026-11-20', '2026-11-30'"
+  },
+  {
+    "name": "date: the same day for from and to",
+    "query": "-- Q9. Dates\n-- param from: date | From date | default: last - 6\n-- param to: date | To date | default: last\nSELECT {{from}}, {{to}}",
+    "values": {
+      "from": "2026-11-25",
+      "to": "2026-11-25"
+    },
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "expected": "SELECT '2026-11-25', '2026-11-25'"
+  },
+  {
+    "name": "date: defaults last - 6 and last",
+    "query": "-- Q9. Dates\n-- param from: date | From date | default: last - 6\n-- param to: date | To date | default: last\nSELECT {{from}}, {{to}}",
+    "values": {},
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "expected": "SELECT '2026-11-24', '2026-11-30'"
+  },
+  {
+    "name": "date: last - N crosses a month boundary, blank lines and comments in the body are kept",
+    "query": "-- Q9. Long default\n-- param from: date | From date | default: last - 40\n-- param to: date | To date | default: last\n\n\nSELECT {{from}}, {{to}}\n-- a comment inside the body\n\nFROM t\n\n",
+    "values": {},
+    "dates": [
+      "2026-09-01",
+      "2026-12-02"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "expected": "SELECT '2026-10-23', '2026-12-02'\n-- a comment inside the body\n\nFROM t"
+  },
+  {
+    "name": "number: whole",
+    "query": "-- Q9. Number\n-- param n: number(0, 100) | Minimum gap (¢) | default: 0\nSELECT {{n}}",
+    "values": {
+      "n": "1"
+    },
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "expected": "SELECT 1"
+  },
+  {
+    "name": "number: whole, written with a decimal point",
+    "query": "-- Q9. Number\n-- param n: number(0, 100) | Minimum gap (¢) | default: 0\nSELECT {{n}}",
+    "values": {
+      "n": "1.0"
+    },
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "expected": "SELECT 1"
+  },
+  {
+    "name": "number: fraction",
+    "query": "-- Q9. Number\n-- param n: number(0, 100) | Minimum gap (¢) | default: 0\nSELECT {{n}}",
+    "values": {
+      "n": "0.5"
+    },
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "expected": "SELECT 0.5"
+  },
+  {
+    "name": "number: trailing zero dropped",
+    "query": "-- Q9. Number\n-- param n: number(0, 100) | Minimum gap (¢) | default: 0\nSELECT {{n}}",
+    "values": {
+      "n": "2.50"
+    },
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "expected": "SELECT 2.5"
+  },
+  {
+    "name": "number: both ends of the range",
+    "query": "-- Q9. Number\n-- param n: number(0, 100) | Minimum gap (¢) | default: 0\nSELECT {{n}}",
+    "values": {
+      "n": "100"
+    },
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "expected": "SELECT 100"
+  },
+  {
+    "name": "number: default",
+    "query": "-- Q9. Number\n-- param n: number(0, 100) | Minimum gap (¢) | default: 0\nSELECT {{n}}",
+    "values": {},
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "expected": "SELECT 0"
+  },
+  {
+    "name": "choice",
+    "query": "-- Q9. Choice\n-- param s: choice(all, read-close, template-read) | Rule status | default: all\nSELECT {{s}}",
+    "values": {
+      "s": "template-read"
+    },
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "expected": "SELECT 'template-read'"
+  },
+  {
+    "name": "choice: default",
+    "query": "-- Q9. Choice\n-- param s: choice(all, read-close, template-read) | Rule status | default: all\nSELECT {{s}}",
+    "values": {},
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "expected": "SELECT 'all'"
+  },
+  {
+    "name": "pair and family in the given sets",
+    "query": "-- Q9. Pair and family\n-- param p: pair | Pair | default: all\n-- param f: family | Family | default: all\nSELECT {{p}}, {{f}}",
+    "values": {
+      "p": "KXTIME-26-ZOH",
+      "f": "oscars"
+    },
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "expected": "SELECT 'KXTIME-26-ZOH', 'oscars'"
+  },
+  {
+    "name": "pair and family: all",
+    "query": "-- Q9. Pair and family\n-- param p: pair | Pair | default: all\n-- param f: family | Family | default: all\nSELECT {{p}}, {{f}}",
+    "values": {
+      "p": "all",
+      "f": "all"
+    },
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "expected": "SELECT 'all', 'all'"
+  },
+  {
+    "name": "pair and family: defaults",
+    "query": "-- Q9. Pair and family\n-- param p: pair | Pair | default: all\n-- param f: family | Family | default: all\nSELECT {{p}}, {{f}}",
+    "values": {},
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "expected": "SELECT 'all', 'all'"
+  },
+  {
+    "name": "pair and family: nothing is known but 'all' still passes",
+    "query": "-- Q9. Pair and family\n-- param p: pair | Pair | default: all\n-- param f: family | Family | default: all\nSELECT {{p}}, {{f}}",
+    "values": {
+      "p": "all",
+      "f": "all"
+    },
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [],
+    "families": [],
+    "expected": "SELECT 'all', 'all'"
+  },
+  {
+    "name": "text: single quote doubled",
+    "query": "-- Q9. Text\n-- param t: text | Name contains | default:\nSELECT {{t}}",
+    "values": {
+      "t": "O'Brien"
+    },
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "expected": "SELECT 'O''Brien'"
+  },
+  {
+    "name": "text: something that looks like a blank, a comment and a pattern stays as it is",
+    "query": "-- Q9. Text\n-- param t: text | Name contains | default:\nSELECT {{t}}",
+    "values": {
+      "t": "a -- b {{t}} 100%"
+    },
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "expected": "SELECT 'a -- b {{t}} 100%'"
+  },
+  {
+    "name": "text: non-ASCII characters",
+    "query": "-- Q9. Text\n-- param t: text | Name contains | default:\nSELECT {{t}}",
+    "values": {
+      "t": "Zoë ¢"
+    },
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "expected": "SELECT 'Zoë ¢'"
+  },
+  {
+    "name": "every occurrence of a blank is replaced",
+    "query": "-- Q9. Number\n-- param n: number(0, 100) | Minimum gap (¢) | default: 0\nSELECT {{n}}, {{n}} + {{n}}",
+    "values": {
+      "n": "3"
+    },
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "expected": "SELECT 3, 3 + 3"
+  },
+  {
+    "name": "date: not a real day",
+    "query": "-- Q9. Dates\n-- param from: date | From date | default: last - 6\n-- param to: date | To date | default: last\nSELECT {{from}}, {{to}}",
+    "values": {
+      "from": "2026-02-30"
+    },
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "error": "From date"
+  },
+  {
+    "name": "date: month out of range",
+    "query": "-- Q9. Dates\n-- param from: date | From date | default: last - 6\n-- param to: date | To date | default: last\nSELECT {{from}}, {{to}}",
+    "values": {
+      "from": "2026-13-01"
+    },
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "error": "From date"
+  },
+  {
+    "name": "date: no zero padding",
+    "query": "-- Q9. Dates\n-- param from: date | From date | default: last - 6\n-- param to: date | To date | default: last\nSELECT {{from}}, {{to}}",
+    "values": {
+      "from": "2026-11-5"
+    },
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "error": "From date"
+  },
+  {
+    "name": "date: no dashes",
+    "query": "-- Q9. Dates\n-- param from: date | From date | default: last - 6\n-- param to: date | To date | default: last\nSELECT {{from}}, {{to}}",
+    "values": {
+      "from": "20261125"
+    },
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "error": "From date"
+  },
+  {
+    "name": "date: before the first day with results",
+    "query": "-- Q9. Dates\n-- param from: date | From date | default: last - 6\n-- param to: date | To date | default: last\nSELECT {{from}}, {{to}}",
+    "values": {
+      "from": "2026-11-19"
+    },
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "error": "From date"
+  },
+  {
+    "name": "date: after the last day with results",
+    "query": "-- Q9. Dates\n-- param from: date | From date | default: last - 6\n-- param to: date | To date | default: last\nSELECT {{from}}, {{to}}",
+    "values": {
+      "to": "2026-12-01"
+    },
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "error": "To date"
+  },
+  {
+    "name": "date: from after to",
+    "query": "-- Q9. Dates\n-- param from: date | From date | default: last - 6\n-- param to: date | To date | default: last\nSELECT {{from}}, {{to}}",
+    "values": {
+      "from": "2026-11-29",
+      "to": "2026-11-28"
+    },
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "error": "From date"
+  },
+  {
+    "name": "number: above its range",
+    "query": "-- Q9. Number\n-- param n: number(0, 100) | Minimum gap (¢) | default: 0\nSELECT {{n}}",
+    "values": {
+      "n": "101"
+    },
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "error": "Minimum gap (¢)"
+  },
+  {
+    "name": "number: below its range",
+    "query": "-- Q9. Number\n-- param n: number(0, 100) | Minimum gap (¢) | default: 0\nSELECT {{n}}",
+    "values": {
+      "n": "-1"
+    },
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "error": "Minimum gap (¢)"
+  },
+  {
+    "name": "number: text",
+    "query": "-- Q9. Number\n-- param n: number(0, 100) | Minimum gap (¢) | default: 0\nSELECT {{n}}",
+    "values": {
+      "n": "abc"
+    },
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "error": "Minimum gap (¢)"
+  },
+  {
+    "name": "number: empty",
+    "query": "-- Q9. Number\n-- param n: number(0, 100) | Minimum gap (¢) | default: 0\nSELECT {{n}}",
+    "values": {
+      "n": ""
+    },
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "error": "Minimum gap (¢)"
+  },
+  {
+    "name": "choice: not listed",
+    "query": "-- Q9. Choice\n-- param s: choice(all, read-close, template-read) | Rule status | default: all\nSELECT {{s}}",
+    "values": {
+      "s": "maybe"
+    },
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "error": "Rule status"
+  },
+  {
+    "name": "choice: other letter case",
+    "query": "-- Q9. Choice\n-- param s: choice(all, read-close, template-read) | Rule status | default: all\nSELECT {{s}}",
+    "values": {
+      "s": "Read-Close"
+    },
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "error": "Rule status"
+  },
+  {
+    "name": "pair: not in the given set",
+    "query": "-- Q9. Pair and family\n-- param p: pair | Pair | default: all\n-- param f: family | Family | default: all\nSELECT {{p}}, {{f}}",
+    "values": {
+      "p": "NOPE"
+    },
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "error": "Pair"
+  },
+  {
+    "name": "pair: a family is not a pair",
+    "query": "-- Q9. Pair and family\n-- param p: pair | Pair | default: all\n-- param f: family | Family | default: all\nSELECT {{p}}, {{f}}",
+    "values": {
+      "p": "oscars"
+    },
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "error": "Pair"
+  },
+  {
+    "name": "pair: nothing is known",
+    "query": "-- Q9. Pair and family\n-- param p: pair | Pair | default: all\n-- param f: family | Family | default: all\nSELECT {{p}}, {{f}}",
+    "values": {
+      "p": "B-1"
+    },
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [],
+    "families": [],
+    "error": "Pair"
+  },
+  {
+    "name": "family: not in the given set",
+    "query": "-- Q9. Pair and family\n-- param p: pair | Pair | default: all\n-- param f: family | Family | default: all\nSELECT {{p}}, {{f}}",
+    "values": {
+      "f": "NOPE"
+    },
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "error": "Family"
+  },
+  {
+    "name": "text: semicolon",
+    "query": "-- Q9. Text\n-- param t: text | Name contains | default:\nSELECT {{t}}",
+    "values": {
+      "t": "a;b"
+    },
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "error": "Name contains"
+  },
+  {
+    "name": "required value missing",
+    "query": "-- Q9. Text\n-- param t: text | Name contains | default:\nSELECT {{t}}",
+    "values": {},
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "error": "Name contains"
+  },
+  {
+    "name": "unknown name in the values",
+    "query": "-- Q9. Text\n-- param t: text | Name contains | default:\nSELECT {{t}}",
+    "values": {
+      "t": "x",
+      "zzz": "1"
+    },
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "error": "zzz"
+  },
+  {
+    "name": "blank without a param",
+    "query": "-- Q9. No param\nSELECT {{nope}}",
+    "values": {},
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "error": "nope"
+  }
+]
