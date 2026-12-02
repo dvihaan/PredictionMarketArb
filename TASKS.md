@@ -318,7 +318,7 @@ Each stage gets a short design for Binoy's approval and is checked before the ne
   - **risk: memory.** Server (2026-11-28): 910 MB total, ~520 MB available, 445 MB of swap in use; the live maker model peaked at 1.5 GB on the laptop for two days; 3.F's seeded one-day run peaks at 468–507 MB on the laptop with the 200 MB DuckDB cap. Measure on the server; if it doesn't fit, bring options to Binoy (decision of 2026-11-17)
   - write each output file under a temporary name and rename it when complete, and publish only after a successful run (3.F review: an interrupted run can leave a partial file)
   - run each day only once it is complete (after midnight UTC), so the next day never seeds from a partial day
-- [~] 3.H Query library. **Design drafted 2026-12-02, awaiting Binoy's review:** [docs/RESEARCH_PAGE_DESIGN.md](docs/RESEARCH_PAGE_DESIGN.md) §5 (Q6 definition A chosen by Binoy; builder check done)
+- [~] 3.H Query library. **Design approved 2026-12-02:** [docs/RESEARCH_PAGE_DESIGN.md](docs/RESEARCH_PAGE_DESIGN.md) §5 (Q6 definition A chosen by Binoy; builder check done)
   - the 10 research questions as SQL, each with: question, why it matters, what one row is, columns, filters (parameters), caveats, engines
   - one version per engine where the SQL differs (e.g. DuckDB-only `ASOF JOIN`/`QUALIFY`, time conversion, percentiles); an automatic check that both engines return the same result on the same days
   - numbers rounded in the SQL so both engines display the same values
@@ -575,6 +575,7 @@ Goal: a **separate agent** that periodically compares Kalshi and Polymarket and 
 | 2026-11-30 | Episodes: a `continues` piece (open at the previous midnight) has `actionable` empty, like polling-era days: its start is a day boundary, not a moment a trader reacted to (option b; rejected: leave as computed, or false) | Binoy |
 | 2026-12-02 | Fees: the analyses use each day's **published** taker rates from the venues' own records (daily market snapshot), the pairs file's rate only where a venue publishes none; replaces 2026-11-17's "pairs file only" after Polymarket changed most rates on 2026-11-21 unnoticed. Then rebuild Nov 21 onward, before 3.H | Binoy |
 | 2026-12-02 | 3.H design from docs/RESEARCH_QUESTIONS.md as it stands (Binoy and Vihaan reviewed the questions) | Binoy |
+| 2026-12-02 | 3.H design approved (design §5): `.sql` library with headers and `{{blank}}` filters, one text for both engines, Q6 definition A, Q3 one row per opportunity, exact medians, suspect time and incomplete days left out by default, Athena endpoint to a request body in 3.I | Binoy |
 
 ## Open questions
 1. **Recorded data is in git.** `data/books.sqlite` (86 MB) and its `-wal`/`-shm` files are committed. GitHub warns on files over 50 MB and blocks files over 100 MB. Proposal: stop tracking `data/` on this branch (`git rm --cached` + `.gitignore`) after migrating to S3. Purging it from git history is a destructive rewrite; Binoy and Vihaan decide.

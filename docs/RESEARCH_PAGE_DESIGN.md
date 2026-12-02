@@ -398,7 +398,7 @@ lock, so they must not process the same days at once.
 - Recorder machine after the switch: no restart; swap 28 MB (445 MB on 2026-11-28), 476 MB available of 910 MB.
 
 
-## 5. Stage 3.H: query library (draft for Binoy's review, 2026-12-02)
+## 5. Stage 3.H: query library (approved by Binoy, 2026-12-02)
 
 ### 5.1 Why
 
@@ -604,7 +604,7 @@ assistant (3.K), charts (3.M), and the "additional points to explore" in RESEARC
 in SQL mode from the same tables; candidates for the library later). No new tables: if a query proves too slow in the
 browser, a small daily summary table is a later option.
 
-### 5.9 Calls for Binoy to check
+### 5.9 Calls checked by Binoy (approved with the design)
 
 - Q3 returns **one row per opportunity**, not per episode: the question asks for "each opportunity" and the earlier
   numbers (538 episodes → 379 opportunities, 13 actionable) count opportunities. Single episodes are one `SELECT` away in
