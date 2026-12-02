@@ -1,0 +1,347 @@
+"""Tests for the episodes queries of the library (Q3 taker opportunities, Q4 survival by reaction time), on small
+made-up results:
+
+    .venv/bin/python -m unittest tests.test_queries_episodes -v
+
+EpisodeCase is the shared base: a store folder with `daily_quality` for the days 11-20 to 11-24 (all complete) and a
+`pairs` row for pair A on each of them, and the `put()` helper that files episode rows under their day. The chain of
+pair A (direction P_YES+K_NO) built by `chain_a()` is the one the tests are written around:
+
+    11-20  e1 10:00:00 30 s edge_gone, e2 the same second (one opportunity, two episodes); e3 23:00:00 3600 s, midnight
+    11-21  e4 continues, 00:00:00, 86400 s, midnight
+    11-22  e5 continues, 600 s, edge_gone; e6 01:00:00 50 s coverage_gap, e7 01:01:00 20 s (same opportunity as e6)
+    11-24  e8 continues (there is no 11-23 piece); e9 05:00:00 10 s
+"""
+import os
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+from analysis.episodes import _summary_groups  # noqa: E402
+from research.library import lint, load, run  # noqa: E402
+from tests.research_fixtures import Fixture, as_plain, episode, pair, quality  # noqa: E402
+
+D20, D21, D22, D23, D24 = "2026-11-20", "2026-11-21", "2026-11-22", "2026-11-23", "2026-11-24"
+YES_NO, NO_YES = "P_YES+K_NO", "P_NO+K_YES"
+
+Q03_COLUMNS = ["start_utc", "date", "pair_id", "direction", "kalshi_question", "rule_status", "duration_s", "episodes",
+               "days", "profit", "size", "capital_kalshi", "capital_poly", "total_return_pct", "tbill_pct",
+               "excess_pct", "peak_profit", "end_reason", "actionable"]
+Q04_COLUMNS = ["pair_id", "kalshi_question", "rule_status", "opportunities",
+               "known_50ms", "still_50ms_pct", "profit_left_50ms_pct",
+               "known_250ms", "still_250ms_pct", "profit_left_250ms_pct",
+               "known_1s", "still_1s_pct", "profit_left_1s_pct",
+               "known_5s", "still_5s_pct", "profit_left_5s_pct"]
+
+
+def ep(start_utc, duration_s, opp=None, pair_id="A", basket=YES_NO, **changes):
+    """An episode of pair A (direction P_YES+K_NO unless said) starting at `start_utc`. Its opportunity id is built
+    from `opp` (the start of its day's first episode of that opportunity; the episode's own start by default).
+    `actionable` is empty unless given, like a continues piece's. Every other column is empty or false unless given."""
+    fields = dict(pair_id=pair_id, basket=basket, start_utc=start_utc, duration_s=duration_s, actionable=None,
+                  opportunity_id="%s|%s|%s" % (pair_id, basket, opp or start_utc))
+    fields.update(changes)
+    return episode(**fields)
+
+
+def tied(pair_id, key, high, low, high_end="closed", low_end="edge_gone"):
+    """Two episodes of one opportunity in one second that differ only in `key`. The order of a part is start profit,
+    start size, duration, peak profit, each larger first: the `high` one is the part's first, the `low` one its last.
+    The first has capital 111 and ends as `high_end`, the last has capital 222 and ends as `low_end`."""
+    same = dict(pair_id=pair_id, duration_s=30, start_profit=5, start_size=10, peak_profit=7)
+    return [ep("2026-11-20 10:00:00", **{**same, key: high}, start_capital_kalshi=111, end_reason=high_end),
+            ep("2026-11-20 10:00:00", **{**same, key: low}, start_capital_kalshi=222, end_reason=low_end)]
+
+
+def chain_a():
+    """The episodes of the module docstring: five opportunities of pair A, one of them across two midnights."""
+    return [
+        ep("2026-11-20 10:00:00", 30, end_reason="edge_gone", start_profit=5, start_size=100, profit_1k=4, size_1k=80,
+           profit_10k=4.5, size_10k=90, profit_50k=4.9, size_50k=99, peak_profit=7, actionable=True,
+           start_capital_kalshi=100.456, start_capital_poly=200.0, start_total_annualized_pct=12.34, tbill_pct=4.0,
+           start_excess_pct=8.34, profit_50ms=5, profit_250ms=4, profit_1000ms=0, profit_5000ms=0),
+        ep("2026-11-20 10:00:00", 0.1, start_profit=3, start_size=50, peak_profit=3,
+           profit_50ms=3, profit_250ms=3, profit_1000ms=3, profit_5000ms=3),
+        ep("2026-11-20 23:00:00", 3600, end_reason="midnight", start_profit=10, start_size=300, profit_1k=8,
+           size_1k=250, profit_10k=9, size_10k=280, profit_50k=9.5, size_50k=290, peak_profit=12, actionable=False,
+           start_capital_kalshi=500.0, start_capital_poly=600.0, start_total_annualized_pct=7.7, tbill_pct=4.0,
+           start_excess_pct=3.7, profit_50ms=10, profit_250ms=9, profit_1000ms=9, profit_5000ms=1),
+        ep("2026-11-21 00:00:00", 86400, continues=True, end_reason="midnight", start_profit=9, peak_profit=15),
+        ep("2026-11-22 00:00:00", 600, continues=True, end_reason="edge_gone", start_profit=8, peak_profit=6),
+        ep("2026-11-22 01:00:00", 50, end_reason="coverage_gap", start_profit=4, start_size=40, peak_profit=4,
+           actionable=True, profit_50ms=4, profit_250ms=3, profit_1000ms=2),
+        ep("2026-11-22 01:01:00", 20, opp="2026-11-22 01:00:00", end_reason="edge_gone", start_profit=3, start_size=30,
+           peak_profit=9, profit_50ms=1, profit_250ms=1, profit_1000ms=1, profit_5000ms=1),
+        ep("2026-11-24 00:00:00", 100, continues=True, end_reason="edge_gone", start_profit=2, peak_profit=2),
+        ep("2026-11-24 05:00:00", 10, start_profit=6, start_size=60, peak_profit=6, actionable=True,
+           profit_50ms=6),
+    ]
+
+
+class EpisodeCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.fx = Fixture(os.path.join(self.tmp.name, "store"))
+        for day in (D20, D21, D22, D23, D24):
+            self.fx.add("daily_quality", day, [quality(venue="kalshi"), quality(venue="poly")])
+            self.fx.add("pairs", day, [pair(pair_id="A", kalshi_question="Will A?")])
+
+    def put(self, *rows):
+        """File episode rows under the day their start_utc falls on (a list of rows counts as its rows)."""
+        for row in rows:
+            for r in (row if isinstance(row, list) else [row]):
+                self.fx.add("episodes", r["start_utc"][:10], [r])
+
+    def rows(self, qid, columns, **values):
+        """The library query `qid` on the fixture as plain tuples; its column names must be `columns`."""
+        self.fx.finish()
+        got, rows = run(load(qid), values, self.fx.data())
+        self.assertEqual(got, columns)
+        return as_plain(rows)
+
+    def q3(self, **values):
+        values = {"from": D20, "to": D24, "budget": "full", **values}
+        return self.rows("q03", Q03_COLUMNS, **values)
+
+    def q4(self, **values):
+        return self.rows("q04", Q04_COLUMNS, **{"from": D20, "to": D24, **values})
+
+
+class Q03Test(EpisodeCase):
+    def test_header(self):
+        q = load("q03")
+        self.assertEqual(q.title, "Q3. Taker opportunities")
+        self.assertEqual([(p.name, p.kind, p.default) for p in q.params],
+                         [("from", "date", "last - 6"), ("to", "date", "last"), ("pair", "pair", "all"),
+                          ("rule_status", "choice", "all"), ("budget", "choice", "1k"), ("min_profit", "number", "0"),
+                          ("actionable_only", "choice", "no"), ("include_incomplete", "choice", "no")])
+        self.assertEqual(q.params[4].choices, ("full", "1k", "10k", "50k"))
+        self.assertEqual((q.params[5].lo, q.params[5].hi), (0, 1000000))
+        for key in ("asks", "why", "row", "data", "caveats", "engines"):
+            self.assertTrue(q.meta.get(key), key)
+
+    def test_q03_chains(self):
+        self.put(chain_a())
+        rows = self.q3()
+        self.assertEqual([(r[0], r[6], r[7], r[8], r[9], r[18]) for r in rows], [
+            ("2026-11-20 10:00:00", 30.1, 2, 1, 5.0, True),
+            ("2026-11-20 23:00:00", 90600.0, 3, 3, 10.0, False),
+            ("2026-11-22 01:00:00", 70.0, 2, 1, 4.0, True),
+            ("2026-11-24 00:00:00", 100.0, 1, 1, 2.0, None),       # a continues piece with no 11-23 piece before it
+            ("2026-11-24 05:00:00", 10.0, 1, 1, 6.0, True)])
+        # the first opportunity in full: its fields are the first episode's, its totals those of both episodes
+        self.assertEqual(rows[0], ("2026-11-20 10:00:00", D20, "A", YES_NO, "Will A?", "read-close", 30.1, 2, 1, 5.0,
+                                   100.0, 100.46, 200.0, 12.3, 4.0, 8.3, 7.0, "closed", True))
+        # from 11-21 the 11-20 openers are gone, and the 11-21 piece does not become an opportunity of its own
+        self.assertEqual([r[0] for r in self.q3(**{"from": D21})],
+                         ["2026-11-22 01:00:00", "2026-11-24 00:00:00", "2026-11-24 05:00:00"])
+
+    def test_it_counts_opportunities_as_the_episodes_summary_does(self):
+        episodes = chain_a()
+        group, _ = _summary_groups(episodes)
+        counted = {}
+        for e in episodes:
+            counted.setdefault(group[id(e)], []).append(e["start_utc"])
+        self.put(episodes)
+        self.assertEqual([(r[0], r[7]) for r in self.q3()],
+                         sorted((min(starts), len(starts)) for starts in counted.values()))
+
+    def test_the_budget_picks_profit_and_size(self):
+        self.put(chain_a())
+        self.assertEqual([(r[9], r[10]) for r in self.q3(budget="1k")[:2]], [(4.0, 80.0), (8.0, 250.0)])
+        self.assertEqual([(r[9], r[10]) for r in self.q3(budget="10k")[:2]], [(4.5, 90.0), (9.0, 280.0)])
+        self.assertEqual([(r[9], r[10]) for r in self.q3(budget="50k")[:2]], [(4.9, 99.0), (9.5, 290.0)])
+        self.assertEqual([(r[9], r[10]) for r in self.q3(budget="full")[:2]], [(5.0, 100.0), (10.0, 300.0)])
+        # an opportunity with no figure at a budget stays, with an empty profit
+        self.assertEqual([r[9] for r in self.q3(budget="1k")], [4.0, 8.0, None, None, None])
+        # the default budget is $1k
+        self.assertEqual([r[9] for r in self.rows("q03", Q03_COLUMNS, **{"from": D20, "to": D24})],
+                         [4.0, 8.0, None, None, None])
+
+    def test_the_range_filters_the_start_day_only(self):
+        self.put(chain_a())
+        # the opportunity that started on 11-20 keeps its episodes on later days, and shows with them
+        rows = self.q3(to=D20)
+        self.assertEqual([(r[0], r[7], r[8], r[6]) for r in rows],
+                         [("2026-11-20 10:00:00", 2, 1, 30.1), ("2026-11-20 23:00:00", 3, 3, 90600.0)])
+        # one starting on the last day in range keeps an episode after it
+        self.assertEqual([(r[0], r[7]) for r in self.q3(**{"from": D22, "to": D22})], [("2026-11-22 01:00:00", 2)])
+        self.assertEqual(self.q3(**{"from": D21, "to": D21}), [])
+
+    def test_the_last_episode_gives_the_end_reason(self):
+        self.put(chain_a())
+        self.assertEqual([r[17] for r in self.q3()],
+                         ["closed", "edge_gone", "edge_gone", "edge_gone", "closed"])
+
+    def test_peak_profit_is_the_largest_over_the_episodes(self):
+        self.put(chain_a())
+        self.assertEqual([r[16] for r in self.q3()], [7.0, 15.0, 9.0, 2.0, 6.0])
+
+    def test_q03_incomplete_day(self):
+        self.put(chain_a())
+        self.fx.add("daily_quality", D22, [quality(venue="poly", complete=False, incomplete_reason="refetch failed")])
+        # the opportunity that started on the flagged day is left out; the 11-20 one that runs through it stays
+        rows = self.q3()
+        self.assertEqual([r[0] for r in rows],
+                         ["2026-11-20 10:00:00", "2026-11-20 23:00:00", "2026-11-24 00:00:00", "2026-11-24 05:00:00"])
+        self.assertEqual(rows[1][8], 3)
+        self.assertEqual(len(self.q3(include_incomplete="yes")), 5)
+
+    def test_the_chain_is_built_before_the_range_is_applied(self):
+        self.put(chain_a())
+        # from 11-22 the 11-22 continues piece must still join the 11-21 one, not start an opportunity
+        self.assertEqual([r[0] for r in self.q3(**{"from": D22})],
+                         ["2026-11-22 01:00:00", "2026-11-24 00:00:00", "2026-11-24 05:00:00"])
+        # and a flagged 11-21 does not break the chain
+        self.fx.add("daily_quality", D21, [quality(venue="poly", complete=False)])
+        self.assertEqual([r[0] for r in self.q3()][:2], ["2026-11-20 10:00:00", "2026-11-20 23:00:00"])
+
+    def test_min_profit_applies_at_the_chosen_budget(self):
+        self.put(chain_a())
+        self.assertEqual([r[0] for r in self.q3(min_profit=5)],
+                         ["2026-11-20 10:00:00", "2026-11-20 23:00:00", "2026-11-24 05:00:00"])     # start 5, 10, 6
+        self.assertEqual([r[0] for r in self.q3(min_profit=5.5)],
+                         ["2026-11-20 23:00:00", "2026-11-24 05:00:00"])
+        self.assertEqual([r[0] for r in self.q3(budget="1k", min_profit=5)], ["2026-11-20 23:00:00"])     # 4 and 8
+        self.assertEqual(len(self.q3(budget="1k", min_profit=0)), 5)          # an empty profit passes a minimum of 0
+
+    def test_actionable_only(self):
+        self.put(chain_a())
+        self.assertEqual([r[0] for r in self.q3(actionable_only="yes")],
+                         ["2026-11-20 10:00:00", "2026-11-22 01:00:00", "2026-11-24 05:00:00"])
+        self.assertEqual(len(self.q3(actionable_only="no")), 5)
+
+    def test_pair_and_rule_status_filters(self):
+        self.put(chain_a())
+        for day in (D20, D24):
+            self.fx.add("pairs", day, [pair(pair_id="B", kalshi_question="Will B?", rule_status="template-read")])
+        self.put(ep("2026-11-20 12:00:00", 5, pair_id="B", start_profit=1, actionable=False),
+                 ep("2026-11-24 12:00:00", 5, pair_id="B", start_profit=2, actionable=False))
+        self.assertEqual({r[2] for r in self.q3()}, {"A", "B"})
+        self.assertEqual([(r[2], r[4], r[5]) for r in self.q3(pair="B")],
+                         [("B", "Will B?", "template-read")] * 2)
+        self.assertEqual({r[2] for r in self.q3(rule_status="read-close")}, {"A"})
+        self.assertEqual({r[2] for r in self.q3(rule_status="template-read")}, {"B"})
+        self.assertEqual(len(self.q3(pair="A", rule_status="template-read")), 0)
+
+    def test_chains_are_per_pair_and_direction(self):
+        # B's piece after midnight and A's 11-20 midnight end are different pairs; the other direction of A is a third
+        self.put(ep("2026-11-20 23:00:00", 3600, end_reason="midnight", start_profit=1),
+                 ep("2026-11-21 00:00:00", 100, continues=True, start_profit=2, pair_id="B"),
+                 ep("2026-11-21 00:00:00", 100, continues=True, start_profit=3, basket=NO_YES),
+                 ep("2026-11-21 00:00:00", 50, continues=True, start_profit=4))
+        rows = self.q3()
+        self.assertEqual([(r[0], r[2], r[3], r[7]) for r in rows],
+                         [("2026-11-20 23:00:00", "A", YES_NO, 2),
+                          ("2026-11-21 00:00:00", "A", NO_YES, 1),
+                          ("2026-11-21 00:00:00", "B", YES_NO, 1)])
+
+    def test_a_piece_joins_only_a_midnight_end_of_the_day_before(self):
+        self.put(
+            # a midnight end followed by a piece that continues two days on: a day is missing, so two opportunities
+            ep("2026-11-20 23:00:00", 3600, end_reason="midnight", start_profit=1, pair_id="C"),
+            ep("2026-11-22 00:00:00", 100, continues=True, start_profit=2, pair_id="C"),
+            # a midnight end followed by a piece that does not continue
+            ep("2026-11-20 23:00:00", 3600, end_reason="midnight", start_profit=1, pair_id="D"),
+            ep("2026-11-21 00:00:00", 100, start_profit=2, pair_id="D"),
+            # a piece that continues a day that did not end at midnight
+            ep("2026-11-20 23:00:00", 3600, end_reason="edge_gone", start_profit=1, pair_id="E"),
+            ep("2026-11-21 00:00:00", 100, continues=True, start_profit=2, pair_id="E"))
+        self.assertEqual([(r[2], r[0], r[7]) for r in self.q3()], [
+            ("C", "2026-11-20 23:00:00", 1), ("D", "2026-11-20 23:00:00", 1), ("E", "2026-11-20 23:00:00", 1),
+            ("D", "2026-11-21 00:00:00", 1), ("E", "2026-11-21 00:00:00", 1), ("C", "2026-11-22 00:00:00", 1)])
+
+    def test_the_first_and_last_episode_of_a_part_follow_the_tie_order(self):
+        self.put(tied("B", "start_profit", 6, 5), tied("C", "start_size", 11, 10), tied("D", "duration_s", 31, 30),
+                 tied("F", "peak_profit", 8, 7))
+        self.assertEqual([(r[2], r[11], r[17], r[7]) for r in self.q3()],
+                         [(x, 111.0, "edge_gone", 2) for x in "BCDF"])
+
+    def test_a_part_ends_at_midnight_by_its_last_episode(self):
+        keys = (("start_profit", 6, 5), ("start_size", 11, 10), ("duration_s", 31, 30), ("peak_profit", 8, 7))
+        for n, (key, high, low) in enumerate(keys):
+            # the last episode ends at midnight, the first does not: the next day's piece joins
+            self.put(tied("J%d" % n, key, high, low, high_end="edge_gone", low_end="midnight"),
+                     ep("2026-11-21 00:00:00", 50, continues=True, pair_id="J%d" % n, start_profit=1))
+            # the other way round: it does not
+            self.put(tied("N%d" % n, key, high, low, high_end="midnight", low_end="edge_gone"),
+                     ep("2026-11-21 00:00:00", 50, continues=True, pair_id="N%d" % n, start_profit=1))
+        rows = self.q3()
+        self.assertEqual([(r[2], r[0][5:10], r[7]) for r in rows if r[2][0] == "J"],
+                         [("J%d" % n, "11-20", 3) for n in range(4)])
+        self.assertEqual([(r[2], r[0][5:10], r[7]) for r in rows if r[2][0] == "N"],
+                         [("N%d" % n, "11-20", 2) for n in range(4)] + [("N%d" % n, "11-21", 1) for n in range(4)])
+
+    def test_lint_clean(self):
+        self.assertEqual(lint(load("q03")), [])
+
+
+class Q04Test(EpisodeCase):
+    def test_header(self):
+        q = load("q04")
+        self.assertEqual(q.title, "Q4. Survival by reaction time")
+        self.assertEqual([(p.name, p.kind, p.default) for p in q.params],
+                         [("from", "date", "last - 6"), ("to", "date", "last"), ("pair", "pair", "all"),
+                          ("rule_status", "choice", "all"), ("min_profit", "number", "0"),
+                          ("include_incomplete", "choice", "no")])
+        for key in ("asks", "why", "row", "data", "caveats", "engines"):
+            self.assertTrue(q.meta.get(key), key)
+
+    def test_q04_survival(self):
+        self.put(chain_a())
+        row, = self.q4(pair="A")
+        # four opportunities: e1, e3, e6, e9 (the e8 piece is not an appearance). After 1 s: e1 0, e3 9, e6 2 known,
+        # e9 unknown; two of three still pay, 11 of 19 of their start profit is left
+        self.assertEqual(row[:4], ("A", "Will A?", "read-close", 4))
+        self.assertEqual(row[10:13], (3, 66.7, 57.9))
+        # the other delays, each from its own column: first episodes only (e2 and e7 are not the first)
+        self.assertEqual(row[4:10], (4, 100.0, 100.0, 3, 100.0, 84.2))       # 16 of 19
+        self.assertEqual(row[13:16], (2, 50.0, 6.7))                         # e1 0, e3 1: 1 of 15
+
+    def test_min_profit_is_on_the_start_profit(self):
+        self.put(chain_a())
+        row, = self.q4(min_profit=5)               # e1 (5), e3 (10), e9 (6); e6 (4) is out
+        self.assertEqual((row[3], row[10], row[11], row[12]), (3, 2, 50.0, 60.0))       # 9 of 15
+
+    def test_range_and_incomplete_days_go_by_the_opportunity_start(self):
+        self.put(chain_a())
+        self.assertEqual([r[3] for r in self.q4(**{"from": D22})], [2])        # e6 and e9
+        self.assertEqual([r[3] for r in self.q4(to=D20)], [2])                 # e1 and e3
+        self.fx.add("daily_quality", D22, [quality(venue="poly", complete=False)])
+        self.assertEqual([r[3] for r in self.q4()], [3])
+        self.assertEqual([r[3] for r in self.q4(include_incomplete="yes")], [4])
+
+    def test_pairs_ordered_by_opportunities_then_id(self):
+        self.put(chain_a())
+        for pair_id, status in (("B", "template-read"), ("C", "read-close"), ("D", "read-close")):
+            self.fx.add("pairs", D20, [pair(pair_id=pair_id, kalshi_question="Will %s?" % pair_id, rule_status=status)])
+        self.put(ep("2026-11-20 01:00:00", 5, pair_id="B", start_profit=1, profit_1000ms=1),
+                 [ep("2026-11-2%d 01:00:00" % d, 5, pair_id=x, start_profit=1, profit_1000ms=0)
+                  for x in "CD" for d in (0, 1, 2)],
+                 ep("2026-11-21 00:00:00", 5, pair_id="Z", continues=True, start_profit=1, profit_1000ms=1))
+        rows = self.q4()
+        self.assertEqual([(r[0], r[3]) for r in rows], [("A", 4), ("C", 3), ("D", 3), ("B", 1)])   # Z: no appearance
+        self.assertEqual([(r[0], r[2]) for r in self.q4(rule_status="template-read")], [("B", "template-read")])
+        self.assertEqual([r[0] for r in self.q4(pair="C")], ["C"])
+        by_pair = {r[0]: r for r in rows}
+        self.assertEqual(by_pair["C"][10:13], (3, 0.0, 0.0))                  # known, none still pays, nothing left
+
+    def test_nothing_known_leaves_the_shares_empty(self):
+        self.put(ep("2026-11-20 01:00:00", 5, start_profit=3))
+        row, = self.q4()
+        self.assertEqual(row[3:], (1, 0, None, None, 0, None, None, 0, None, None, 0, None, None))
+
+    def test_a_part_that_continues_is_not_an_appearance_even_with_no_earlier_day(self):
+        self.put(ep("2026-11-21 00:00:00", 5, continues=True, start_profit=3, profit_1000ms=3))
+        self.assertEqual(self.q4(), [])
+
+    def test_lint_clean(self):
+        self.assertEqual(lint(load("q04")), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
