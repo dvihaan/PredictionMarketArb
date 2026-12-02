@@ -2,17 +2,24 @@
 
     .venv/bin/python -m unittest tests.test_library -v
 """
+import contextlib
+import io
 import json
 import os
 import sys
 import tempfile
 import unittest
 
+import duckdb
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from research import library  # noqa: E402
-from research.library import FillError, Param, fill, load, load_all, parse, resolve_defaults  # noqa: E402
+from research import library, query  # noqa: E402
+from research.library import (FillError, Param, data_dates, encoded_length, families, fill, lint, load,  # noqa: E402
+                              load_all, pair_ids, parse, resolve_defaults, run, views)
+from tests.research_fixtures import (Fixture, as_plain, day_ms, episode, fill_baseline, fill_live, pair,  # noqa: E402
+                                     quality, quote)
 
 SAMPLE = """\
 -- Q9. Sample
@@ -99,10 +106,20 @@ class ParseFillTest(unittest.TestCase):
             ("missing default", "-- Q1. T\n-- param a: text | A\nSELECT 1"),
             ("bad number range", "-- Q1. T\n-- param a: number(1) | A | default: 1\nSELECT 1"),
             ("empty choice", "-- Q1. T\n-- param a: choice() | A | default: x\nSELECT 1"),
+            ("bare dashes", "-- Q1. T\n--\nSELECT 1"),
+            ("dashes and spaces only", "-- Q1. T\n--   \nSELECT 1"),
+            ("bare dashes after a key", "-- Q1. T\n-- asks: a\n--\nSELECT 1"),
         ]:
             with self.subTest(label):
                 with self.assertRaises(ValueError):
                     parse(text)
+
+    def test_rejects_a_param_declared_twice(self):
+        text = ("-- Q1. T\n-- param a: text | A | default: x\n-- param b: text | B | default: y\n"
+                "-- param a: number(0, 1) | A again | default: 0\nSELECT {{a}}")
+        with self.assertRaises(ValueError) as ctx:
+            parse(text)
+        self.assertIn("param a", str(ctx.exception))
 
     def test_defaults(self):
         d = resolve_defaults(parse(SAMPLE), "2026-11-30")
@@ -263,6 +280,397 @@ class LoadTest(unittest.TestCase):
     def test_load_all_is_sorted_by_id(self):
         self.assertEqual([q.id for q in load_all(self.tmp.name)],
                          ["q01_first", "q02_second", "q03_x", "q03_y", "q07a_one", "q07b_two"])
+
+
+Q99 = """\
+-- Q99. Sample count
+-- asks: How many quote rows per day?
+-- why: A test.
+-- row: one date
+-- data: pair_quotes
+-- caveats: none
+-- engines: both
+-- param from: date | From | default: last - 6
+-- param to: date | To | default: last
+-- param pair: pair | Pair | default: all
+
+SELECT q.date AS date, count(*) AS n
+FROM pair_quotes q
+WHERE q.date BETWEEN {{from}} AND {{to}}
+  AND ({{pair}} = 'all' OR q.pair_id = {{pair}})
+GROUP BY q.date
+ORDER BY q.date
+"""
+
+DAY1, DAY2, DAY3 = "2026-11-19", "2026-11-20", "2026-11-21"
+ONLY_DAY2 = {"from": DAY2, "to": DAY2}
+
+
+def make_fixture(root):
+    """pair_quotes on three days (1, 2 and 1 rows), the small tables on all three, books/trades/coverage on two."""
+    fx = Fixture(root)
+    fx.add("pair_quotes", DAY1, [quote(pair_id="A")])
+    fx.add("pair_quotes", DAY2, [quote(pair_id="A"), quote(pair_id="B", ts_ms=day_ms(DAY2) + 5)])
+    fx.add("pair_quotes", DAY3, [quote(pair_id="A")])
+    for day in (DAY1, DAY2, DAY3):
+        fx.add("episodes", day, [episode(pair_id="A", start_utc=day + " 01:00:00")])
+        fx.add("daily_quality", day, [quality(venue="kalshi"), quality(venue="poly")])
+    fx.add("pairs", DAY1, [pair(pair_id="B", family="emmys")])
+    fx.add("pairs", DAY2, [pair(pair_id="A", family="oscars"), pair(pair_id="B", family="emmys")])
+    for day in (DAY2, DAY3):
+        fx.add("books", day, [{"ts_ms": day_ms(day), "market": "K"}], venue="kalshi")
+        fx.add("books", day, [{"ts_ms": day_ms(day), "market": "Y"}], venue="poly")
+    fx.add("trades", DAY2, [{"trade_id": "t1", "market": "K", "ts_ms": day_ms(DAY2)}], venue="kalshi")
+    fx.add("coverage", DAY2, [{"recv_ms": day_ms(DAY2), "venue": "recorder", "event": "started"}])
+    fx.finish()
+    return fx
+
+
+class FixtureTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def test_day_ms_and_as_plain(self):
+        self.assertEqual(day_ms("2026-11-18"), 1_794_960_000_000)
+        self.assertEqual(day_ms("2026-11-19") - day_ms("2026-11-18"), 86_400_000)
+        import decimal
+        self.assertEqual(as_plain([(decimal.Decimal("1.50"), 3, "x", None, True)]), [(1.5, 3, "x", None, True)])
+
+    def test_builder_defaults(self):
+        q = quote()
+        self.assertTrue(q["covered"])
+        self.assertFalse(q["suspect"])
+        self.assertIsNone(q["changed_venue"])
+        self.assertEqual((q["k_age_ms"], q["p_age_ms"]), (1000, 1000))
+        self.assertTrue(all(q[c] is None for c in ("k_yes_bid", "p_no_size", "gap_pyes_kno_c", "size_pno_kyes")))
+        self.assertEqual(quote(gap_pyes_kno_c=2.0)["gap_pyes_kno_c"], 2.0)
+        self.assertEqual(len(quote()), 24)
+        for build in (episode, fill_live, fill_baseline, pair, quality):
+            with self.subTest(build=build):
+                self.assertIsInstance(build(), dict)
+
+    def test_unknown_column_is_an_error(self):
+        with self.assertRaises(TypeError) as ctx:
+            quote(gap_pyes_kno=1.0)
+        self.assertIn("gap_pyes_kno", str(ctx.exception))
+
+    def test_adding_twice_keeps_both(self):
+        fx = Fixture(self.tmp.name)
+        fx.add("pair_quotes", DAY2, [quote(pair_id="A")])
+        fx.add("pair_quotes", DAY2, [quote(pair_id="B")])
+        fx.add("daily_quality", DAY2, [quality()])
+        fx.finish()
+        data = fx.data()
+        self.assertEqual(data.con.execute("SELECT count(*) FROM results_pair_quotes").fetchall(), [(2,)])
+        with open(os.path.join(self.tmp.name, "curated", "manifest.json"), encoding="utf-8") as f:
+            self.assertEqual(sorted(json.load(f)["tables"]), ["ref", "results/daily_quality", "results/pair_quotes"])
+
+    def test_layout_is_checked(self):
+        fx = Fixture(self.tmp.name)
+        for table, venue in [("books", None), ("pair_quotes", "kalshi"), ("coverage", "kalshi"), ("nope", None)]:
+            with self.subTest(table=table, venue=venue):
+                with self.assertRaises(ValueError):
+                    fx.add(table, DAY2, [], venue=venue)
+
+
+class ViewsLintTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.fx = make_fixture(os.path.join(self.tmp.name, "store"))
+        self.data = self.fx.data()
+        self.con = duckdb.connect()
+        self.addCleanup(self.con.close)
+        self.folder = os.path.join(self.tmp.name, "queries")
+        os.mkdir(self.folder)
+        self.write_query("q99_sample.sql", Q99)
+
+    def write_query(self, name, text):
+        with open(os.path.join(self.folder, name), "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def rows(self, sql):
+        return self.con.execute(sql).fetchall()
+
+    def test_table_lists(self):
+        self.assertEqual(library.SMALL_TABLES,
+                         ("pairs", "daily_quality", "episodes", "maker_fills_baseline", "maker_fills_live"))
+        self.assertEqual(library.LARGE_TABLES, ("pair_quotes", "trades", "coverage", "books"))
+
+    def test_views_by_range(self):
+        views(self.con, self.data, DAY2, DAY2)
+        self.assertEqual(self.rows("SELECT DISTINCT date FROM pair_quotes"), [(DAY2,)])
+        self.assertEqual(self.rows("SELECT count(DISTINCT date) FROM episodes"), [(3,)])
+        self.assertEqual(self.rows("SELECT count(DISTINCT date) FROM daily_quality"), [(3,)])
+        self.assertEqual(self.rows("SELECT typeof(date) FROM pair_quotes LIMIT 1"), [("VARCHAR",)])
+        self.assertEqual(self.rows("SELECT typeof(date) FROM episodes LIMIT 1"), [("VARCHAR",)])
+        self.assertEqual(self.rows("SELECT typeof(ts_ms), typeof(covered), typeof(gap_pyes_kno_c) "
+                                   "FROM pair_quotes LIMIT 1"), [("BIGINT", "BOOLEAN", "DOUBLE")])
+
+    def test_views_are_rebuilt_for_a_new_range(self):
+        views(self.con, self.data, DAY1, DAY3)
+        self.assertEqual(self.rows("SELECT count(*) FROM pair_quotes"), [(4,)])
+        views(self.con, self.data, DAY3, DAY3)
+        self.assertEqual(self.rows("SELECT count(*) FROM pair_quotes"), [(1,)])
+
+    def test_partitioned_tables(self):
+        views(self.con, self.data, DAY2, DAY2)
+        self.assertEqual(self.rows("SELECT date, venue, typeof(venue) FROM books ORDER BY venue"),
+                         [(DAY2, "kalshi", "VARCHAR"), (DAY2, "poly", "VARCHAR")])
+        self.assertEqual(self.rows("SELECT date, venue, trade_id FROM trades"), [(DAY2, "kalshi", "t1")])
+        # coverage has no venue folder: its venue is a column of the file
+        self.assertEqual(self.rows("SELECT date, venue, event FROM coverage"), [(DAY2, "recorder", "started")])
+        views(self.con, self.data, DAY3, DAY3)
+        self.assertEqual(self.rows("SELECT date, venue FROM books ORDER BY venue"),
+                         [(DAY3, "kalshi"), (DAY3, "poly")])
+        self.assertEqual(self.rows("SELECT count(*) FROM trades"), [(0,)])
+
+    def test_empty_range_view(self):
+        views(self.con, self.data, "2026-11-25", "2026-11-25")
+        self.assertEqual(self.rows("SELECT count(*) FROM pair_quotes"), [(0,)])
+        columns = [r[0] for r in self.con.execute("DESCRIBE pair_quotes").fetchall()]
+        self.assertIn("gap_pyes_kno_c", columns)
+        self.assertIn("date", columns)
+        self.assertEqual(self.rows("SELECT count(*) FROM books"), [(0,)])
+        self.assertLessEqual({"market", "yes_bids", "venue", "date"},
+                             {r[0] for r in self.con.execute("DESCRIBE books").fetchall()})
+
+    def test_a_table_with_no_files_has_no_view(self):
+        views(self.con, self.data, DAY2, DAY2)
+        for table in ("maker_fills_live", "maker_fills_baseline"):
+            with self.subTest(table):
+                with self.assertRaises(duckdb.CatalogException):
+                    self.con.execute("SELECT * FROM %s" % table)
+
+    def test_dates_pairs_and_families(self):
+        self.assertEqual(data_dates(self.data), (DAY1, DAY3))
+        views(self.con, self.data, DAY2, DAY2)
+        self.assertEqual(pair_ids(self.con), {"A", "B"})
+        self.assertEqual(families(self.con), {"oscars", "emmys"})
+
+    def test_data_dates_without_results(self):
+        empty = Fixture(os.path.join(self.tmp.name, "empty"))
+        empty.add("pair_quotes", DAY2, [quote()])
+        empty.finish()
+        with self.assertRaises(ValueError):
+            data_dates(empty.data())
+
+    def test_pairs_and_families_without_a_pairs_table(self):
+        self.assertEqual((pair_ids(self.con), families(self.con)), (set(), set()))
+
+    def test_run_sample_query(self):
+        q = load("q99", self.folder)
+        self.assertEqual(run(q, ONLY_DAY2, self.data), (["date", "n"], [(DAY2, 2)]))
+        self.assertEqual(run(q, {**ONLY_DAY2, "pair": "A"}, self.data), (["date", "n"], [(DAY2, 1)]))
+
+    def test_run_defaults_clamp_to_the_first_day(self):
+        q = load("q99", self.folder)
+        self.assertEqual(run(q, {}, self.data)[1], [(DAY1, 1), (DAY2, 2), (DAY3, 1)])
+        self.assertEqual(run(q, {"from": DAY2}, self.data)[1], [(DAY2, 2), (DAY3, 1)])
+
+    def test_run_checks_the_values(self):
+        q = load("q99", self.folder)
+        for changes in ({"from": "2026-11-18"}, {"to": "2026-11-22"}, {"pair": "ZZ"}, {"nope": "1"}):
+            with self.subTest(changes):
+                with self.assertRaises(FillError):
+                    run(q, changes, self.data)
+
+    def test_run_uses_the_given_connection_and_leaves_it_open(self):
+        q = load("q99", self.folder)
+        self.assertEqual(run(q, ONLY_DAY2, self.data, self.con)[1], [(DAY2, 2)])
+        self.assertEqual(self.rows("SELECT count(*) FROM pair_quotes"), [(2,)])
+
+    def test_run_views_only_the_large_tables_the_sql_names(self):
+        q = load("q99", self.folder)
+        run(q, ONLY_DAY2, self.data, self.con)
+        self.assertEqual(self.rows("SELECT count(*) FROM pair_quotes"), [(2,)])
+        self.assertEqual(self.rows("SELECT count(*) FROM episodes"), [(3,)])           # small tables: always
+        for table in ("books", "trades", "coverage"):
+            with self.subTest(table):
+                with self.assertRaises(duckdb.CatalogException):
+                    self.con.execute("SELECT * FROM %s" % table)
+        books = Q99.replace("Q99.", "Q97.").replace("FROM pair_quotes q", "FROM books q")
+        self.write_query("q97_books.sql", books.replace("q.pair_id = {{pair}}", "q.market = {{pair}}"))
+        self.assertEqual(run(load("q97", self.folder), ONLY_DAY2, self.data, self.con)[1], [(DAY2, 2)])
+
+    def test_run_without_a_pairs_table(self):
+        fx = Fixture(os.path.join(self.tmp.name, "nopairs"))
+        fx.add("pair_quotes", DAY2, [quote(pair_id="A")])
+        fx.add("daily_quality", DAY2, [quality()])
+        fx.finish()
+        self.assertEqual(run(load("q99", self.folder), {}, fx.data())[1], [(DAY2, 1)])
+
+    def test_lint_clean_sample(self):
+        self.assertEqual(lint(parse(Q99)), [])
+
+    def lint_variant(self, old="", new="", header=None):
+        text = Q99
+        if old:
+            self.assertIn(old, Q99)
+            text = Q99.replace(old, new)
+        if header:
+            text = text.replace("\nSELECT q.date", header + "\nSELECT q.date", 1)
+        return lint(parse(text))
+
+    def assertOneProblem(self, problems, word):
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(word, problems[0])
+
+    def test_lint(self):
+        select = "count(*) AS n"
+        for old, new, word in [
+            (select, select + ", q.ts_ms::INT AS t", "::"),
+            (select, select + ", q.ts_ms // 2 AS t", "//"),
+            ("GROUP BY q.date", "GROUP BY q.date QUALIFY n > 1", "QUALIFY"),
+            ("FROM pair_quotes q", "FROM pair_quotes q ASOF JOIN pairs p ON q.ts_ms >= p.x", "ASOF"),
+            (select, select + ", list_sort(x) AS t", "list_"),
+            (select, select + ", struct_pack(a := 1) AS t", "struct_"),
+            (select, select + ", median(q.ts_ms) AS m", "median"),
+            (select, select + ", quantile_cont(q.ts_ms, 0.5) AS m", "quantile"),
+            (select, select + ", approx_count_distinct(q.ts_ms) AS m", "approx_"),
+            (select, select + ", epoch_ms(q.ts_ms) AS m", "epoch_ms"),
+            (select, select + ", strftime(x, '%Y') AS m", "strftime"),
+            (select, select + ", string_agg(q.pair_id, ',') AS m", "string_agg"),
+            ("q.pair_id = {{pair}}", "q.pair_id ILIKE {{pair}}", "ILIKE"),
+            ("ORDER BY q.date", "WINDOW w AS (ORDER BY q.ts_ms)\nORDER BY q.date", "WINDOW"),
+            ("q.date BETWEEN {{from}} AND {{to}}", "q.date >= {{from}} AND q.date <= {{to}}", "BETWEEN"),
+            ("\nORDER BY q.date", "", "ORDER BY"),
+            ("ORDER BY q.date", "ORDER BY q.date;", ";"),
+            ("AND ({{pair}} = 'all'", "AND {{nope}} = 1 AND ({{pair}} = 'all'", "nope"),
+            ("SELECT q.date AS date", "EXPLAIN SELECT q.date AS date", "WITH or SELECT"),
+        ]:
+            with self.subTest(word):
+                self.assertOneProblem(self.lint_variant(old, new), word)
+
+    def test_lint_unused_param(self):
+        problems = self.lint_variant("AND ({{pair}} = 'all' OR q.pair_id = {{pair}})", "")
+        self.assertOneProblem(problems, "pair")
+        self.assertIn("never used", problems[0])
+        problems = self.lint_variant(header="-- param min_n: number(0, 10) | Min | default: 0")
+        self.assertOneProblem(problems, "min_n")
+
+    def test_lint_ignores_comments_and_string_literals(self):
+        with_comment = "-- median(x), x::INT and QUALIFY are not used here\nSELECT q.date AS date"
+        self.assertEqual(self.lint_variant("SELECT q.date AS date", with_comment), [])
+        # a comment that holds the filter does not count as the filter
+        commented = "-- q.date BETWEEN {{from}} AND {{to}}\n  AND q.date >= {{from}} AND q.date <= {{to}}"
+        self.assertOneProblem(self.lint_variant("q.date BETWEEN {{from}} AND {{to}}", commented), "BETWEEN")
+        select = "count(*) AS n"
+        self.assertEqual(self.lint_variant(select, select + ", 'median(x) ILIKE ::' AS label"), [])
+        self.assertOneProblem(self.lint_variant(select, select + ", '--' AS dashes, median(q.ts_ms) AS m"), "median")
+
+    def test_lint_semicolon_in_a_comment_still_counts(self):
+        self.assertOneProblem(self.lint_variant("GROUP BY q.date", "GROUP BY q.date -- a; b"), ";")
+
+    def test_lint_order_by_must_be_the_final_one(self):
+        windowed = ("SELECT row_number() OVER (ORDER BY q.ts_ms) AS r FROM pair_quotes q\n"
+                    "WHERE q.date BETWEEN {{from}} AND {{to}}")
+        subquery = ("SELECT x.date FROM (SELECT q.date AS date FROM pair_quotes q ORDER BY q.ts_ms) x\n"
+                    "WHERE x.date BETWEEN {{from}} AND {{to}}")
+        union = ("SELECT q.date FROM pair_quotes q WHERE q.date BETWEEN {{from}} AND {{to}}\n"
+                 "UNION ALL SELECT d.date FROM daily_quality d ORDER BY 1")
+        header = "-- Q1. T\n-- param from: date | F | default: last\n-- param to: date | T | default: last\n"
+        self.assertOneProblem(lint(parse(header + windowed)), "ORDER BY")
+        self.assertOneProblem(lint(parse(header + subquery)), "ORDER BY")
+        self.assertEqual(lint(parse(header + union)), [])
+        self.assertEqual(lint(parse(header + "WITH w AS (SELECT 1 AS a ORDER BY a)\n" + union)), [])
+
+    def test_lint_reports_every_problem(self):
+        text = "-- Q1. T\n-- param a: text | A | default: x\nVALUES ({{b}});"
+        self.assertEqual(len(lint(parse(text))), 6)          # start, date filter, ORDER BY, ";", {{b}}, param a
+
+    def test_encoded_length(self):
+        self.assertEqual(encoded_length("a b'"), 6)
+        self.assertEqual(encoded_length("é"), 6)               # two UTF-8 bytes, as encodeURIComponent
+        self.assertEqual(encoded_length("a-_.!~*'()"), 10)
+        self.assertEqual(encoded_length("{{x}}\n,;"), 22)         # %7B%7Bx%7D%7D%0A%2C%3B
+
+    def run_command(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = query.main(list(argv), folder=self.folder)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_query_command(self):
+        code, out, err = self.run_command("q99", "--sql", "--source", self.fx.root, "--set", "from=" + DAY2,
+                                          "--set", "to=" + DAY2)
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("'2026-11-20'", out)
+        self.assertTrue(out.startswith("SELECT q.date AS date, count(*) AS n"))
+        self.assertNotIn("{{", out)
+        self.assertNotIn("-- Q99", out)                           # the body only, not the header
+
+    def test_query_command_sql_uses_defaults_and_checks_pairs(self):
+        code, out, _ = self.run_command("q99", "--sql", "--source", self.fx.root)
+        self.assertEqual(code, 0)
+        self.assertIn("BETWEEN '2026-11-19' AND '2026-11-21'", out)        # last - 6, clamped to the first day
+        code, out, err = self.run_command("q99", "--sql", "--source", self.fx.root, "--set", "pair=ZZ")
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("Pair", err)
+
+    def test_query_command_runs_and_prints_rows(self):
+        code, out, err = self.run_command("q99", "--source", self.fx.root, "--set", "from=" + DAY2)
+        self.assertEqual((code, err), (0, ""))
+        lines = out.splitlines()
+        self.assertEqual(lines[0].split(), ["date", "n"])
+        self.assertEqual(lines[2].split(), [DAY2, "2"])
+        self.assertEqual(lines[3].split(), [DAY3, "1"])
+        self.assertEqual(lines[-1], "2 rows")
+
+    def test_query_command_row_limit_and_csv(self):
+        many = os.path.join(self.tmp.name, "many")
+        fx = Fixture(many)
+        fx.add("pair_quotes", DAY2, [quote(pair_id="P%03d" % i) for i in range(60)])
+        fx.add("daily_quality", DAY2, [quality()])
+        fx.finish()
+        self.write_query("q98_many.sql", Q99.replace("Q99. Sample count", "Q98. Many rows")
+                         .replace("count(*) AS n", "q.pair_id AS pair_id")
+                         .replace("GROUP BY q.date\nORDER BY q.date", "ORDER BY q.pair_id"))
+        csv_path = os.path.join(self.tmp.name, "out.csv")
+        code, out, _ = self.run_command("q98", "--source", many, "--csv", csv_path)
+        self.assertEqual(code, 0)
+        self.assertEqual(len(out.splitlines()), 2 + 50 + 1)
+        self.assertEqual(out.splitlines()[-1], "60 rows (the first 50 shown)")
+        with open(csv_path, encoding="utf-8", newline="") as f:
+            lines = f.read().splitlines()
+        self.assertEqual((lines[0], lines[1], len(lines)), ("date,pair_id", DAY2 + ",P000", 61))
+
+    def test_query_command_opens_the_data_without_viewing_any_file(self):
+        # open_data builds views over (and downloads) every file in its range; the command's range holds no day
+        data = query.open_data(self.fx.root, None, *query.NO_DAYS, None)
+        self.assertEqual((data.tables, data.source.downloaded), ({}, 0))
+        self.assertEqual(data_dates(data), (DAY1, DAY3))
+
+    def test_query_command_errors(self):
+        for argv, word in [(["q99", "--source", self.fx.root, "--set", "from=2026-11-01"], "From"),
+                           (["q99", "--source", self.fx.root, "--set", "nope=1"], "nope"),
+                           (["q77", "--source", self.fx.root], "q77")]:
+            with self.subTest(argv):
+                code, out, err = self.run_command(*argv)
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn(word, err)
+
+    def test_query_command_usage_errors(self):
+        for argv in (["q99", "--source", self.fx.root, "--set", "from"], []):
+            with self.subTest(argv):
+                with self.assertRaises(SystemExit) as ctx:
+                    self.run_command(*argv)
+                self.assertEqual(ctx.exception.code, 2)
+
+    def test_lint_command(self):
+        code, out, err = self.run_command("--lint")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("q99_sample", out)
+        self.assertIn("%d characters encoded" % encoded_length(load("q99", self.folder).body), out)
+        self.write_query("q98_bad.sql", Q99.replace("Q99.", "Q98.").replace("ORDER BY q.date", ""))
+        code, out, _ = self.run_command("--lint")
+        self.assertEqual(code, 1)
+        self.assertIn("q98_bad", out)
+        self.assertIn("ORDER BY", out)
+        code, out, _ = self.run_command("--lint", "q99")
+        self.assertEqual(code, 0)
+        self.assertNotIn("q98_bad", out)
 
 
 if __name__ == "__main__":

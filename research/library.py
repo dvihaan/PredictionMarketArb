@@ -26,11 +26,21 @@ Filling (every value is checked; a FillError names the filter by its label):
     All but numbers are written as '...' with single quotes doubled. A "from" date after "to" fails. A value that is
     not given takes the param's default (a date default is never before the first day with results: it is clamped);
     unknown names and missing required values fail. A value that is given is never clamped.
+
+Running (DuckDB, over the published results; the page does the same in the browser):
+    views(con, data, from_date, to_date)    one view per Glue table name over the manifest's Parquet files: the small
+                                            tables over all days, the large ones over [from, to] only (date and venue
+                                            are text, as in Athena)
+    run(q, {"from": "2026-11-25"}, data)    -> (columns, rows); `data` is analysis.data.open_data(...)
+    lint(q)                                 -> problems, [] when the file follows the portability rules (design 5.4)
+    python -m research.query q01 --set from=2026-11-25     the same from a laptop (research/query.py)
 """
+import contextlib
 import dataclasses
 import datetime
 import os
 import re
+import urllib.parse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 QUERIES_DIR = os.path.join(ROOT, "research", "queries")
@@ -59,7 +69,7 @@ class Param:
     name: str
     kind: str                      # date | number | choice | pair | family | text
     label: str
-    default: str                   # "" = required
+    default: str                   # a text param's "" fills as ''; for every other type "" means a value is required
     choices: tuple[str, ...] = ()
     lo: float | None = None
     hi: float | None = None
@@ -117,6 +127,8 @@ def parse(text, path=""):
         end += 1
         m = PARAM_LINE.fullmatch(line)
         if m:
+            if any(p.name == m.group(1) for p in params):
+                raise ValueError("param %s is declared twice: %r" % (m.group(1), line))
             params.append(_parse_param(m.group(1), m.group(2), line))
             last_key = None
             continue
@@ -255,3 +267,197 @@ def fill(query, values, dates, pairs=frozenset(), families=frozenset()):
         return rendered[m.group(1)]
 
     return BLANK.sub(blank, query.body)
+
+
+# ---- DuckDB: views over the published results, run ---------------------------------------------------------------
+
+SMALL_TABLES = ("pairs", "daily_quality", "episodes", "maker_fills_baseline", "maker_fills_live")   # all days
+LARGE_TABLES = ("pair_quotes", "trades", "coverage", "books")                                       # [from, to] only
+RESULT_TABLES = ("pair_quotes",) + SMALL_TABLES      # published under curated/results/<table>; the rest curated/<table>
+
+BY_VENUE = ("trades", "books")           # folders curated/<table>/venue=V/date=D; DuckDB rejects a hive type for a
+                                         # name that is not in the path, so the others name the date only
+READ_PARQUET = "read_parquet([%s], hive_partitioning = true, hive_types = {%s}, union_by_name = true)"
+
+
+def _entries(data, table):
+    """The manifest's files of a table (every day), in manifest order."""
+    return data.manifest["tables"].get(("results/" if table in RESULT_TABLES else "") + table, [])
+
+
+def views(con, data, from_date, to_date, tables=SMALL_TABLES + LARGE_TABLES):
+    """One view per table, named like the Glue table, over the Parquet files of `data` (an open_data object): the
+    small tables over every day, the large ones over the days from `from_date` to `to_date`. The date (and venue,
+    where the folders have one) are text columns read from the paths. A large table with no file in range gets an
+    empty view with its columns (read from its first file); a table with no files at all gets no view. Replaces
+    views built earlier on `con`. `tables` limits which are built. Remote files are downloaded here, only those
+    viewed."""
+    for table in tables:
+        entries = _entries(data, table)
+        if not entries:
+            continue
+        inside = [e for e in entries if from_date <= e["date"] <= to_date] if table in LARGE_TABLES else entries
+        files = ", ".join(_quote(data.source.path(e)) for e in (inside or entries[:1]))
+        types = "'date': VARCHAR, 'venue': VARCHAR" if table in BY_VENUE else "'date': VARCHAR"
+        con.execute("CREATE OR REPLACE VIEW %s AS SELECT * FROM %s%s"
+                    % (table, READ_PARQUET % (files, types), "" if inside else " WHERE false"))
+
+
+def data_dates(data):
+    """(first, last) day with published results, i.e. in daily_quality (never today's partial day)."""
+    days = sorted(e["date"] for e in _entries(data, "daily_quality") if "date" in e)
+    if not days:
+        raise ValueError("the data has no daily_quality results yet")
+    return days[0], days[-1]
+
+
+def _distinct(con, table, column):
+    import duckdb
+    try:
+        rows = con.execute("SELECT DISTINCT %s FROM %s WHERE %s IS NOT NULL" % (column, table, column)).fetchall()
+    except duckdb.CatalogException:         # no pairs files at all
+        return set()
+    return {r[0] for r in rows}
+
+
+def pair_ids(con):
+    """Every pair id in the `pairs` view (empty without one)."""
+    return _distinct(con, "pairs", "pair_id")
+
+
+def families(con):
+    """Every family in the `pairs` view (empty without one)."""
+    return _distinct(con, "pairs", "family")
+
+
+@contextlib.contextmanager
+def _connection(con):
+    if con is not None:
+        yield con
+        return
+    import duckdb
+    con = duckdb.connect()
+    try:
+        yield con
+    finally:
+        con.close()
+
+
+def filled(query, values, data, con=None):
+    """(sql, from_date, to_date): the query's body filled for the data's days, pairs and families (so defaults fall
+    on days that have results), and the days its views must cover. Builds only the `pairs` view."""
+    first, last = data_dates(data)
+    with _connection(con) as con:
+        views(con, data, first, last, tables=("pairs",))
+        sql = fill(query, values, (first, last), pair_ids(con), families(con))
+    days = resolve_defaults(query, last, first)
+    days.update({name: str(value) for name, value in values.items()})
+    return sql, days.get("from", first), days.get("to", last)
+
+
+def run(query, values, data, con=None):
+    """(columns, rows) of the query on `data`: defaults resolved against the data's first and last day, the body
+    filled, views built for the filled from/to, the body executed. All small tables are viewed, but a large one
+    only if the SQL names it (so a laptop run does not download books it never reads). A connection of `con`'s own
+    is closed afterwards; one that is passed stays open, with the views on it."""
+    with _connection(con) as con:
+        sql, from_date, to_date = filled(query, values, data, con)
+        named = _code(sql, True)
+        large = tuple(t for t in LARGE_TABLES if re.search(r"\b%s\b" % t, named))
+        views(con, data, from_date, to_date, tables=SMALL_TABLES + large)
+        cursor = con.execute(sql)
+        return [d[0] for d in cursor.description], cursor.fetchall()
+
+
+# ---- lint --------------------------------------------------------------------------------------------------------
+
+def encoded_length(sql):
+    """Length of the SQL as JavaScript's encodeURIComponent writes it: what the page puts in the URL today (8 KB)."""
+    return len(urllib.parse.quote(sql, safe="-_.!~*'()"))
+
+
+def _code(sql, blank_strings):
+    """The SQL without `--` comments (a `--` inside a string literal is not one) and, when `blank_strings`, with the
+    text of every string literal replaced by spaces."""
+    out, i, n = [], 0, len(sql)
+    while i < n:
+        if sql[i] == "'":
+            j = i + 1
+            while j < n and not (sql[j] == "'" and sql[j + 1:j + 2] != "'"):
+                j += 2 if sql[j] == "'" else 1           # '' is a quote inside the literal
+            literal = sql[i:j + 1]
+            out.append("'" + " " * (len(literal) - 2) + "'" if blank_strings and len(literal) >= 2 else literal)
+            i = j + 1
+        elif sql.startswith("--", i):
+            j = sql.find("\n", i)
+            i = n if j < 0 else j                          # keep the newline
+        else:
+            out.append(sql[i])
+            i += 1
+    return "".join(out)
+
+
+def _top_level(code):
+    """The code with everything inside parentheses (and the parentheses) replaced by spaces."""
+    depth, out = 0, []
+    for ch in code:
+        if ch == "(":
+            depth += 1
+        out.append(ch if depth == 0 and ch not in "()" else " ")
+        if ch == ")":
+            depth = max(depth - 1, 0)
+    return "".join(out)
+
+
+FORBIDDEN = [(re.compile(pattern, re.I), message) for pattern, message in [
+    (r"::", "'::' casts (write CAST(x AS type))"),
+    (r"//", "'//' integer division (divide by a decimal literal)"),
+    (r"\bQUALIFY\b", "QUALIFY (filter on a window function in a subquery)"),
+    (r"\bASOF\b", "ASOF joins"),
+    (r"\blist_\w*\s*\(", "list_* functions"),
+    (r"\bstruct_\w*\s*\(", "struct_* functions"),
+    (r"\bepoch_ms\s*\(", "epoch_ms()"),
+    (r"\bstrftime\s*\(", "strftime() (build text from the date and minute of the day)"),
+    (r"\bmedian\s*\(", "median() (compute it with window functions)"),
+    (r"\bquantile\w*\s*\(", "quantile*() (compute it with window functions)"),
+    (r"\bapprox_\w*\s*\(", "approx_*() functions"),
+    (r"\bstring_agg\s*\(", "string_agg()"),
+    (r"\bILIKE\b", "ILIKE (compare lower(...) values)"),
+    (r"\bWINDOW\s+\w+\s+AS\b", "a named WINDOW clause (repeat the OVER (...) clause)"),
+]]
+DATE_FILTER = re.compile(r"\bdate\s+BETWEEN\s+\{\{from\}\}\s+AND\s+\{\{to\}\}", re.I)
+STARTS_RIGHT = re.compile(r"(?:WITH|SELECT)\b", re.I)
+SELECT_WORD = re.compile(r"\bSELECT\b", re.I)
+ORDER_BY = re.compile(r"\bORDER\s+BY\b", re.I)
+
+
+def lint(query):
+    """What is wrong with the query file, as a list of problems (empty when clean): syntax that does not run in
+    both DuckDB and Athena (design 5.4 rule 1, searched without the comments and string literals), no
+    `date BETWEEN {{from}} AND {{to}}`, no final ORDER BY, a body that does not start with WITH or SELECT, any ';',
+    a blank with no param line, a param that is never used."""
+    body = query.body
+    plain = _code(body, False)
+    code = _code(body, True)
+    problems = []
+    if not STARTS_RIGHT.match(plain.lstrip()):
+        problems.append("the body must start with WITH or SELECT")
+    for pattern, message in FORBIDDEN:
+        if pattern.search(code):
+            problems.append("uses %s, which does not run in both engines" % message)
+    if not DATE_FILTER.search(plain):
+        problems.append("has no `date BETWEEN {{from}} AND {{to}}` filter")
+    top = _top_level(code)
+    last_select = max((m.start() for m in SELECT_WORD.finditer(top)), default=-1)
+    if not any(m.start() > last_select for m in ORDER_BY.finditer(top)):
+        problems.append("has no final ORDER BY (the order of the rows must be fixed completely)")
+    if ";" in body:
+        problems.append("contains ';' (the Athena endpoint allows one statement and rejects any ';')")
+    declared = {p.name for p in query.params}
+    for name in sorted(set(BLANK.findall(body)) - declared):
+        problems.append("{{%s}} has no '-- param %s' line in the header" % (name, name))
+    used = set(BLANK.findall(plain))
+    for p in query.params:
+        if p.name not in used:
+            problems.append("param %s is never used in the SQL" % p.name)
+    return problems
