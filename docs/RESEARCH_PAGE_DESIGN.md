@@ -545,7 +545,8 @@ Filters are as in RESEARCH_QUESTIONS.md unless stated; defaults: the last 7 days
 - **Q6 Which venue moves first** (`pair_quotes`, definition H2). Each venue's YES midpoint = (best YES bid + YES offer)
   ÷ 2, the offer being 1 − best NO bid; empty if either side is missing, outside covered time, or on a suspect row. A
   *move* = a row where that venue changed and its midpoint differs from its previous value on the pair's previous
-  covered row by at least the minimum (default 0.5¢). *Followed within W* = the other venue's first move in the same
+  row by at least the minimum (default 0.5¢); the first row after a hole is never a move, since when the price moved
+  inside the hole is unknown (a ruling in execution, 2026-12-02). *Followed within W* = the other venue's first move in the same
   direction strictly after it comes within W. One row per pair and leading venue: moves, share followed within 1, 10
   and 60 s, typical delay of those followed within 60 s (median), share not followed within 60 s. A window that runs
   into a coverage hole or past the end of the data before a follow is unknown and left out of that window's share
