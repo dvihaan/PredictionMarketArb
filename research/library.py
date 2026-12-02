@@ -13,7 +13,8 @@ Header grammar:
     -- <key>: <value>                                      key: asks, why, row, data, caveats, engines
     --   <more>                                            "--" and two or more spaces continue the previous value
     -- param <name>: <type> | <label> | default: <value>   type: date, number(lo, hi), choice(a, b, ...), pair,
-                                                           family, text; an empty default makes the filter required
+                                                           family, text; an empty default makes the filter required,
+                                                           except for text, whose empty default is the empty string
 The header ends at the first line that does not start with "--"; the body is the rest without surrounding blank lines.
 A header line that fits none of these forms is an error (a typo there would otherwise vanish silently).
 
@@ -23,7 +24,8 @@ Filling (every value is checked; a FillError names the filter by its label):
     choice   one of the listed values            pair / family   "all" or a member of the given set
     text     free text without ";"
     All but numbers are written as '...' with single quotes doubled. A "from" date after "to" fails. A value that is
-    not given takes the param's default; unknown names and missing required values fail.
+    not given takes the param's default (a date default is never before the first day with results: it is clamped);
+    unknown names and missing required values fail. A value that is given is never clamped.
 """
 import dataclasses
 import datetime
@@ -165,15 +167,17 @@ def load_all(folder=QUERIES_DIR):
 
 # ---- filling ---------------------------------------------------------------------------------------------------
 
-def resolve_defaults(query, last_date):
-    """Each param's default as a plain value: "last" and "last - N" become dates; "" stays "" (required)."""
+def resolve_defaults(query, last_date, first_date=None):
+    """Each param's default as a plain value: "last" and "last - N" become dates, none earlier than `first_date`
+    (the first day with results; "last - 6" on 3 days of data is those 3 days); "" stays "" (no default)."""
     out = {}
     for p in query.params:
         out[p.name] = p.default
         m = LAST_DEFAULT.fullmatch(p.default) if p.kind == "date" else None
         if m:
             days = datetime.timedelta(days=int(m.group(1) or 0))
-            out[p.name] = (datetime.date.fromisoformat(last_date) - days).isoformat()
+            day = (datetime.date.fromisoformat(last_date) - days).isoformat()
+            out[p.name] = day if first_date is None or day >= first_date else first_date
     return out
 
 
@@ -222,18 +226,19 @@ def _render(p, value, dates, pairs, families):
 
 def fill(query, values, dates, pairs=frozenset(), families=frozenset()):
     """The query's body with every blank filled. `values` maps param names to values; a param left out takes its
-    default ("last" = dates[1]). `dates` is (first, last) day with results; `pairs` / `families` are the ids the
-    pair and family filters accept besides "all"."""
+    default ("last" = dates[1], never before dates[0]; a text param with an empty default is ''). `dates` is
+    (first, last) day with results; `pairs` / `families` are the ids the pair and family filters accept besides
+    "all"."""
     known = {p.name for p in query.params}
     for name in sorted(values):
         if name not in known:
             raise FillError("%s is not a filter of this query" % name)
-    defaults = resolve_defaults(query, dates[1])
+    defaults = resolve_defaults(query, dates[1], dates[0])
     rendered, days = {}, {}
     for p in query.params:
         if p.name in values:
             value = str(values[p.name])
-        elif defaults[p.name] != "":
+        elif defaults[p.name] != "" or p.kind == "text":
             value = defaults[p.name]
         else:
             raise FillError("%s: a value is required" % p.label)

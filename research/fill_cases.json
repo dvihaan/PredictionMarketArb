@@ -106,6 +106,42 @@
     "expected": "SELECT '2026-11-24', '2026-11-30'"
   },
   {
+    "name": "date: default last - 6 is clamped to the first day with results",
+    "query": "-- Q9. Dates\n-- param from: date | From date | default: last - 6\n-- param to: date | To date | default: last\nSELECT {{from}}, {{to}}",
+    "values": {},
+    "dates": [
+      "2026-11-28",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "expected": "SELECT '2026-11-28', '2026-11-30'"
+  },
+  {
+    "name": "date: a default equal to the first day is kept",
+    "query": "-- Q9. Dates\n-- param from: date | From date | default: last - 6\n-- param to: date | To date | default: last\nSELECT {{from}}, {{to}}",
+    "values": {},
+    "dates": [
+      "2026-11-24",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "expected": "SELECT '2026-11-24', '2026-11-30'"
+  },
+  {
     "name": "date: last - N crosses a month boundary, blank lines and comments in the body are kept",
     "query": "-- Q9. Long default\n-- param from: date | From date | default: last - 40\n-- param to: date | To date | default: last\n\n\nSELECT {{from}}, {{to}}\n-- a comment inside the body\n\nFROM t\n\n",
     "values": {},
@@ -393,6 +429,24 @@
       "nba"
     ],
     "expected": "SELECT 'a -- b {{t}} 100%'"
+  },
+  {
+    "name": "text: empty default fills as an empty string",
+    "query": "-- Q9. Text\n-- param t: text | Name contains | default:\nSELECT {{t}}",
+    "values": {},
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "expected": "SELECT ''"
   },
   {
     "name": "text: non-ASCII characters",
@@ -790,9 +844,31 @@
     "error": "Name contains"
   },
   {
-    "name": "required value missing",
-    "query": "-- Q9. Text\n-- param t: text | Name contains | default:\nSELECT {{t}}",
-    "values": {},
+    "name": "date: a given value before the first day is not clamped",
+    "query": "-- Q9. Dates\n-- param from: date | From date | default: last - 6\n-- param to: date | To date | default: last\nSELECT {{from}}, {{to}}",
+    "values": {
+      "from": "2026-11-27"
+    },
+    "dates": [
+      "2026-11-28",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "error": "From date"
+  },
+  {
+    "name": "required date missing",
+    "query": "-- Q9. Required\n-- param d: date | Day | default:\n-- param n: number(0, 100) | Count | default:\nSELECT {{d}}, {{n}}",
+    "values": {
+      "n": "1"
+    },
     "dates": [
       "2026-11-20",
       "2026-11-30"
@@ -805,7 +881,27 @@
       "oscars",
       "nba"
     ],
-    "error": "Name contains"
+    "error": "Day"
+  },
+  {
+    "name": "required number missing",
+    "query": "-- Q9. Required\n-- param d: date | Day | default:\n-- param n: number(0, 100) | Count | default:\nSELECT {{d}}, {{n}}",
+    "values": {
+      "d": "2026-11-25"
+    },
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "error": "Count"
   },
   {
     "name": "unknown name in the values",

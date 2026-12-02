@@ -111,6 +111,26 @@ class ParseFillTest(unittest.TestCase):
         self.assertEqual((d["min_gap_c"], d["rule_status"], d["pair"], d["family"]), ("0", "all", "all", "all"))
         self.assertEqual(d["search"], "")
 
+    def test_defaults_clamp_to_the_first_day(self):
+        q = parse(SAMPLE)
+        self.assertEqual(resolve_defaults(q, "2026-11-30")["from"], "2026-11-24")
+        self.assertEqual(resolve_defaults(q, "2026-11-30", None)["from"], "2026-11-24")
+        d = resolve_defaults(q, "2026-11-30", "2026-11-28")
+        self.assertEqual((d["from"], d["to"]), ("2026-11-28", "2026-11-30"))
+        d = resolve_defaults(q, "2026-11-30", "2026-11-24")          # a first day equal to the default
+        self.assertEqual(d["from"], "2026-11-24")
+        d = resolve_defaults(q, "2026-11-30", "2026-11-01")          # a first day before it changes nothing
+        self.assertEqual((d["from"], d["to"]), ("2026-11-24", "2026-11-30"))
+        self.assertEqual(d["min_gap_c"], "0")
+
+    def test_fill_clamps_default_dates_but_not_given_ones(self):
+        dates = ("2026-11-28", "2026-11-30")
+        out = fill(parse(SAMPLE), {"search": "x"}, dates, families={"oscars"})
+        self.assertTrue(out.startswith("SELECT '2026-11-28' AS d1, '2026-11-30' AS d2"))
+        with self.assertRaises(FillError) as ctx:
+            fill(parse(SAMPLE), {"search": "x", "from": "2026-11-27"}, dates)
+        self.assertIn("From date", str(ctx.exception))
+
     def test_default_subtracts_calendar_days_across_months(self):
         q = parse("-- Q1. T\n-- param from: date | From | default: last - 40\nSELECT {{from}}")
         self.assertEqual(resolve_defaults(q, "2026-12-02"), {"from": "2026-10-23"})
@@ -137,6 +157,21 @@ class ParseFillTest(unittest.TestCase):
             "SELECT '2026-11-24' AS d1, '2026-11-30' AS d2, 0 AS gap, 'all' AS status,\n"
             "       'all' AS pair_id, 'all' AS fam, 'O''Brien' AS term")
 
+    def test_empty_text_default_fills_as_an_empty_string(self):
+        q = parse("-- Q1. T\n-- param search: text | Search | default:\nSELECT {{search}}")
+        self.assertEqual(fill(q, {}, DATES), "SELECT ''")
+        self.assertEqual(fill(q, {"search": "x"}, DATES), "SELECT 'x'")
+        self.assertEqual(resolve_defaults(q, "2026-11-30"), {"search": ""})
+
+    def test_empty_default_of_any_other_type_is_required(self):
+        for kind, label in [("date", "Day"), ("number(0, 10)", "Count"), ("choice(a, b)", "Letter"),
+                            ("pair", "Which pair"), ("family", "Which family")]:
+            with self.subTest(kind):
+                q = parse("-- Q1. T\n-- param x: %s | %s | default:\nSELECT {{x}}" % (kind, label))
+                with self.assertRaises(FillError) as ctx:
+                    fill(q, {}, DATES)
+                self.assertIn(label, str(ctx.exception))
+
     def test_fill_replaces_every_occurrence_once(self):
         q = parse("-- Q1. T\n-- param a: text | A | default: x\n-- param b: text | B | default: y\n"
                   "SELECT {{a}}, {{a}}, {{b}}")
@@ -158,7 +193,6 @@ class ParseFillTest(unittest.TestCase):
             ("Pair", {"pair": "NOPE"}),
             ("Family", {"family": "NOPE"}),
             ("Name contains", {"search": "a;b"}),
-            ("Name contains", {"search": None}),
             ("zzz", {"zzz": "1"}),
         ]
         for label, changes in cases:
