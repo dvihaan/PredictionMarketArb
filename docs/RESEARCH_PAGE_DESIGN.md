@@ -397,3 +397,221 @@ lock, so they must not process the same days at once.
   one.
 - Recorder machine after the switch: no restart; swap 28 MB (445 MB on 2026-11-28), 476 MB available of 910 MB.
 
+
+## 5. Stage 3.H: query library (draft for Binoy's review, 2026-12-02)
+
+### 5.1 Why
+
+The research page (3.I) answers the ten questions in [RESEARCH_QUESTIONS.md](RESEARCH_QUESTIONS.md) (reviewed by Binoy
+and Vihaan; used as it stands). Each guided question *is* a saved SQL query with blanks for its filters: "Show SQL" shows
+exactly what ran and "Open in SQL mode" copies it, so researchers learn the SQL from the guided mode. This stage writes
+those queries, proves they give the right answers, and proves the browser and Athena give the same answers. The page
+itself is 3.I.
+
+Goals: every question answerable with one query and a few filters; the same numbers in both engines; SQL a researcher
+can read. Anti-goals: a query whose answer depends on the engine; SQL nobody can follow; numbers that silently count
+coverage holes or suspect book levels as gap or no gap.
+
+### 5.2 Decisions
+
+| # | Decision | By |
+|---|---|---|
+| H1 | Write the library from RESEARCH_QUESTIONS.md as it stands | Binoy, 2026-12-02 |
+| H2 | Q6 "the other venue followed" = definition A: a venue *moves* when its YES midpoint changes by at least 1¢ (a filter); the other venue *follows* if its midpoint moves the same way within 1, 10 or 60 s | Binoy, 2026-12-02 |
+| H3 | One version per engine only where the SQL must differ; an automatic check that both engines return the same result on the same days; numbers rounded in the SQL | Binoy, 2026-11-28 (TASKS.md 3.H) |
+| H4 | Opportunities split at midnight (`continues`) are joined by the library, so each is counted once with its full length; a `continues` piece's `actionable` is empty | Binoy, 2026-11-29 / 11-30 (§4.5) |
+
+### 5.3 Approaches considered
+
+- **Library format.** (a) **A folder of `.sql` files, one per query, each with a short header** (chosen, Claude's
+  call): readable on GitHub and in any editor, reviewable line by line, runnable once the blanks are filled. (b) One
+  JSON catalog with the SQL inside: easy for the page, but the SQL becomes escaped text nobody reviews. (c) SQL built
+  by Python code: flexible, but the plain SQL exists only after generation, against "learn the SQL from the guided mode".
+- **Two engines.** (a) **One shared text per query, kept portable by written rules, a lint and the real-data check**
+  (chosen, Claude's call), with a second file only where unavoidable. (b) Always two files: twice the SQL to keep in
+  step for no gain where the engines agree, which is almost everywhere.
+- **Q6 definition.** A (chosen, H2); B: the best YES bid only (misses moves on the offer side); C: "follows" only if the
+  other venue closes most of the difference (needs a threshold that is hard to choose and explain).
+
+### 5.4 How the library works
+
+**Files** (Claude's calls): `research/queries/q01_gap_overview.sql` … `q10_pairs.sql` (Q7 is three files, §5.5), and
+`research/library.py` (load, fill, run in DuckDB; used by the tests, the engine check and a laptop command). A second
+engine version, if ever needed, is `qNN_name.athena.sql` beside the shared file. Publishing the files with the page is
+3.I.
+
+**Header.** SQL comment lines the page parses, then the query:
+
+```sql
+-- Q1. Gap overview per pair
+-- asks: For each pair over the chosen dates, how much of the recorded time had a positive gap after fees, ...
+-- why: The base rate for claim 1, and a ranking of which pairs deserve attention.
+-- row: one pair
+-- data: pair_quotes, pairs
+-- caveats: Best prices only; the size there can be small (Q3 walks the full books). ...
+-- engines: both
+-- param from: date | From | default: last - 6
+-- param to: date | To | default: last
+-- param rule_status: choice(all, read-close, template-read) | Rule status | default: all
+-- param min_gap_c: number(0, 100) | Minimum gap (¢) | default: 0
+SELECT ...
+```
+
+**Blanks.** `{{name}}` stands for a whole value, never part of one. Every filter is always in the SQL, with an `all`
+value where it can be switched off (`({{rule_status}} = 'all' OR p.rule_status = {{rule_status}})`), so the SQL never
+changes shape and the filled SQL is exactly what ran. Types and how they are filled:
+
+| Type | Accepts | Filled as |
+|---|---|---|
+| `date` | YYYY-MM-DD within the data's dates; defaults `last` (the latest day with published results, i.e. in `daily_quality`, never today's partial day) or `last - N` | `'2026-11-25'` |
+| `number(min, max)` | a number in range | `0.5` |
+| `choice(...)` | one of the listed values | `'read-close'` |
+| `pair` | a pair id from the `pairs` table, or `all` | `'KXTIME-26-ZOH'` |
+| `family` | a family from the `pairs` table, or `all` | `'oscars'` |
+| `text` | free text (Q10's name search only), without `;` | quoted, `'` doubled |
+
+The page (3.I, JavaScript) and `library.py` (Python) must fill identically: a shared file of test cases (template,
+values → expected SQL) runs in both test suites.
+
+**What is sent and shown** (Claude's calls, after the builder check). The header is the question's description on the
+page; the query **body** (everything after the header, blanks filled) is what "Show SQL" shows and what runs, in both
+engines. The body starts with `WITH` or `SELECT`, contains no `;` (the Athena endpoint allows one statement and rejects
+any `;`), and may carry `--` comments that explain steps. Today the page sends Athena queries in the URL (8 KB limit
+after encoding); 3.I moves the endpoint to a request body, a stack change Binoy deploys. Until then the lint reports
+each filled body's encoded length.
+
+**Tables the queries see.** The Glue names in both engines: `pair_quotes`, `pairs`, `daily_quality`, `episodes`,
+`maker_fills_baseline`, `maker_fills_live`, `trades`, `coverage`, `books`, with `date` as text `'YYYY-MM-DD'` (as in
+Athena; the browser and DuckDB views read the date folder as text). Every query filters
+`date BETWEEN {{from}} AND {{to}}`, so Athena scans only those days and the page loads only those files. The small
+tables (`episodes`, `pairs`, `daily_quality`, the maker tables: ~10–60 KB a day) are viewed over all days, because Q3
+and Q4 must see the previous days to join opportunities across midnight. `library.py` builds these views for DuckDB
+over the manifest (local folder, S3, or the web address with the password); 3.I does the same in the browser.
+
+**Portability rules** for shared SQL (Claude's calls; the lint checks the first, the engine check the rest):
+1. No DuckDB-only syntax: `::`, `//`, `QUALIFY`, `ASOF`, list and struct functions, `epoch_ms`, `strftime`, `median`,
+   `quantile_*`, `approx_*`. Allowed in both: window functions with `ROWS`/`RANGE` frames, `FILTER (WHERE …)`,
+   `max_by`/`min_by`, `bool_or`, `greatest`/`least`, `lpad`, `||`, `round`, `CAST`.
+2. Never divide two integers (`/` truncates in Athena, not in DuckDB): divide by a decimal (`/ 60000.0`).
+3. Wrap anything that can be empty in `coalesce` inside `greatest`/`least` (Athena returns empty if any argument is
+   empty; DuckDB ignores it).
+4. Times shown as text are built from `date` and the minute of the day (`lpad`), not engine time functions.
+5. "Typical" is the **median**, exact, computed with window functions (no approximate percentiles): weighted by
+   `dur_ms` for `pair_quotes` measures (typical over time), unweighted for events (delays, fills); the lower median
+   when the count is even.
+6. Every query ends with an `ORDER BY` that fixes the row order completely.
+7. Rounding: cents 2 decimals, dollars 2, percent 1, seconds 1, contracts 0; each shown number is rounded and then
+   cast to `DECIMAL`, so both engines print it the same way (Athena prints large and small doubles in E-notation).
+8. Standard SQL that the page's DuckDB-WASM (1.29) also runs: the browser runs the library against the Python results
+   in 3.I's checks.
+
+**Shared conventions** (Claude's calls, after the 3.F rules): a pair's names, family and rule status come from its
+`pairs` row on the latest day in the range. Covered time = `pair_quotes` rows with `covered = true`. Rows with
+`suspect = true` (a best level may be wrong) are left out of the time-based answers in both numerator and denominator,
+like a hole, and their share is shown (Q1, Q5); a filter can include them. "Gap" in either direction is the larger of
+the two directions' gaps, or one direction when the direction filter says so. **Days flagged incomplete**
+(`daily_quality.complete = false`: a failed Polymarket trade re-fetch, or a day started from empty books, §4.3) are left
+out of Q1–Q8 by default, with a filter to include them; Q9 shows them. Such a day can double-count an overnight
+opportunity (no `continues` link) or undercount trades and fills; `ops.sh rebuild` makes it complete.
+
+### 5.5 The queries
+
+Filters are as in RESEARCH_QUESTIONS.md unless stated; defaults: the last 7 days, all pairs, all rule statuses.
+
+- **Q1 Gap overview per pair** (`pair_quotes`, `pairs`). Per pair: hours covered; share of covered time with a gap above
+  the minimum; share where it was also tradable; largest gap (¢); typical size at the best prices while the gap was
+  positive (time-weighted median); share of time marked suspect. Filters add direction. Sorted by the positive share.
+  (The fee change can be seen by running it for Nov 16–20 and for Nov 21 on.)
+- **Q2 Gap by minute for one pair** (`pair_quotes`). One row per minute with any covered time (UTC text): the largest
+  gap in each direction, the size at the best prices at that moment, the number of best-price changes per venue (rows
+  where that venue changed and its age is 0), seconds covered. A state that spans minutes counts in each minute it
+  covers (a portable list of minutes from a cross join of digits, not an engine series function). Pair required;
+  default one day.
+- **Q3 Taker opportunities** (`episodes`). **One row per opportunity** (Claude's call, see §5.9): episodes of a pair and
+  direction joined as `analysis/episodes.py` counts them, by `opportunity_id` within a day (pieces split only by a
+  recorder gap under 120 s) and across midnight (a `continues` piece joins the previous day's opportunity whose last
+  piece ended at midnight on the previous day). Columns: pair, direction, start (UTC) and day, duration (sum of its
+  episodes), episodes, days spanned, start profit and size at the chosen budget (full books, $1k, $10k or $50k),
+  capital on each venue, return per year with interest vs the T-bill and the excess, peak profit, how it ended,
+  **actionable** (any episode actionable, as the summary counts it). Filtered by the opportunity's start day.
+- **Q4 Survival by reaction time** (`episodes`). Per pair, over the first episode of each opportunity (not `continues`
+  pieces, whose start is midnight, not an appearance): the share still profitable after 50 ms, 250 ms, 1 s and 5 s, and
+  the profit left (sum of profit at that delay ÷ sum at the start). A delay whose look-ahead is unknown (it crossed
+  midnight or a hole) is left out of that delay's share, and the count of known ones is shown.
+- **Q5 Stale quotes** (`pair_quotes`). Per pair, of the covered time with a positive gap: the share during which
+  Kalshi's best price had not changed for more than N seconds while Polymarket's had (age ≤ N), the reverse, and their
+  sum. Ages grow during a row while nothing changes, so the stale part of each row is computed exactly from its start
+  ages and duration (interval arithmetic), not only at row starts. N: 10, 60 or 300 s (default 60).
+- **Q6 Which venue moves first** (`pair_quotes`, definition H2). Each venue's YES midpoint = (best YES bid + YES offer)
+  ÷ 2, the offer being 1 − best NO bid; empty if either side is missing, outside covered time, or on a suspect row. A
+  *move* = a row where that venue changed and its midpoint differs from its previous value on the pair's previous
+  covered row by at least the minimum (default 1¢). *Followed within W* = the other venue's first move in the same
+  direction strictly after it comes within W. One row per pair and leading venue: moves, share followed within 1, 10
+  and 60 s, typical delay of those followed within 60 s (median), share not followed within 60 s. A window that runs
+  into a coverage hole or past the end of the data before a follow is unknown and left out of that window's share
+  (the count of known ones is shown), as in Q4. Filters: dates, pair, minimum move.
+- **Q7 Maker results** (three files, Claude's call): **Q7a fills** (`maker_fills_live`, one row per fill), **Q7b summary**
+  (`maker_fills_live`, one row per pair and resting venue: fills, contracts, quoted and realized edge per contract
+  weighted by size, profit, return per year weighted by capital, markouts at 0, 1, 10 and 60 s weighted by size;
+  unknown markouts left out), **Q7c Vihaan's baseline models** (`maker_fills_baseline` joined to `pairs`, one row per
+  pair and model). Filters: dates, pair, rule status, resting venue, cancel model, latency (Q7a/b), model (Q7c).
+- **Q8 Market activity** (`trades`, `pair_quotes`, `pairs`). One row per pair, day and venue: trades, contracts, dollar
+  volume (contracts × the price the taker paid: the YES price for `buy_yes`, 1 − YES price for `sell_yes`), typical
+  bid-ask spread on the YES side (offer − bid, time-weighted median over covered time), and the share of covered time
+  with both a YES and a NO bid. Trades join pairs by `kalshi_ticker` or `poly_yes_token`.
+- **Q9 Data quality** (`daily_quality`, `coverage`). One row per day and venue: markets, hours with the feed up (24 −
+  `hole_min` / 60), disconnects, recorder restarts (from `coverage`), suspect share of book changes and of best levels,
+  repairs, trades and the untimed share, and whether the day's results are complete (with the reason). Reads no books
+  (the table was built for this, §3.3).
+- **Q10 Pairs reference** (`pairs`). One row per pair from its latest row in the range: both questions, family, rule
+  status and note, the fee rates the analyses used (the venues' published rates since 2026-12-02), minimum order,
+  expected resolution, first and last day recorded, and whether it is still recorded (present on the latest day).
+  Filters: rule status, family, search by name.
+
+### 5.6 Checks
+
+- **Unit tests** (DuckDB, small made-up tables laid out like the real ones): each query against hand-computed answers,
+  including an opportunity crossing two midnights and a recorder gap (Q3), unknown look-aheads (Q4), a stale period
+  starting mid-row (Q5), moves below the minimum, ties in time and unfollowed moves (Q6), and a state spanning minutes
+  (Q2). The header parser, every parameter type and its validation, and the shared fill cases.
+- **Lint**: every shared query free of the DuckDB-only syntax in rule 1, filtered on `date`, ending with `ORDER BY`,
+  its body starting with `WITH` or `SELECT` and free of `;`, and its encoded length reported (§5.4).
+- **Engine check** (`python -m research.check_engines --from D --to D`): runs every query's filled body (exactly the
+  text the page sends) with its defaults on the chosen days in DuckDB and in Athena (AWS credentials, the project's
+  workgroup; a few cents), compares the rounded
+  results row by row and prints any difference and the Athena cost. Run on 3 days including a midnight-crossing
+  opportunity, after the Nov 21 fee rebuild; rerun whenever a query changes. Q2 and Q6 use the busiest pair.
+- **Against known numbers** (real data): Q3's opportunity count equals the episodes summary's count for the same days;
+  Q9 equals `daily_quality`; Q1, Q5 and Q6 for one busy pair-day recomputed by a plain Python loop over `pair_quotes`;
+  Q7b totals equal the sums over Q7a.
+- **Speed**: each query on 7 days in DuckDB on the laptop (time and memory), as the first input to 3.I's rule for when
+  the page moves a query to Athena.
+
+### 5.7 Known limits
+
+- Q6 counts only moves of at least the minimum; small moves that add up are not moves. All times are our receive times
+  (the recorder is in Ohio, Polymarket's servers in London), which favors Kalshi by a few tens of milliseconds.
+- Q5 says a quote was old, not that it would not have filled; only an order would tell.
+- Q4 and Q3 inherit the episodes' rules (reaction times measured from our receive time; look-aheads that cross midnight
+  or a hole are unknown).
+- Q9's hours with the feed up miss a recorder crash (a start without a stop), as `hole_min` does (§3.6).
+- Results start on Nov 16 (the live days); the polling-era days (Nov 9–12) are not in the published tables.
+
+### 5.8 Not in this stage
+
+The page (3.I: loading the library, filters, engine choice, publishing the files), SQL-mode guidance (3.J), the
+assistant (3.K), charts (3.M), and the "additional points to explore" in RESEARCH_QUESTIONS.md §7 (they can be written
+in SQL mode from the same tables; candidates for the library later). No new tables: if a query proves too slow in the
+browser, a small daily summary table is a later option.
+
+### 5.9 Calls for Binoy to check
+
+- Q3 returns **one row per opportunity**, not per episode: the question asks for "each opportunity" and the earlier
+  numbers (538 episodes → 379 opportunities, 13 actionable) count opportunities. Single episodes are one `SELECT` away in
+  SQL mode.
+- Suspect rows are left out of time shares (shown as their own share, a filter can include them).
+- Q7 is three queries (fills, summary, Vihaan's baseline models).
+- "Typical" is the exact median, weighted by time for quote measures (an average is simpler but pulled by a few huge
+  sizes; approximate percentiles differ between the engines).
+- Days flagged incomplete are left out by default (a filter includes them).
+- 3.I moves the Athena endpoint from the URL to a request body (a stack deploy by Binoy).
