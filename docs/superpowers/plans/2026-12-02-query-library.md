@@ -34,8 +34,8 @@ pyarrow, `unittest` (`.venv/bin/python -m unittest discover -s tests`).
   `median`, `quantile*`, `approx_*`, `string_agg`, `ILIKE`, named `WINDOW` clauses. Never divide two integers: divide
   by a decimal literal. Every denominator is wrapped in `nullif(…, 0)`. Arguments that can be NULL are wrapped in
   `coalesce` inside `greatest`/`least`. Subqueries in `FROM` always have an alias.
-- Output numbers: `CAST(round(x, n) AS DECIMAL(18, n))` with n = 2 for cents and dollars, 1 for percent and hours,
-  0 for contracts and milliseconds, 3 for prices and fee rates; counts stay integers.
+- Output numbers: `CAST(round(x, n) AS DECIMAL(18, n))` with n = 2 for cents, dollars and hours, 1 for percent and
+  seconds, 0 for contracts and milliseconds, 3 for prices and fee rates; counts stay integers.
 - `pair_quotes` rows of a pair are ordered by `(ts_ms, dur_ms, changed_venue)` wherever order matters.
 - Directions are named `P_YES+K_NO` and `P_NO+K_YES` (the episodes' `basket`); `pair_quotes` columns use the
   suffixes `_pyes_kno` and `_pno_kyes`.
@@ -296,7 +296,8 @@ other than numbers are rendered as `'…'`. Unknown names in `values` and missin
 
 - [ ] **Step 1: Write the failing tests:** `test_q05_interval` with rows (gap positive): `D 100 s, a_k 50 s, a_p 5 s`
   and `D 20 s, a_k 0, a_p 70 s`, plus a no-gap row and a hole row → `gap_hours 0.03`, `kalshi_stale_pct 37.5`,
-  `poly_stale_pct 16.7`, `either_stale_pct 54.2`; `n_s=10` → `kalshi_stale_pct 0.0`, `poly_stale_pct 16.7`;
+  `poly_stale_pct 16.7`, `either_stale_pct 54.2`; `n_s=10` → `kalshi_stale_pct 4.2` (5 s: Kalshi already older than
+  10 s, Polymarket fresh for its first 5 s), `poly_stale_pct 8.3` (10 s of the second row), `either_stale_pct 12.5`;
   `test_lint_clean`.
 - [ ] **Step 2: Run** → fail. **Step 3: Write** the file. **Step 4: Run** tests and suite → pass.
 - [ ] **Step 5: Commit** `git commit -m "Query library: Q5 stale quotes"`
