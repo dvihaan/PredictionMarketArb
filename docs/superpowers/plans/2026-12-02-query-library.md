@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Progress:** plan approved 2026-12-02 (Binoy: subagent-driven; Q6 default 0.5¢); Tasks 1 of 10 done (1 parser and fill); Task 2 in review.
+**Progress:** plan approved 2026-12-02 (Binoy: subagent-driven; Q6 default 0.5¢); Tasks 4 of 10 done (1 parser and fill, 2 views/run/lint, 3 Q9 Q10, 4 Q1 Q2); Task 5 in review.
 
 **Goal:** The ten research questions as a library of readable `.sql` files with headers and `{{blank}}` filters,
 giving identical answers in DuckDB (browser, laptop) and Athena, with tests, a lint, an engine check and a laptop command.
@@ -295,7 +295,8 @@ other than numbers are rendered as `'…'`. Unknown names in `values` and missin
   `a_k = k_age_ms`, `a_p = p_age_ms`, `D = dur_ms`: Kalshi-stale ms = `greatest(0, least(D, N − a_p) − greatest(0, N − a_k))`
   (Kalshi older than N while Polymarket is not, as ages grow through the row); Polymarket-stale symmetric. Columns
   `pair_id, kalshi_question, rule_status, gap_hours, kalshi_stale_pct, poly_stale_pct, either_stale_pct`
-  (percent of positive-gap time). Order `either_stale_pct DESC NULLS LAST, pair_id`.
+  (percent of positive-gap time), `suspect_pct` (as Q1; design §5.4 — added in execution). Order
+  `either_stale_pct DESC NULLS LAST, pair_id`.
 
 - [ ] **Step 1: Write the failing tests:** `test_q05_interval` with rows (gap positive): `D 100 s, a_k 50 s, a_p 5 s`
   and `D 20 s, a_k 0, a_p 70 s`, plus a no-gap row and a hole row → `gap_hours 0.03`, `kalshi_stale_pct 37.5`,
