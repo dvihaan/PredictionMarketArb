@@ -63,13 +63,29 @@ test("railLabel: the number and the short name", () => {
 
 // ---- the address ---------------------------------------------------------------------------------------------------------
 
-test("hashFor: the question, then only the values that differ from the defaults", () => {
+test("hashFor: the question, the dates, then only the other values that differ from the defaults", () => {
   assert.equal(hashFor(Q1, {}), "#guided/q01_gap_overview");
   assert.equal(hashFor(Q1, { from: "2026-11-20", min_gap_c: "5" }), "#guided/q01_gap_overview?from=2026-11-20&min_gap_c=5");
   const defaults = { from: "2026-11-26", to: "2026-12-02", min_gap_c: "0", direction: "both" };
   assert.equal(hashFor(Q1, { from: "2026-11-26", to: "2026-12-01", min_gap_c: "0", direction: "both" }, defaults),
-               "#guided/q01_gap_overview?to=2026-12-01");
-  assert.equal(hashFor(Q1, { ...defaults }, defaults), "#guided/q01_gap_overview");
+               "#guided/q01_gap_overview?from=2026-11-26&to=2026-12-01");
+  assert.equal(hashFor(Q1, { ...defaults, min_gap_c: "5" }, defaults), "#guided/q01_gap_overview?from=2026-11-26&to=2026-12-02&min_gap_c=5");
+});
+
+test("hashFor: a link made with the default dates still names both dates (the defaults move with the data)", () => {
+  for (const id of [Q1, Q2, "q03_opportunities"]) {
+    const q = library.queries.get(id);
+    const values = { ...defaultsOf(id), ...(id === Q2 ? { pair: PAIRS[0] } : {}) };
+    const hash = hashFor(id, values, defaultsOf(id));
+    const dates = `from=${values.from}&to=${values.to}`;
+    assert.equal(hash, `#guided/${id}?${id === Q2 ? "pair=KXOSCARPIC-27-ART&" : ""}${dates}`, id);        // in the order of the file's filters
+    assert.deepEqual(parseFor(hash), { mode: "guided", page: "question", qid: id, values: { from: values.from, to: values.to, ...(id === Q2 ? { pair: PAIRS[0] } : {}) }, dropped: [] }, id);
+    assert.ok(q.params.some((p) => p.name === "from") && q.params.some((p) => p.name === "to"), id);
+  }
+  // nothing else of the defaults is written
+  assert.equal(hashFor(Q1, defaultsOf(Q1), defaultsOf(Q1)), "#guided/q01_gap_overview?from=2026-11-26&to=2026-12-02");
+  // a question without dates has none to write
+  assert.equal(hashFor("q10_pairs", { rule_status: "all", search: "" }, { rule_status: "all", search: "" }), "#guided/q10_pairs");
 });
 
 test("hashFor: values are escaped (a + in a choice, spaces, ¢, & and =)", () => {

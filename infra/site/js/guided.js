@@ -2,10 +2,10 @@
 // filled values marked), run it and read the table. Layout A of the mockups: the list in #rail, the question, its filters
 // beside the SQL, the engine line and the results in #main.
 //
-// The address is the question and the filters that differ from their defaults: "#guided/q01_gap_overview?from=2026-11-20&
-// min_gap_c=5", "#guided/all" for the All questions page. The page keeps it up to date (without a new history entry), and
-// opens an address from outside (a link, Back) with `parseHash`: a question or a value it cannot use is dropped, said so on
-// the page, and the defaults are used.
+// The address is the question, its dates and the other filters that differ from their defaults: "#guided/q01_gap_overview?
+// from=2026-11-20&to=2026-12-02&min_gap_c=5", "#guided/all" for the All questions page. The page keeps it up to date (without
+// a new history entry), and opens an address from outside (a link, Back) with `parseHash`: a question or a value it cannot
+// use is dropped, said so on the page, and the defaults are used.
 //
 // Everything before "the screens" is pure (no DOM), so Node tests it (infra/site/test/guided.test.mjs).
 
@@ -39,10 +39,13 @@ export function railLabel(item) {
 
 export const ALL_QUESTIONS_HASH = "#guided/all";
 
-/** The address of a question with its filters: only the `values` that differ from `defaults` (all of them when there are none). */
+/** The address of a question with its filters: `from` and `to` whenever `values` has them (the dates a default stands for move with
+ *  each new day, so a link must name them to reproduce a result), every other value only when it differs from `defaults` (all of
+ *  them when there are none). */
 export function hashFor(qid, values = {}, defaults = {}) {
-  const changed = Object.entries(values).filter(([name, value]) => !(Object.hasOwn(defaults, name) && defaults[name] === value));
-  const query = changed.map(([name, value]) => `${encodeURIComponent(name)}=${encodeURIComponent(value)}`).join("&");
+  const written = Object.entries(values).filter(([name, value]) =>
+    name === "from" || name === "to" || !(Object.hasOwn(defaults, name) && defaults[name] === value));
+  const query = written.map(([name, value]) => `${encodeURIComponent(name)}=${encodeURIComponent(value)}`).join("&");
   return `#guided/${qid}${query === "" ? "" : "?" + query}`;
 }
 
@@ -459,7 +462,7 @@ function mountQuestion(doc, main, ctx, parsed) {
   });
 
   update();
-  ctx.navigate(hashFor(qid, parsed.values, defaults), { replace: true });             // the address says what the page shows
+  ctx.navigate(hashFor(qid, values, defaults), { replace: true });                    // the address says what the page shows
 }
 
 let mountedBefore = false;
