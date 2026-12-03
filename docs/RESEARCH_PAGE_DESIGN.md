@@ -718,7 +718,7 @@ costs if wrong; R15 and R16 confirmed by Binoy). **→** marks the ones later st
 
 There is no R24.
 
-## 6. Stages 3.I–3.K: research page, SQL guidance, plain-English assistant (draft for Binoy's approval, 2026-12-03)
+## 6. Stages 3.I–3.K: research page, SQL guidance, plain-English assistant (approved by Binoy, 2026-12-03)
 
 ### 6.1 Why
 

@@ -325,7 +325,7 @@ Each stage gets a short design for Binoy's approval and is checked before the ne
   - one version per engine where the SQL differs (e.g. DuckDB-only `ASOF JOIN`/`QUALIFY`, time conversion, percentiles); an automatic check that both engines return the same result on the same days
   - numbers rounded in the SQL so both engines display the same values
   - 3.H follow-ups from the final review (2026-12-03), all closed or moved: Q4-vs-Q3 guard test added (1142799; Q4 leaves out opportunities that start as a midnight `continues` piece, as designed); Q6 around a left-out incomplete day → design §5.7 known limit; the 3.I and 3.J items moved to those stages below
-- [~] 3.I Research page: guided mode and SQL mode. **Design for 3.I–3.K written 2026-12-03 (design §6), awaiting Binoy's approval**
+- [~] 3.I Research page: guided mode and SQL mode. **Design for 3.I–3.K approved 2026-12-03 ([design §6](docs/RESEARCH_PAGE_DESIGN.md)); plan next**
   - carried from 3.H: the browser must build a `coverage` view for Q9; numbers below 1e-4 print differently in Python and JS in "Show SQL" (`min_gap_c`, `min_profit` allow 0.00005; both engines parse either form); a committed generator for the fill cases when the JS port adds cases; check whether any published fee rate has a 4th decimal (Q10 shows 3); check DuckDB-WASM's double-to-decimal cast and default NULL order; the JS `fill()` must match `fill_cases.json` (incl. `all` rejected for a required pair); the rulings marked → in design §5.10
   - guided: pick a question, set filters, run; results table with sort, filter and CSV/Excel download; the SQL shown beside the filters and updated as they change; "Open in SQL mode"
   - **engine rule (Binoy, 2026-11-28):** both engines wherever possible, the browser by default; switch to Athena when the query and its data would likely exhaust browser memory or crash the tab. The page estimates the download from the manifest's file sizes; the threshold is set by measuring the real page; the user can override
@@ -589,6 +589,7 @@ Goal: a **separate agent** that periodically compares Kalshi and Polymarket and 
 | 2026-12-03 | AWS budget $20 → $70 a month, the assistant's Bedrock calls through a tagged inference profile so the budget sees them (fallback: a separate Bedrock budget) | Binoy |
 | 2026-12-03 | Claude publishes the page and library (`update.sh site`, site files only) after each reviewed change; stack deploys stay Binoy's | Binoy |
 | 2026-12-03 | Live-page checks read the page password from SSM inside the check script, in memory only, never printed, logged or written | Binoy |
+| 2026-12-03 | 3.I–3.K design approved (design §6), with the builder check's answers folded in | Binoy |
 
 ## Open questions
 1. **Recorded data is in git.** `data/books.sqlite` (86 MB) and its `-wal`/`-shm` files are committed. GitHub warns on files over 50 MB and blocks files over 100 MB. Proposal: stop tracking `data/` on this branch (`git rm --cached` + `.gitignore`) after migrating to S3. Purging it from git history is a destructive rewrite; Binoy and Vihaan decide.
