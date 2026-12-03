@@ -83,6 +83,21 @@ def chain_a():
     ]
 
 
+def hard_shapes():
+    """chain_a, the split shape (pair S: a continues piece, a recorder gap under 120 s, a sibling of the same id that
+    runs to midnight, and a continues piece on the next day), and a chain whose only actionable episode is in the
+    continuation (pair T)."""
+    return chain_a() + [
+        ep("2026-11-20 23:00:00", 3600, pair_id="S", end_reason="midnight", actionable=True),
+        ep("2026-11-21 00:00:00", 300, pair_id="S", continues=True, end_reason="coverage_gap"),
+        ep("2026-11-21 00:06:00", 86040, pair_id="S", opp="2026-11-21 00:00:00", end_reason="midnight",
+           actionable=False),
+        ep("2026-11-22 00:00:00", 100, pair_id="S", continues=True),
+        ep("2026-11-20 23:00:00", 3600, pair_id="T", end_reason="midnight", actionable=False),
+        ep("2026-11-21 00:00:00", 300, pair_id="T", continues=True, end_reason="coverage_gap"),
+        ep("2026-11-21 00:06:00", 100, pair_id="T", opp="2026-11-21 00:00:00", actionable=True)]
+
+
 class EpisodeCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -158,15 +173,7 @@ class Q03Test(EpisodeCase):
         # to midnight, and a continues piece on the next day), and a chain whose only actionable episode is in the
         # continuation: the summary's groups, their episode counts and their actionable answer (judged on the true
         # start) are those of Q3
-        episodes = chain_a() + [
-            ep("2026-11-20 23:00:00", 3600, pair_id="S", end_reason="midnight", actionable=True),
-            ep("2026-11-21 00:00:00", 300, pair_id="S", continues=True, end_reason="coverage_gap"),
-            ep("2026-11-21 00:06:00", 86040, pair_id="S", opp="2026-11-21 00:00:00", end_reason="midnight",
-               actionable=False),
-            ep("2026-11-22 00:00:00", 100, pair_id="S", continues=True),
-            ep("2026-11-20 23:00:00", 3600, pair_id="T", end_reason="midnight", actionable=False),
-            ep("2026-11-21 00:00:00", 300, pair_id="T", continues=True, end_reason="coverage_gap"),
-            ep("2026-11-21 00:06:00", 100, pair_id="T", opp="2026-11-21 00:00:00", actionable=True)]
+        episodes = hard_shapes()
         group, joined = _summary_groups(episodes)
         counted = {}
         for e in episodes:
@@ -524,6 +531,24 @@ class Q04Test(EpisodeCase):
         left = lambda pair_id: [by_pair[pair_id][i] for i in (6, 9, 12, 15)]       # noqa: E731
         self.assertEqual(left("S"), [0.0, 0.0, 0.0, 0.0])
         self.assertEqual(left("T"), [50.0, 50.0, 50.0, 50.0])
+
+    def test_q04_counts_the_same_opportunities_as_q03(self):
+        # the two queries join episodes into opportunities with separate code, so on the hard shapes of the episodes
+        # summary test (chain_a, S, T) both are run over the same days, episodes and pairs, and Q4's count of each
+        # pair's opportunities must be the number of Q3's rows for it. Q4 counts only those that appeared, so the
+        # Q3 rows that only continue from the previous midnight (no earlier piece to join, an opportunity that starts
+        # at a day boundary: e8 of chain_a) are not counted
+        episodes = hard_shapes()
+        self.put(episodes)
+        shared = {"include_incomplete": "yes", "min_profit": 0}
+        continuing = {(e["pair_id"], e["basket"], e["start_utc"]) for e in episodes if e["continues"]}
+        opportunities, continued = {}, {}
+        for r in self.q3(**shared):
+            side = continued if (r[2], r[3], r[0]) in continuing else opportunities
+            side[r[2]] = side.get(r[2], 0) + 1
+        self.assertEqual(continued, {"A": 1})          # the shape that tells the two counts apart is there
+        self.assertEqual(opportunities, {"A": 4, "S": 1, "T": 1})
+        self.assertEqual({r[0]: r[3] for r in self.q4(**shared)}, opportunities)
 
     def test_lint_clean(self):
         self.assertEqual(lint(load("q04")), [])
