@@ -324,16 +324,14 @@ Each stage gets a short design for Binoy's approval and is checked before the ne
   - the 10 research questions as SQL, each with: question, why it matters, what one row is, columns, filters (parameters), caveats, engines
   - one version per engine where the SQL differs (e.g. DuckDB-only `ASOF JOIN`/`QUALIFY`, time conversion, percentiles); an automatic check that both engines return the same result on the same days
   - numbers rounded in the SQL so both engines display the same values
-  - **3.H follow-ups (from the final review, 2026-12-03):**
-    - Q6: moves within 60 s before an excluded incomplete day are judged across that day (a few moves per excluded day); fix when a day is next excluded
-    - a Q4-vs-Q3 test: Q4's first episodes are exactly Q3's opportunities (cheap guard on the shared rule)
-    - for 3.I: the browser must build a `coverage` view for Q9; numbers below 1e-4 print differently in Python and JS in "Show SQL" (`min_gap_c`, `min_profit` allow 0.00005; both engines parse either form); a committed generator for the fill cases when the JS port adds cases; check whether any published fee rate has a 4th decimal (Q10 shows 3); check DuckDB-WASM 1.29's double-to-decimal cast and default NULL order in 3.I's checks
-    - for 3.J: a lint rule for a denominator without `nullif`
+  - 3.H follow-ups from the final review (2026-12-03), all closed or moved: Q4-vs-Q3 guard test added (1142799; Q4 leaves out opportunities that start as a midnight `continues` piece, as designed); Q6 around a left-out incomplete day → design §5.7 known limit; the 3.I and 3.J items moved to those stages below
 - [ ] 3.I Research page: guided mode and SQL mode
+  - carried from 3.H: the browser must build a `coverage` view for Q9; numbers below 1e-4 print differently in Python and JS in "Show SQL" (`min_gap_c`, `min_profit` allow 0.00005; both engines parse either form); a committed generator for the fill cases when the JS port adds cases; check whether any published fee rate has a 4th decimal (Q10 shows 3); check DuckDB-WASM's double-to-decimal cast and default NULL order; the JS `fill()` must match `fill_cases.json` (incl. `all` rejected for a required pair); the rulings marked → in design §5.10
   - guided: pick a question, set filters, run; results table with sort, filter and CSV/Excel download; the SQL shown beside the filters and updated as they change; "Open in SQL mode"
   - **engine rule (Binoy, 2026-11-28):** both engines wherever possible, the browser by default; switch to Athena when the query and its data would likely exhaust browser memory or crash the tab. The page estimates the download from the manifest's file sizes; the threshold is set by measuring the real page; the user can override
   - no AWS credentials in the browser (password only, as today)
 - [ ] 3.J SQL-mode guidance (rule-based): table and column panel with plain-language descriptions (click to insert); autocomplete; "start from a question" templates; building blocks with blanks (date filter, read-close pairs only, pair names, per-minute buckets, share of time); checks before running (no date filter on a large table, size estimate, engine suggestion, DuckDB-only SQL sent to Athena)
+  - carried from 3.H: a lint rule for a denominator without `nullif`; the library's lint (`research/library.py`) is the rule set to reuse
 - [ ] 3.K **Plain-English assistant: required** (Binoy, 2026-11-28; planned now)
   - the user types a research question in English and gets SQL for the chosen engine plus an explanation; they review, edit or run it; available from both modes
   - a server-side Claude call through the existing `/api` function; the API key in SSM, never in the browser; grounded on the table descriptions and the query library (3.H)

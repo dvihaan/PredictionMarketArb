@@ -604,6 +604,9 @@ Filters are as in RESEARCH_QUESTIONS.md unless stated; defaults: the last 7 days
 - Q4 and Q3 inherit the episodes' rules (reaction times measured from our receive time; look-aheads that cross midnight
   or a hole are unknown).
 - Q9's hours with the feed up miss a recorder crash (a start without a stop), as `hole_min` does (§3.6).
+- Q6 with incomplete days left out (the default): a move in the last 60 s before a left-out day is judged across it,
+  as if the data ran on (a few moves per such day). Rebuilding the day (`ops.sh rebuild`) removes the effect (final
+  review, 2026-12-03).
 - Results start on Nov 16 (the live days); the polling-era days (Nov 9–12) are not in the published tables.
 
 ### 5.8 Not in this stage
