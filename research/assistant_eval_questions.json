@@ -1,0 +1,22 @@
+[
+  {"n": 1, "source": "Q1", "question": "Which pairs most often had a gap after fees last week?"},
+  {"n": 2, "source": "Q2", "question": "For the pair that had the largest gap after fees last week, how did its gap move minute by minute on the day it was largest?"},
+  {"n": 3, "source": "Q3", "question": "Which arbitrage opportunities were there last week, how long did each last, and which of them could a trader really have acted on?"},
+  {"n": 4, "source": "Q4", "question": "How fast do gaps disappear? For each pair, what share of last week's opportunities would still have been profitable if a trader had reacted one second late?"},
+  {"n": 5, "source": "Q5", "question": "For each pair, how much of the time a gap existed was it against a quote that had not changed for more than 10 seconds?"},
+  {"n": 6, "source": "Q6", "question": "Which venue's price moves first, Kalshi or Polymarket? When one moves, how often does the other follow within 10 seconds?"},
+  {"n": 7, "source": "Q7", "question": "How did the simulated maker do last week for each pair and each venue its bid rested on: how many fills, how much profit, and what yearly return?"},
+  {"n": 8, "source": "Q8", "question": "For each pair, day and venue last week, how many trades were there and how many contracts and dollars changed hands?"},
+  {"n": 9, "source": "Q9", "question": "Which days and venues had holes in the recording or recorder restarts last week, and how many hours were recorded on each day?"},
+  {"n": 10, "source": "Q10", "question": "Which pairs have rules that were read only on a sibling market, and what are their families, fees and expected resolution dates?"},
+  {"n": 11, "source": "§7 how gaps close", "question": "When a gap closes, which venue's price move closes it, Kalshi's or Polymarket's?"},
+  {"n": 12, "source": "§7 gaps by topic", "question": "Do politics, awards and rankings pairs behave differently: how often do they have a gap after fees, and how big does it get?"},
+  {"n": 13, "source": "§7 time to resolution", "question": "Do gaps get smaller as a pair gets closer to its expected resolution date?"},
+  {"n": 14, "source": "§7 fee change", "question": "Polymarket lowered its fees for some categories from November 20. Did the gaps after fees change between before and after that date?"},
+  {"n": 15, "source": "§7 big trades", "question": "What do both venues' prices do in the 10 seconds after a large trade on either venue?"},
+  {"n": 16, "source": "§6.4 mockup", "question": "Which pairs had a tradable gap for more than an hour in total last week, and how big did it get?"},
+  {"n": 17, "source": "§6.4 mockup", "question": "At which hours of the day were gaps after fees most common last week?"},
+  {"n": 18, "source": "§6.4 mockup", "question": "Which five pairs traded the most contracts on Polymarket last week, and what was the typical gap after fees on each of them?"},
+  {"n": 19, "source": "§6.4 mockup", "question": "For pairs whose rules were read on both venues, how many separate gaps of at least 2 cents opened on each day last week?"},
+  {"n": 20, "source": "§6.4 mockup", "question": "Which days last week had the largest share of recorded time with a gap, and was the feed up the whole day on those days?"}
+]
