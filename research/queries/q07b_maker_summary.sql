@@ -18,6 +18,9 @@
 --   from the pair's latest row in the chosen dates; a pair with no such row stays, with empty names (and drops out of a
 --   rule status filter other than all).
 -- engines: both
+-- short: Maker results
+-- group: Maker
+-- tests: claim 2
 -- param from: date | From | default: last - 6
 -- param to: date | To | default: last
 -- param pair: pair | Pair | default: all

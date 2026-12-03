@@ -20,6 +20,9 @@
 --   time stays, with 0 hours and empty shares. Names and rule status come from the pair's latest row in the chosen
 --   dates.
 -- engines: both
+-- short: Stale quotes
+-- group: Quotes
+-- tests: both
 -- param from: date | From | default: last - 6
 -- param to: date | To | default: last
 -- param rule_status: choice(all, read-close, template-read) | Rule status | default: all

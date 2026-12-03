@@ -10,7 +10,8 @@ the query, with `{{name}}` blanks standing for whole values. The page's JavaScri
 
 Header grammar:
     -- Q<id>. <title>                                      line 1; the title keeps everything after "-- "
-    -- <key>: <value>                                      key: asks, why, row, data, caveats, engines
+    -- <key>: <value>                                      key: asks, why, row, data, caveats, engines, and the
+                                                           page's short, group, tests (see GROUPS and CLAIMS)
     --   <more>                                            "--" and two or more spaces continue the previous value
     -- param <name>: <type> | <label> | default: <value>   type: date, number(lo, hi), choice(a, b, ...), pair,
                                                            family, text; an empty default makes the filter required,
@@ -46,7 +47,12 @@ import urllib.parse
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 QUERIES_DIR = os.path.join(ROOT, "research", "queries")
 
-META_KEYS = ("asks", "why", "row", "data", "caveats", "engines")
+META_KEYS = ("asks", "why", "row", "data", "caveats", "engines", "short", "group", "tests")
+
+# What the page's question list needs besides the title (lint requires all three): a name of one to three words, the
+# topic the question is listed under, and which research claim it tests.
+GROUPS = ("Taker gaps", "Quotes", "Maker", "Activity and data")
+CLAIMS = ("claim 1", "claim 2", "both", "none")
 
 TITLE = re.compile(r"-- (Q[0-9A-Za-z]+\. .+)")
 META_LINE = re.compile(r"-- ([a-z]+):\s*(.*)")
@@ -80,7 +86,7 @@ class Param:
 class Query:
     id: str                        # the file stem
     title: str
-    meta: dict[str, str]           # asks, why, row, data, caveats, engines
+    meta: dict[str, str]           # asks, why, row, data, caveats, engines, short, group, tests
     params: list[Param]
     body: str
     path: str
@@ -444,7 +450,8 @@ def lint(query):
     `date BETWEEN {{from}} AND {{to}}`, no final ORDER BY, a body that does not start with WITH or SELECT, any ';',
     a window frame that does not start at UNBOUNDED PRECEDING (`ROWS|RANGE|GROUPS BETWEEN <start> AND ...`, or the
     short form `ROWS|RANGE|GROUPS <n> PRECEDING` / `CURRENT ROW`; `ROWS UNBOUNDED PRECEDING` is fine), a blank with no
-    param line, a param that is never used."""
+    param line, a param that is never used, a missing or invalid `short` (one to three words), `group` or `tests`
+    header line (the page's question list)."""
     body = query.body
     plain = _code(body, False)
     code = _code(body, True)
@@ -475,4 +482,11 @@ def lint(query):
     for p in query.params:
         if p.name not in used:
             problems.append("param %s is never used in the SQL" % p.name)
+    for key, valid, rule in (("short", lambda v: 1 <= len(v.split()) <= 3, "one to three words"),
+                             ("group", lambda v: v in GROUPS, "one of " + ", ".join(GROUPS)),
+                             ("tests", lambda v: v in CLAIMS, "one of " + ", ".join(CLAIMS))):
+        if key not in query.meta:
+            problems.append("has no '-- %s:' header line (%s)" % (key, rule))
+        elif not valid(query.meta[key]):
+            problems.append("has '-- %s: %s' in the header, which is not %s" % (key, query.meta[key], rule))
     return problems

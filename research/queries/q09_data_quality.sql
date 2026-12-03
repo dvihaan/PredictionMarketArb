@@ -13,6 +13,9 @@
 --   Polymarket book mismatches repaired from REST or Kalshi resyncs. Reads no books: the counts were made when the day
 --   was built.
 -- engines: both
+-- short: Data quality
+-- group: Activity and data
+-- tests: none
 -- param from: date | From | default: last - 6
 -- param to: date | To | default: last
 -- param venue: choice(all, kalshi, poly) | Venue | default: all

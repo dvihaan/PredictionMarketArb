@@ -20,6 +20,9 @@
 --   the chosen dates (not the copy stored with the fills); a pair with no such row stays, with empty names (and drops
 --   out of a rule status filter other than all).
 -- engines: both
+-- short: Baseline models
+-- group: Maker
+-- tests: claim 2
 -- param from: date | From | default: last - 6
 -- param to: date | To | default: last
 -- param pair: pair | Pair | default: all

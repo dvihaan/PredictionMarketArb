@@ -18,6 +18,9 @@
 --   opportunity started; the minimum profit is on its profit at the start. Days flagged incomplete are left out
 --   unless included (Q9 shows them). Names and rule status come from the pair's latest row in the chosen dates.
 -- engines: both
+-- short: Survival
+-- group: Taker gaps
+-- tests: claim 2
 -- param from: date | From | default: last - 6
 -- param to: date | To | default: last
 -- param pair: pair | Pair | default: all

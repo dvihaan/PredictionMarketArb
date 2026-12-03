@@ -14,6 +14,9 @@
 --   day with results. The search matches the pair id and both questions, in any case; a % or _ in it stands for any
 --   text or any one character. The minimum order is Polymarket's, in contracts.
 -- engines: both
+-- short: Pairs
+-- group: Activity and data
+-- tests: none
 -- param from: date | From | default: last - 6
 -- param to: date | To | default: last
 -- param rule_status: choice(all, read-close, template-read) | Rule status | default: all

@@ -16,6 +16,9 @@
 --   that has counted time but no trades; one with neither has no row. Names come from the pair's latest row in the
 --   chosen dates.
 -- engines: both
+-- short: Market activity
+-- group: Activity and data
+-- tests: claim 2
 -- param from: date | From | default: last - 6
 -- param to: date | To | default: last
 -- param pair: pair | Pair | default: all

@@ -284,6 +284,8 @@ class LoadTest(unittest.TestCase):
                          ["q01_first", "q02_second", "q03_x", "q03_y", "q07a_one", "q07b_two"])
 
 
+PAGE_KEYS = "-- short: Sample count\n-- group: Quotes\n-- tests: none\n"
+
 Q99 = """\
 -- Q99. Sample count
 -- asks: How many quote rows per day?
@@ -292,6 +294,7 @@ Q99 = """\
 -- data: pair_quotes
 -- caveats: none
 -- engines: both
+""" + PAGE_KEYS + """\
 -- param from: date | From | default: last - 6
 -- param to: date | To | default: last
 -- param pair: pair | Pair | default: all
@@ -607,7 +610,8 @@ class ViewsLintTest(unittest.TestCase):
                     "WHERE x.date BETWEEN {{from}} AND {{to}}")
         union = ("SELECT q.date FROM pair_quotes q WHERE q.date BETWEEN {{from}} AND {{to}}\n"
                  "UNION ALL SELECT d.date FROM daily_quality d ORDER BY 1")
-        header = "-- Q1. T\n-- param from: date | F | default: last\n-- param to: date | T | default: last\n"
+        header = ("-- Q1. T\n" + PAGE_KEYS + "-- param from: date | F | default: last\n"
+                  "-- param to: date | T | default: last\n")
         self.assertOneProblem(lint(parse(header + windowed)), "ORDER BY")
         self.assertOneProblem(lint(parse(header + subquery)), "ORDER BY")
         self.assertEqual(lint(parse(header + union)), [])
@@ -615,7 +619,22 @@ class ViewsLintTest(unittest.TestCase):
 
     def test_lint_reports_every_problem(self):
         text = "-- Q1. T\n-- param a: text | A | default: x\nVALUES ({{b}});"
-        self.assertEqual(len(lint(parse(text))), 6)          # start, date filter, ORDER BY, ";", {{b}}, param a
+        # start, date filter, ORDER BY, ";", {{b}}, param a, and the three page keys
+        self.assertEqual(len(lint(parse(text))), 9)
+
+    def test_lint_requires_the_page_keys(self):
+        for key in ("short", "group", "tests"):
+            with self.subTest("missing " + key):
+                line = [ln for ln in PAGE_KEYS.splitlines(True) if ln.startswith("-- %s:" % key)][0]
+                self.assertOneProblem(self.lint_variant(line, ""), key)
+        for key, bad in (("short", "One two three four"), ("short", ""), ("group", "Elsewhere"),
+                         ("tests", "claim 3"), ("tests", "")):
+            with self.subTest("%s: %r" % (key, bad)):
+                old = [ln for ln in PAGE_KEYS.splitlines() if ln.startswith("-- %s:" % key)][0]
+                self.assertOneProblem(self.lint_variant(old, "-- %s: %s" % (key, bad)), key)
+        for short in ("Gap", "Gap overview", "Who moves first"):
+            with self.subTest("short: " + short):
+                self.assertEqual(self.lint_variant("-- short: Sample count", "-- short: " + short), [])
 
     def test_encoded_length(self):
         self.assertEqual(encoded_length("a b'"), 6)
@@ -752,7 +771,34 @@ class ViewsLintTest(unittest.TestCase):
         self.assertNotIn("q98_bad", out)
 
 
+PAGE_KEYS_BY_QUERY = {       # id prefix: (short, group, tests)
+    "q01": ("Gap overview", "Taker gaps", "claim 1"),
+    "q02": ("Gap by minute", "Taker gaps", "claim 1"),
+    "q03": ("Opportunities", "Taker gaps", "both"),
+    "q04": ("Survival", "Taker gaps", "claim 2"),
+    "q05": ("Stale quotes", "Quotes", "both"),
+    "q06": ("Who moves first", "Quotes", "claim 2"),
+    "q07a": ("Maker fills", "Maker", "claim 2"),
+    "q07b": ("Maker results", "Maker", "claim 2"),
+    "q07c": ("Baseline models", "Maker", "claim 2"),
+    "q08": ("Market activity", "Activity and data", "claim 2"),
+    "q09": ("Data quality", "Activity and data", "none"),
+    "q10": ("Pairs", "Activity and data", "none"),
+}
+
+
 class LibraryFilesTest(unittest.TestCase):
+    def test_every_query_has_short_group_and_tests(self):
+        queries = load_all()
+        self.assertEqual([q.id.split("_")[0] for q in queries], list(PAGE_KEYS_BY_QUERY))
+        for q in queries:
+            with self.subTest(q.id):
+                short, group, tests = q.meta["short"], q.meta["group"], q.meta["tests"]
+                self.assertIn(len(short.split()), (1, 2, 3))
+                self.assertIn(group, ("Taker gaps", "Quotes", "Maker", "Activity and data"))
+                self.assertIn(tests, ("claim 1", "claim 2", "both", "none"))
+                self.assertEqual((short, group, tests), PAGE_KEYS_BY_QUERY[q.id.split("_")[0]])
+
     def test_a_data_line_lists_every_table_the_query_reads(self):
         # the incomplete-day filter reads daily_quality in most queries: it belongs in their `data:` line too
         tables = library.SMALL_TABLES + library.LARGE_TABLES

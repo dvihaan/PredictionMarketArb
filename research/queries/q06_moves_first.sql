@@ -21,6 +21,9 @@
 --   Ohio, Polymarket's servers in London), which favors Kalshi by a few tens of milliseconds. Days flagged incomplete
 --   are left out unless included (Q9 shows them). Names come from the pair's latest row in the chosen dates.
 -- engines: both
+-- short: Who moves first
+-- group: Quotes
+-- tests: claim 2
 -- param from: date | From | default: last - 6
 -- param to: date | To | default: last
 -- param pair: pair | Pair | default: all

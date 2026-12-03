@@ -24,6 +24,9 @@
 --   opportunity across midnight can show twice. The minimum profit is at the chosen budget, an empty profit counting
 --   as 0. Names and rule status come from the pair's latest row in the chosen dates.
 -- engines: both
+-- short: Opportunities
+-- group: Taker gaps
+-- tests: both
 -- param from: date | From | default: last - 6
 -- param to: date | To | default: last
 -- param pair: pair | Pair | default: all

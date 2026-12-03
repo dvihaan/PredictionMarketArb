@@ -14,6 +14,9 @@
 --   is 0 ms old; it is counted in the minute the row starts, not in the later minutes it lasts. Both directions are
 --   always shown. The pair is required; the dates default to the latest day with results.
 -- engines: both
+-- short: Gap by minute
+-- group: Taker gaps
+-- tests: claim 1
 -- param pair: pair | Pair | default:
 -- param from: date | From | default: last
 -- param to: date | To | default: last

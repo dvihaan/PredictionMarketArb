@@ -18,6 +18,9 @@
 --   recorded rows but no counted time stays, with empty shares. Names, family and rule status come from the pair's
 --   latest row in the chosen dates.
 -- engines: both
+-- short: Gap overview
+-- group: Taker gaps
+-- tests: claim 1
 -- param from: date | From | default: last - 6
 -- param to: date | To | default: last
 -- param rule_status: choice(all, read-close, template-read) | Rule status | default: all
