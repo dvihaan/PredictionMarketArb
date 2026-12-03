@@ -39,7 +39,7 @@ WITH p AS (SELECT * FROM (SELECT pr.*, row_number() OVER (PARTITION BY pr.pair_i
                           FROM pairs pr WHERE pr.date BETWEEN {{from}} AND {{to}}) x WHERE x.rn = 1)
 SELECT f.fill_utc, f.date, f.pair_id, p.kalshi_question, p.rule_status, f.maker_venue, f.side, f.kind,
        CAST(round(f.price, 3) AS DECIMAL(18, 3)) AS price,
-       CAST(round(f.size, 0) AS DECIMAL(18, 0)) AS size,
+       CAST(round(f.size, 2) AS DECIMAL(18, 2)) AS size,
        CAST(round(f.quoted_edge_c, 2) AS DECIMAL(18, 2)) AS quoted_edge_c,
        CAST(round(f.realized_edge_c, 2) AS DECIMAL(18, 2)) AS realized_edge_c,
        CAST(round(f.profit, 2) AS DECIMAL(18, 2)) AS profit,

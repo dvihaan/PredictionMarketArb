@@ -28,12 +28,12 @@ WITH p AS (SELECT * FROM (SELECT pr.*, row_number() OVER (PARTITION BY pr.pair_i
 tm AS (
   SELECT t.date, pr.pair_id, t.venue, t.size, t.yes_price, t.taker
   FROM trades t
-  JOIN pairs pr ON pr.date = t.date AND pr.kalshi_ticker = t.market
+  JOIN pairs pr ON pr.date = t.date AND pr.date BETWEEN {{from}} AND {{to}} AND pr.kalshi_ticker = t.market
   WHERE t.date BETWEEN {{from}} AND {{to}} AND t.venue = 'kalshi'
   UNION ALL
   SELECT t.date, pr.pair_id, t.venue, t.size, t.yes_price, t.taker
   FROM trades t
-  JOIN pairs pr ON pr.date = t.date AND pr.poly_yes_token = t.market
+  JOIN pairs pr ON pr.date = t.date AND pr.date BETWEEN {{from}} AND {{to}} AND pr.poly_yes_token = t.market
   WHERE t.date BETWEEN {{from}} AND {{to}} AND t.venue = 'poly'),
 tr AS (
   SELECT m.date, m.pair_id, m.venue, count(*) AS trades, sum(m.size) AS contracts,
@@ -81,7 +81,7 @@ j AS (
   FROM tr
   FULL OUTER JOIN qt ON qt.date = tr.date AND qt.pair_id = tr.pair_id AND qt.venue = tr.venue)
 SELECT j.date, j.pair_id, j.venue, p.kalshi_question, j.trades,
-       CAST(round(j.contracts, 0) AS DECIMAL(18, 0)) AS contracts,
+       CAST(round(j.contracts, 2) AS DECIMAL(18, 2)) AS contracts,
        CAST(round(j.dollars, 2) AS DECIMAL(18, 2)) AS dollar_volume,
        CAST(round(m.median_x, 2) AS DECIMAL(18, 2)) AS typical_spread_c,
        CAST(round(100.0 * j.both_ms / nullif(j.counted_ms, 0), 1) AS DECIMAL(18, 1)) AS both_sides_pct

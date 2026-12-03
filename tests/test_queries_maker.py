@@ -31,8 +31,9 @@ Q08_COLUMNS = ["date", "pair_id", "venue", "kalshi_question", "trades", "contrac
 
 
 def live(pair_id="A", **changes):
-    """A maker_fills_live row of the default model of the queries (pessimistic cancels, 1000 ms) unless said."""
-    return fill_live(**{"pair_id": pair_id, "latency_ms": 1000, **changes})
+    """A maker_fills_live row of the default model of the queries (pessimistic cancels, 1000 ms) unless said; its kind
+    is what the writer emits, `touch` or `through`."""
+    return fill_live(**{"pair_id": pair_id, "latency_ms": 1000, "kind": "touch", **changes})
 
 
 def trade(market, taker, price, size, trade_id=None, **changes):
@@ -123,9 +124,9 @@ class MakerFillsTest(MakerCase):
         self.fx.add("pairs", D20, [pair(pair_id="A", kalshi_question="Will A?")])
         self.two_fills()
         self.assertEqual(self.q07a(**self.DAY), [
-            (D20 + " 10:00:00", D20, "A", "Will A?", "read-close", "kalshi", "yes", "trade", 0.42, 10.0, 2.0, 1.0, 0.1,
+            (D20 + " 10:00:00", D20, "A", "Will A?", "read-close", "kalshi", "yes", "touch", 0.42, 10.0, 2.0, 1.0, 0.1,
              5.0, 10.0, -1.0, 1.0, None, False, False),
-            (D20 + " 11:00:00", D20, "A", "Will A?", "read-close", "kalshi", "yes", "trade", 0.55, 30.0, 1.0, 2.0, 0.6,
+            (D20 + " 11:00:00", D20, "A", "Will A?", "read-close", "kalshi", "yes", "touch", 0.55, 30.0, 1.0, 2.0, 0.6,
              15.0, 20.0, None, 3.0, 2.0, True, True)])
         # the other model and latency are one choice away
         pro_rata = self.q07a(cancel_model="pro-rata", **self.DAY)
@@ -136,11 +137,14 @@ class MakerFillsTest(MakerCase):
     def test_q07a_rounding(self):
         self.fx.add("pairs", D20, [pair(pair_id="A")])
         self.fx.add("maker_fills_live", D20, [
-            live(price=0.123456, size=12.4, quoted_edge_c=1.23456, realized_edge_c=-0.00456, profit=0.123456,
-                 capital=4.56789, annualized_pct=12.3456, markout_1s_c=0.6666, markout_10s_c=-0.3333,
-                 markout_60s_c=1.2)])
+            live(fill_utc=D20 + " 10:00:00", price=0.123456, size=12.37, quoted_edge_c=1.23456,
+                 realized_edge_c=-0.00456, profit=0.123456, capital=4.56789, annualized_pct=12.3456,
+                 markout_1s_c=0.6666, markout_10s_c=-0.3333, markout_60s_c=1.2),
+            live(fill_utc=D20 + " 11:00:00", size=0.4)])
+        # a fill's size keeps 2 decimals (fills are often fractional): a 0.4 contract fill is not 0
         self.assertEqual([r[8:18] for r in self.q07a(**self.DAY)],
-                         [(0.123, 12.0, 1.23, -0.0, 0.12, 4.57, 12.3, 0.67, -0.33, 1.2)])
+                         [(0.123, 12.37, 1.23, -0.0, 0.12, 4.57, 12.3, 0.67, -0.33, 1.2),
+                          (None, 0.4, None, None, None, None, None, None, None, None)])
 
     def test_q07a_order(self):
         # by fill time, pair, venue, side; then the rest (date, names, kind, price, size, ...)
@@ -150,19 +154,20 @@ class MakerFillsTest(MakerCase):
             live("B", fill_utc=t1, maker_venue="kalshi", side="yes"),
             live("A", fill_utc=t2, maker_venue="poly", side="yes"),
             live("A", fill_utc=t2, maker_venue="kalshi", side="no"),
-            live("A", fill_utc=t2, maker_venue="kalshi", side="yes", kind="trade", price=0.50, size=2.0),
-            live("A", fill_utc=t2, maker_venue="kalshi", side="yes", kind="trade", price=0.40, size=9.0),
-            live("A", fill_utc=t2, maker_venue="kalshi", side="yes", kind="through", price=0.30, size=1.0),
-            live("A", fill_utc=t2, maker_venue="kalshi", side="yes", kind="trade", price=0.40, size=3.0)])
+            live("A", fill_utc=t2, maker_venue="kalshi", side="yes", kind="touch", price=0.50, size=2.0),
+            live("A", fill_utc=t2, maker_venue="kalshi", side="yes", kind="touch", price=0.40, size=9.0),
+            live("A", fill_utc=t2, maker_venue="kalshi", side="yes", kind="through", price=0.60, size=1.0),
+            live("A", fill_utc=t2, maker_venue="kalshi", side="yes", kind="touch", price=0.40, size=3.0)])
         got = self.q07a(**self.DAY)
+        # the kind comes before the price: the through fill has the highest price and still comes first
         self.assertEqual([(r[0][11:], r[2], r[5], r[6], r[7], r[8], r[9]) for r in got], [
-            ("09:00:00", "B", "kalshi", "yes", "trade", None, None),
-            ("10:00:00", "A", "kalshi", "no", "trade", None, None),
-            ("10:00:00", "A", "kalshi", "yes", "through", 0.30, 1.0),
-            ("10:00:00", "A", "kalshi", "yes", "trade", 0.40, 3.0),
-            ("10:00:00", "A", "kalshi", "yes", "trade", 0.40, 9.0),
-            ("10:00:00", "A", "kalshi", "yes", "trade", 0.50, 2.0),
-            ("10:00:00", "A", "poly", "yes", "trade", None, None)])
+            ("09:00:00", "B", "kalshi", "yes", "touch", None, None),
+            ("10:00:00", "A", "kalshi", "no", "touch", None, None),
+            ("10:00:00", "A", "kalshi", "yes", "through", 0.60, 1.0),
+            ("10:00:00", "A", "kalshi", "yes", "touch", 0.40, 3.0),
+            ("10:00:00", "A", "kalshi", "yes", "touch", 0.40, 9.0),
+            ("10:00:00", "A", "kalshi", "yes", "touch", 0.50, 2.0),
+            ("10:00:00", "A", "poly", "yes", "touch", None, None)])
 
     def test_q07a_no_pairs_row_keeps_the_fill_with_empty_names(self):
         self.fx.add("pairs", D20, [pair(pair_id="A", kalshi_question="Will A?")])
@@ -280,6 +285,26 @@ class MakerFillsTest(MakerCase):
         self.assertEqual(summary[0][5], sum(r[9] for r in fills))
         self.assertAlmostEqual(summary[0][8], sum(r[12] for r in fills), places=2)
 
+    def test_q07b_contracts_keep_two_decimals_and_match_the_sizes_of_q07a(self):
+        self.fx.add("pairs", D20, [pair(pair_id="A")])
+        sizes = [0.4, 12.37, 0.05, 3.2]
+        self.fx.add("maker_fills_live", D20, [live(fill_utc=D20 + " 0%d:00:00" % i, size=size, profit=0.1)
+                                              for i, size in enumerate(sizes)])
+        fills = self.q07a(**self.DAY)
+        self.assertEqual([r[9] for r in fills], sizes)
+        summary = self.q07b(**self.DAY)
+        self.assertEqual(summary[0][5], 16.02)
+        self.assertAlmostEqual(summary[0][5], sum(r[9] for r in fills), places=2)
+
+    def test_q07b_no_pairs_row_keeps_the_pair_with_empty_names(self):
+        self.fx.add("pairs", D20, [pair(pair_id="A", kalshi_question="Will A?")])
+        self.fx.add("maker_fills_live", D20, [live("Z", size=1.0, profit=0.1), live("A", size=1.0, profit=0.2)])
+        self.assertEqual([r[:4] for r in self.q07b(**self.DAY)],
+                         [("A", "kalshi", "Will A?", "read-close"), ("Z", "kalshi", None, None)])
+        # a rule status filter on a specific status drops the pair whose status is unknown; 'all' keeps it
+        self.assertEqual([r[0] for r in self.q07b(rule_status="read-close", **self.DAY)], ["A"])
+        self.assertEqual([r[0] for r in self.q07b(rule_status="all", **self.DAY)], ["A", "Z"])
+
     # ---- Q7c ---------------------------------------------------------------------------------------------------
 
     def q07c(self, **values):
@@ -328,6 +353,12 @@ class MakerFillsTest(MakerCase):
         self.fx.add("maker_fills_baseline", D20, [fill_baseline(pair_id="Z", size=1.0, kalshi_question="Own?")])
         self.assertEqual([r[:5] for r in self.q07c(**self.DAY)], [("Z", "queue", "kalshi", None, None)])
         self.assertEqual(self.q07c(rule_status="read-close", **self.DAY), [])
+
+    def test_q07c_contracts_keep_two_decimals(self):
+        self.fx.add("pairs", D20, [pair(pair_id="A")])
+        self.fx.add("maker_fills_baseline", D20, [fill_baseline(pair_id="A", size=0.4),
+                                                  fill_baseline(pair_id="A", size=12.37)])
+        self.assertEqual([r[5:7] for r in self.q07c(**self.DAY)], [(2, 12.77)])
 
     def test_q07c_incomplete_days(self):
         self.incomplete_day(D21)
@@ -396,6 +427,13 @@ class ActivityTest(MakerCase):
         self.assertEqual(self.q08(**self.DAY), [
             (D20, "A", "kalshi", "Will A?", 2, 15.0, 6.0, 10.0, 80.0),
             (D20, "A", "poly", "Will A?", 0, 0.0, 0.0, None, 0.0)])
+
+    def test_q08_contracts_keep_two_decimals(self):
+        self.fx.add("pairs", D20, [pair(pair_id="A", kalshi_ticker="KA")])
+        self.fx.add("trades", D20, [trade("KA", "buy_yes", 0.40, 0.4, "t1"), trade("KA", "buy_yes", 0.40, 12.37, "t2")],
+                    venue="kalshi")
+        # 0.4 + 12.37 contracts, each paid 0.40
+        self.assertEqual([r[4:7] for r in self.q08(venue="kalshi", **self.DAY)], [(2, 12.77, 5.11)])
 
     def test_q08_median_is_the_lower_one_when_even(self):
         self.fx.add("pairs", D20, [pair(pair_id="A", kalshi_ticker="KA")])

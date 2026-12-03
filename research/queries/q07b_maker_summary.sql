@@ -54,7 +54,7 @@ agg AS (
     AND ({{include_incomplete}} = 'yes' OR f.date NOT IN (SELECT dq.date FROM daily_quality dq WHERE NOT dq.complete))
   GROUP BY f.pair_id, f.maker_venue)
 SELECT a.pair_id, a.maker_venue, p.kalshi_question, p.rule_status, a.fills,
-       CAST(round(a.contracts, 0) AS DECIMAL(18, 0)) AS contracts,
+       CAST(round(a.contracts, 2) AS DECIMAL(18, 2)) AS contracts,
        CAST(round(a.quoted, 2) AS DECIMAL(18, 2)) AS quoted_edge_c,
        CAST(round(a.realized, 2) AS DECIMAL(18, 2)) AS realized_edge_c,
        CAST(round(a.profit_sum, 2) AS DECIMAL(18, 2)) AS profit,
@@ -66,4 +66,6 @@ SELECT a.pair_id, a.maker_venue, p.kalshi_question, p.rule_status, a.fills,
 FROM agg a
 LEFT JOIN p ON p.pair_id = a.pair_id
 WHERE ({{rule_status}} = 'all' OR p.rule_status = {{rule_status}})
+-- profit here is the rounded output column, on purpose: sums can differ in the last digits between engines, and the
+-- shown value is what both must order by
 ORDER BY profit DESC NULLS LAST, a.pair_id, a.maker_venue
