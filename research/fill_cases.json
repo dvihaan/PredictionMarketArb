@@ -240,6 +240,26 @@
     "expected": "SELECT 2.5"
   },
   {
+    "name": "number: a small fraction is written as Python repr (5e-05), not 0.00005",
+    "query": "-- Q1. Gap overview\n-- param min_gap_c: number(0, 100) | Minimum gap (¢) | default: 0\nSELECT {{min_gap_c}}",
+    "values": {
+      "min_gap_c": "0.00005"
+    },
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "expected": "SELECT 5e-05"
+  },
+  {
     "name": "number: both ends of the range",
     "query": "-- Q9. Number\n-- param n: number(0, 100) | Minimum gap (¢) | default: 0\nSELECT {{n}}",
     "values": {
