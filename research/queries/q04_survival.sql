@@ -28,13 +28,19 @@ WITH p AS (SELECT * FROM (SELECT pr.*, row_number() OVER (PARTITION BY pr.pair_i
                           FROM pairs pr WHERE pr.date BETWEEN {{from}} AND {{to}}) x WHERE x.rn = 1),
 -- the first episode of every part (one day, one opportunity id), by (start, start profit, start size, duration, peak
 -- profit, the larger first), kept if no episode of the part continues from the previous midnight. A part that does not
--- continue always starts an opportunity, and a part that does is no appearance, so the chain of Q3 is not needed here
+-- continue always starts an opportunity, and a part that does is no appearance, so the chain of Q3 is not needed here.
+-- There is no start time finer than a second, so episodes can tie on all those keys: the profits at the delays are
+-- appended to the order (the larger first, an unknown one last) so that tied episodes give the same answer in every
+-- engine
 f AS (
   SELECT x.* FROM (
     SELECT e.*,
            row_number() OVER (PARTITION BY e.date, e.pair_id, e.basket, e.opportunity_id
-                              ORDER BY e.start_utc, e.start_profit DESC, e.start_size DESC, e.duration_s DESC,
-                                       e.peak_profit DESC) AS part_first,
+                              ORDER BY e.start_utc ASC NULLS LAST, e.start_profit DESC NULLS LAST,
+                                       e.start_size DESC NULLS LAST, e.duration_s DESC NULLS LAST,
+                                       e.peak_profit DESC NULLS LAST,
+                                       e.profit_50ms DESC NULLS LAST, e.profit_250ms DESC NULLS LAST,
+                                       e.profit_1000ms DESC NULLS LAST, e.profit_5000ms DESC NULLS LAST) AS part_first,
            bool_or(e.continues) OVER (PARTITION BY e.date, e.pair_id, e.basket, e.opportunity_id) AS part_continues
     FROM episodes e) x
   WHERE x.part_first = 1 AND NOT coalesce(x.part_continues, false))

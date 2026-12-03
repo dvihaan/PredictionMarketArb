@@ -105,6 +105,17 @@ class EpisodeCase(unittest.TestCase):
         self.assertEqual(got, columns)
         return as_plain(rows)
 
+    def both_orders(self, rows, query):
+        """`query()` on a fresh fixture holding `rows` written in the given order, and again in the reverse order. The
+        two results must be the same (the rows tie, so an engine may meet them in either order); returns it."""
+        results = []
+        for ordered in (rows, rows[::-1]):
+            self.setUp()
+            self.put(ordered)
+            results.append(query())
+        self.assertEqual(results[0], results[1])
+        return results[0]
+
     def q3(self, **values):
         values = {"from": D20, "to": D24, "budget": "full", **values}
         return self.rows("q03", Q03_COLUMNS, **values)
@@ -337,6 +348,45 @@ class Q03Test(EpisodeCase):
                          [("T", "2026-11-20 23:00:00", 3, False), ("U", "2026-11-21 00:00:00", 3, None)])
         self.assertEqual(self.q3(actionable_only="yes"), [])
 
+    # what Q3 reads from an opportunity's first episode besides the five keys of its order, in the order of the
+    # tie-break, each larger first with an empty value last: (column, budget that shows it, output column)
+    TIE_COLUMNS = (("profit_1k", "1k", 9), ("size_1k", "1k", 10), ("profit_10k", "10k", 9), ("size_10k", "10k", 10),
+                   ("profit_50k", "50k", 9), ("size_50k", "50k", 10), ("start_capital_kalshi", "full", 11),
+                   ("start_capital_poly", "full", 12), ("start_total_annualized_pct", "full", 13),
+                   ("tbill_pct", "full", 14), ("start_excess_pct", "full", 15))
+
+    def test_ties_on_the_keys_of_the_first_episode_are_broken_by_what_is_read_from_it(self):
+        # two same-second episodes of one opportunity equal on start profit, size, duration and peak profit: the
+        # larger value of the first column that differs wins, an empty value loses, whatever the order they are in
+        def pair_of(pair_id, a, b):
+            same = dict(pair_id=pair_id, start_profit=5, start_size=10, peak_profit=7)
+            return [ep("2026-11-20 10:00:00", 30, **same, **a), ep("2026-11-20 10:00:00", 30, **same, **b)]
+        rows = []
+        for n, (column, _, _) in enumerate(self.TIE_COLUMNS):
+            rows += pair_of("K%d" % n, {column: 1.0}, {column: 2.0})           # the larger one
+            rows += pair_of("N%d" % n, {column: None}, {column: 3.0})          # an empty one loses
+        # an earlier column outranks a later one, in the opposite direction
+        rows += pair_of("X", dict(profit_1k=6, size_1k=50), dict(profit_1k=4, size_1k=90))
+        rows += pair_of("Y", dict(profit_1k=4, size_1k=50), dict(profit_1k=4, size_1k=90))
+
+        def by_budget():
+            return {b: {r[2]: r for r in self.q3(budget=b)} for b in ("1k", "10k", "50k", "full")}
+        got = self.both_orders(rows, by_budget)
+        for n, (column, budget, out) in enumerate(self.TIE_COLUMNS):
+            self.assertEqual(got[budget]["K%d" % n][out], 2.0, column)
+            self.assertEqual(got[budget]["N%d" % n][out], 3.0, column)
+        self.assertEqual(got["1k"]["X"][9:11], (6.0, 50.0))
+        self.assertEqual(got["1k"]["Y"][9:11], (4.0, 90.0))
+
+    def test_ties_on_the_keys_of_the_last_ending_episode_are_broken_by_its_end_reason(self):
+        def pair_of(pair_id, a, b):
+            same = dict(pair_id=pair_id, start_profit=5, start_size=10, peak_profit=7)
+            return [ep("2026-11-20 10:00:00", 30, **same, end_reason=a), ep("2026-11-20 10:00:00", 30, **same,
+                                                                              end_reason=b)]
+        rows = pair_of("B", "edge_gone", "closed") + pair_of("C", None, "edge_gone")
+        got = self.both_orders(rows, lambda: {r[2]: r[17] for r in self.q3()})
+        self.assertEqual(got, {"B": "closed", "C": "edge_gone"})
+
     def test_lint_clean(self):
         self.assertEqual(lint(load("q03")), [])
 
@@ -407,6 +457,27 @@ class Q04Test(EpisodeCase):
     def test_a_part_that_continues_is_not_an_appearance_even_with_no_earlier_day(self):
         self.put(ep("2026-11-21 00:00:00", 5, continues=True, start_profit=3, profit_1000ms=3))
         self.assertEqual(self.q4(), [])
+
+    def test_ties_on_the_keys_of_the_first_episode_are_broken_by_its_delayed_profits(self):
+        # two same-second episodes of one part equal on start profit, size, duration and peak profit: the larger profit
+        # at the first delay that differs wins (an unknown one loses), whatever the order they are in
+        def pair_of(pair_id, a, b):
+            same = dict(pair_id=pair_id, start_profit=10, start_size=10, peak_profit=7)
+            return [ep("2026-11-20 10:00:00", 30, **same, **a), ep("2026-11-20 10:00:00", 30, **same, **b)]
+        rows = (pair_of("A1", dict(profit_50ms=1, profit_250ms=9), dict(profit_50ms=7, profit_250ms=2))
+                + pair_of("A2", dict(profit_50ms=5, profit_250ms=9, profit_1000ms=1),
+                          dict(profit_50ms=5, profit_250ms=2, profit_1000ms=8))
+                + pair_of("A3", dict(profit_50ms=5, profit_250ms=5, profit_1000ms=5, profit_5000ms=None),
+                          dict(profit_50ms=5, profit_250ms=5, profit_1000ms=5, profit_5000ms=3))
+                + pair_of("A4", dict(profit_50ms=None), dict(profit_50ms=2))
+                + pair_of("A5", dict(profit_50ms=5, profit_250ms=5, profit_1000ms=1),
+                          dict(profit_50ms=5, profit_250ms=5, profit_1000ms=8)))
+        got = self.both_orders(rows, lambda: {r[0]: r for r in self.q4()})
+        self.assertEqual(got["A1"][4:13], (1, 100.0, 70.0, 1, 100.0, 20.0, 0, None, None))     # 7 and 2 of 10
+        self.assertEqual(got["A2"][4:13], (1, 100.0, 50.0, 1, 100.0, 90.0, 1, 100.0, 10.0))     # 250 ms outranks 1 s
+        self.assertEqual(got["A3"][13:16], (1, 100.0, 30.0))
+        self.assertEqual(got["A4"][4:7], (1, 100.0, 20.0))
+        self.assertEqual(got["A5"][10:13], (1, 100.0, 80.0))
 
     def test_lint_clean(self):
         self.assertEqual(lint(load("q04")), [])

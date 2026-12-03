@@ -63,16 +63,27 @@ chain AS (
   FROM prev t),
 -- every episode with its opportunity's number and the start of the opportunity's first part. First episode of an
 -- opportunity: by (start, start profit, start size, duration, peak profit, the larger first). Last to end: the latest
--- start, then the longest (episodes of a pair and direction do not overlap), then the reverse of the other keys
+-- start, then the longest (episodes of a pair and direction do not overlap), then the reverse of the other keys. There
+-- is no start time finer than a second, so episodes can tie on all those keys: the columns read from the chosen
+-- episode are appended to its order (the larger first, an empty one last, the end reason alphabetical) so that tied
+-- episodes give the same answer in every engine
 oe AS (
   SELECT e.*, c.opp_no, c.part_start,
          min(c.part_start) OVER (PARTITION BY e.pair_id, e.basket, c.opp_no) AS opp_start,
          row_number() OVER (PARTITION BY e.pair_id, e.basket, c.opp_no
-                            ORDER BY e.start_utc, e.start_profit DESC, e.start_size DESC, e.duration_s DESC,
-                                     e.peak_profit DESC) AS opp_first,
+                            ORDER BY e.start_utc ASC NULLS LAST, e.start_profit DESC NULLS LAST,
+                                     e.start_size DESC NULLS LAST, e.duration_s DESC NULLS LAST,
+                                     e.peak_profit DESC NULLS LAST,
+                                     e.profit_1k DESC NULLS LAST, e.size_1k DESC NULLS LAST,
+                                     e.profit_10k DESC NULLS LAST, e.size_10k DESC NULLS LAST,
+                                     e.profit_50k DESC NULLS LAST, e.size_50k DESC NULLS LAST,
+                                     e.start_capital_kalshi DESC NULLS LAST, e.start_capital_poly DESC NULLS LAST,
+                                     e.start_total_annualized_pct DESC NULLS LAST, e.tbill_pct DESC NULLS LAST,
+                                     e.start_excess_pct DESC NULLS LAST) AS opp_first,
          row_number() OVER (PARTITION BY e.pair_id, e.basket, c.opp_no
-                            ORDER BY e.start_utc DESC, e.duration_s DESC, e.start_profit, e.start_size,
-                                     e.peak_profit) AS opp_last
+                            ORDER BY e.start_utc DESC NULLS LAST, e.duration_s DESC NULLS LAST,
+                                     e.start_profit ASC NULLS LAST, e.start_size ASC NULLS LAST,
+                                     e.peak_profit ASC NULLS LAST, e.end_reason ASC NULLS LAST) AS opp_last
   FROM episodes e
   JOIN chain c ON c.date = e.date AND c.pair_id = e.pair_id AND c.basket = e.basket
               AND c.opportunity_id = e.opportunity_id),
