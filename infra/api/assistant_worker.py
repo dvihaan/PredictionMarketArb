@@ -20,8 +20,12 @@ Money, in the order that keeps the record and the spend agreeing (common.release
     record is left alone and the cost is charged directly, since the API released with nothing charged;
   - whatever happens, a `finally` gives the reservation back (with the cost if Bedrock answered, else 0).
 The worker finishes or fails by its own deadline (DEADLINE_SECONDS of the function's 180 s) and does not raise once
-it has a question id: a retried asynchronous invocation would call Bedrock, and bill, again (the stack is to set the
-function's retries to 0 as well).
+it has a question id: a retried asynchronous invocation would call Bedrock, and bill, again (the stack sets the
+function's retries to 0 as well). The lambda context, when there is one, is a backstop for that deadline: the call is
+not started if the function's own clock leaves it less than the call needs (the function's timeout may be set lower).
+
+The record is finished with an S3 conditional write (put_object IfMatch, boto3 1.35.6x or later): the first time a
+container makes its clients it logs an ERROR naming the boto3 version if this runtime's boto3 cannot send IfMatch.
 
 Environment: BUCKET, SPEND_TABLE, MODEL (the default model name, "opus-5-5"), OPUS_PROFILE_ARN and SONNET_PROFILE_ARN
 (the application inference profiles the model names map to). The worker never starts an Athena query.
@@ -38,6 +42,7 @@ from botocore.exceptions import ClientError, ConnectTimeoutError, ReadTimeoutErr
 import common
 
 DEADLINE_SECONDS = 170          # of the function's 180: the worker is done by then, records written, money settled
+FUNCTION_MARGIN_SECONDS = 10    # what the function's own clock keeps back at the call (the function's 180 - 170)
 BEDROCK_CONNECT_TIMEOUT = 10    # the Bedrock client's timeouts, with no retries (one more try would not fit)
 BEDROCK_READ_TIMEOUT = 140      # Converse waits for the whole answer: this is the longest the call can take
 CHARS_PER_TOKEN = 3             # the most characters one input token is assumed to hold: sizes the reservation
@@ -263,13 +268,26 @@ def bedrock_config():
                   retries={"total_max_attempts": 1})
 
 
+def check_conditional_writes(s3):
+    """Log an ERROR naming the boto3 version if `s3`'s put_object cannot send IfMatch (the botocore service model
+    lacks it): every record write would then fail on the first call, leaving the question pending until the API
+    gives up on it. Run when the real clients are made, so it shows once per container, before any question."""
+    import boto3
+    if "IfMatch" not in s3.meta.service_model.operation_model("PutObject").input_shape.members:
+        logging.error("boto3 %s cannot send IfMatch with put_object (boto3 1.35.6x or later can): the assistant "
+                      "cannot finish any record. Use a Lambda runtime with a newer boto3, or package one.",
+                      boto3.__version__)
+
+
 def make_clients():
     import boto3
     # S3 and DynamoDB answer in milliseconds: a hang is a failure, and a short one
     quick = Config(connect_timeout=5, read_timeout=10, retries={"max_attempts": 2})
-    return {"s3": boto3.client("s3", config=quick),
-            "dynamodb": boto3.resource("dynamodb", config=quick).Table(os.environ["SPEND_TABLE"]),
-            "bedrock": boto3.client("bedrock-runtime", config=bedrock_config())}
+    clients = {"s3": boto3.client("s3", config=quick),
+               "dynamodb": boto3.resource("dynamodb", config=quick).Table(os.environ["SPEND_TABLE"]),
+               "bedrock": boto3.client("bedrock-runtime", config=bedrock_config())}
+    check_conditional_writes(clients["s3"])
+    return clients
 
 
 def error_text(error):
@@ -285,9 +303,9 @@ def error_text(error):
 class Job:
     """One question: what has been learned (the record, the cost) and what has been settled (record, money)."""
 
-    def __init__(self, clients, id, started):
+    def __init__(self, clients, id, started, context=None):
         self.s3, self.table, self.bedrock = clients["s3"], clients["dynamodb"], clients["bedrock"]
-        self.bucket, self.id, self.started = os.environ["BUCKET"], id, started
+        self.bucket, self.id, self.started, self.context = os.environ["BUCKET"], id, started, context
         self.record = self.etag = None      # the pending record and its version, as read
         self.usage = self.cost = None       # once Bedrock answered: its tokens and what they cost (USD)
         self.cost_micros = 0
@@ -295,7 +313,12 @@ class Job:
         self.settled = False                # the reservation is given back and the cost charged
 
     def remaining(self):
-        return self.started + DEADLINE_SECONDS - _clock()
+        """Seconds left before the worker must be done: by its own clock, and by the function's (the lambda
+        context, when given) less the margin kept back for the record and the money."""
+        left = self.started + DEADLINE_SECONDS - _clock()
+        if self.context is not None:
+            left = min(left, self.context.get_remaining_time_in_millis() / 1000 - FUNCTION_MARGIN_SECONDS)
+        return left
 
     def run(self):
         s3, id = self.s3, self.id
@@ -381,8 +404,9 @@ class Job:
 
 
 def handler(event, context, clients=None):
-    """Lambda entry. `clients` (tests): s3, dynamodb (the spend Table) and bedrock; None uses real boto3 clients,
-    made once per container. Does not raise (a missing environment variable apart)."""
+    """Lambda entry. `context` is the lambda context (its remaining time is a backstop for the deadline) or None.
+    `clients` (tests): s3, dynamodb (the spend Table) and bedrock; None uses real boto3 clients, made once per
+    container. Does not raise (a missing environment variable apart)."""
     global _clients
     id = (event or {}).get("id")
     if not isinstance(id, str) or not common.QUESTION_ID.fullmatch(id):
@@ -392,7 +416,7 @@ def handler(event, context, clients=None):
         if _clients is None:
             _clients = make_clients()
         clients = _clients
-    job = Job(clients, id, _clock())
+    job = Job(clients, id, _clock(), context)
     try:
         job.run()
     except Exception:

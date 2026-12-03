@@ -11,6 +11,7 @@ import json
 import os
 import sys
 import tempfile
+import types
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
@@ -113,6 +114,16 @@ class FakeBedrock:
         return self.response
 
 
+class Context:
+    """The lambda context: how many milliseconds the function has left."""
+
+    def __init__(self, remaining_ms):
+        self.remaining_ms = remaining_ms
+
+    def get_remaining_time_in_millis(self):
+        return self.remaining_ms
+
+
 class UnusableAthena:
     """The worker never queries Athena: any use of this client fails the test."""
 
@@ -149,16 +160,16 @@ class WorkerCase(unittest.TestCase):
         self.pending_etag = self.s3.etag(common.record_key(id))  # the version of the record as the API left it
         return id
 
-    def run_worker(self, id, logs=None, clients=None):
+    def run_worker(self, id, logs=None, clients=None, context=None):
         """Run the handler (it must not raise) and return what it logged. `logs` is the level the run must log at
         (a "WARNING" or "ERROR" line is expected); None: nothing at WARNING or above may be logged."""
         clients = clients or self.clients
         if logs is None:
             with self.assertNoLogs(level="WARNING"):
-                self.assertIsNone(assistant_worker.handler({"id": id}, None, clients))
+                self.assertIsNone(assistant_worker.handler({"id": id}, context, clients))
             return []
         with self.assertLogs(level=logs) as captured:
-            self.assertIsNone(assistant_worker.handler({"id": id}, None, clients))
+            self.assertIsNone(assistant_worker.handler({"id": id}, context, clients))
         return captured.output
 
     def record(self, id):
@@ -586,6 +597,34 @@ class HandlerTest(WorkerCase):
                          ("error", "The assistant did not answer in time"))
         self.assertEqual(self.month(), {"committed_micros": 0, "spent_micros": 0, "inflight": 0})
 
+    def test_the_functions_own_clock_is_a_backstop_for_the_deadline(self):
+        """The lambda context knows the real time left (the function's timeout may be set below 180 s): the call
+        needs BEDROCK_CONNECT_TIMEOUT + BEDROCK_READ_TIMEOUT seconds, and the same margin as DEADLINE_SECONDS leaves
+        of the 180 s (10 s) is kept back for the record and the money."""
+        longest = assistant_worker.BEDROCK_CONNECT_TIMEOUT + assistant_worker.BEDROCK_READ_TIMEOUT
+        margin = assistant_worker.FUNCTION_MARGIN_SECONDS
+        self.assertEqual(margin, 180 - assistant_worker.DEADLINE_SECONDS)
+        enough = Context((longest + margin) * 1000)
+        id = self.ask()
+        self.run_worker(id, context=enough)
+        self.assertEqual((len(self.bedrock.calls), self.record(id)["state"]), (1, "done"))
+        short = Context((longest + margin) * 1000 - 1)  # a millisecond short, with plenty left by the worker's clock
+        id = self.ask()
+        self.run_worker(id, logs="WARNING", context=short)
+        self.assertEqual(len(self.bedrock.calls), 1)  # no second call
+        self.assertEqual((self.record(id)["state"], self.record(id)["error"]),
+                         ("error", "The assistant did not answer in time"))
+        self.assertEqual(self.month(), {"committed_micros": common.micros(COST), "spent_micros": common.micros(COST),
+                                        "inflight": 0})  # the second question cost nothing and gave its reservation back
+
+    def test_the_context_never_extends_the_workers_own_deadline(self):
+        longest = assistant_worker.BEDROCK_CONNECT_TIMEOUT + assistant_worker.BEDROCK_READ_TIMEOUT
+        id = self.ask()
+        self.slow_library(assistant_worker.DEADLINE_SECONDS - longest + 1)  # the worker's clock is a second short
+        self.run_worker(id, logs="WARNING", context=Context(600_000))
+        self.assertEqual(self.bedrock.calls, [])
+        self.assertEqual(self.record(id)["error"], "The assistant did not answer in time")
+
     def test_a_request_larger_than_the_reservation_pays_for_is_refused_before_the_call(self):
         id = self.ask()
         big = {"id": "q99_big", "file": "q99_big.sql", "title": "Q99. Big"}
@@ -640,6 +679,31 @@ class ClientsTest(unittest.TestCase):
                 with self.assertLogs(level="ERROR"):  # no such question: nothing to do, and the error is logged
                     assistant_worker.handler({"id": common.new_id(T0)}, None)
         self.assertEqual(made, [1])
+
+    def test_the_cold_start_check_is_silent_when_this_boto3_can_send_ifmatch(self):
+        import boto3
+        client = boto3.client("s3", region_name="us-east-2", aws_access_key_id="test", aws_secret_access_key="test")
+        with self.assertNoLogs(level="ERROR"):
+            assistant_worker.check_conditional_writes(client)
+
+    def test_an_old_boto3_without_ifmatch_is_logged_as_an_error_naming_its_version(self):
+        import boto3
+
+        class Shape:
+            members = {"Bucket": None, "Key": None, "Body": None}  # put_object before IfMatch existed
+        old = types.SimpleNamespace(meta=types.SimpleNamespace(service_model=types.SimpleNamespace(
+            operation_model=lambda name: types.SimpleNamespace(input_shape=Shape))))
+        with self.assertLogs(level="ERROR") as logs:
+            assistant_worker.check_conditional_writes(old)
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("boto3 " + boto3.__version__, logs.output[0])
+        self.assertIn("IfMatch", logs.output[0])
+
+    def test_the_real_clients_are_checked_once_when_they_are_made(self):
+        env = {**ENV, "AWS_DEFAULT_REGION": "us-east-2", "AWS_ACCESS_KEY_ID": "test", "AWS_SECRET_ACCESS_KEY": "test"}
+        with mock.patch.dict(os.environ, env), mock.patch.object(assistant_worker, "check_conditional_writes") as check:
+            clients = assistant_worker.make_clients()
+        check.assert_called_once_with(clients["s3"])
 
     def test_make_clients_builds_the_three_clients_with_their_timeouts(self):
         env = {**ENV, "AWS_DEFAULT_REGION": "us-east-2", "AWS_ACCESS_KEY_ID": "test", "AWS_SECRET_ACCESS_KEY": "test"}
