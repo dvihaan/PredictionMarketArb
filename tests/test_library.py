@@ -10,6 +10,7 @@ import re
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import duckdb
 
@@ -686,6 +687,34 @@ class ViewsLintTest(unittest.TestCase):
                 code, out, err = self.run_command(*argv)
                 self.assertEqual((code, out), (2, ""))
                 self.assertIn(word, err)
+
+    def test_query_command_prints_a_duckdb_error_scrubbed_and_exits_2(self):
+        # for a web source the cache folder, and so a DuckDB file error, is named after the host
+        host = "secret.example.com"
+        text = ("No files found that match the pattern '/home/x/.cache/prediction-market-arb/%s/curated/results/pairs/"
+                "date=1/part-0.parquet' (sent password hunter2 to https://%s/data)" % (host, host))
+        for error in (duckdb.IOException("IO Error: " + text), ValueError("not a value: " + text)):
+            for argv, env in [(["q99", "--source", "https://%s/data" % host], {"PMA_PASSWORD": "hunter2"}),
+                              (["q99"], {"PMA_URL": "https://%s/data" % host, "PMA_PASSWORD": "hunter2"}),
+                              (["q99", "--sql", "--source", "https://%s/data" % host], {"PMA_PASSWORD": "hunter2"})]:
+                with self.subTest(type(error).__name__, argv=argv):
+                    with mock.patch.dict(os.environ, env), \
+                            mock.patch.object(query, "open_data", return_value=self.data), \
+                            mock.patch.object(library, "run", side_effect=error), \
+                            mock.patch.object(library, "filled", side_effect=error):
+                        code, out, err = self.run_command(*argv)
+                    self.assertEqual((code, out), (2, ""))
+                    self.assertTrue(err.startswith("error: "), err)
+                    self.assertIn("No files found", err)
+                    for secret in (host, "hunter2"):
+                        self.assertNotIn(secret, err)
+
+    def test_source_secrets(self):
+        self.assertEqual(query.source_secrets("https://x.example.com/data"),
+                         ["https://x.example.com/data", "x.example.com"])
+        self.assertEqual(query.source_secrets("s3://bkt-y/a"), ["s3://bkt-y/a", "bkt-y"])
+        self.assertEqual(query.source_secrets("data/raw-local"), [])         # a local path stays readable
+        self.assertEqual((query.source_secrets(None), query.source_secrets("")), ([], []))
 
     def test_query_command_usage_errors(self):
         for argv in (["q99", "--source", self.fx.root, "--set", "from"], []):

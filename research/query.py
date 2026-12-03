@@ -12,12 +12,17 @@ and only those the query's views need are fetched. Filters not given with --set 
 (research/library.py).
 
 Prints the columns, up to 50 rows and the row count; --csv FILE writes every row. Exit code 2 for a filter value or
-query id that cannot be used, 1 for lint problems.
+query id that cannot be used, or a DuckDB error, 1 for lint problems. Error messages have the source's address, its
+host or bucket and the password blanked out (a DuckDB file error can name the cache folder, which is named after the
+host).
 """
 import argparse
 import csv
 import os
+import re
 import sys
+
+import duckdb
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
@@ -30,6 +35,23 @@ SHOWN = 50
 # open_data builds its own views over every file in the range it is given, downloading them. The library builds
 # the views a query needs, so open with a range that holds no day (from after to): only the manifest is read.
 NO_DAYS = ("9999-12-31", "0000-01-01")
+ACCOUNT_ID = re.compile(r"(?<![0-9])[0-9]{12}(?![0-9])")
+S3_ADDRESS = re.compile(r"s3://\S+")
+SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://([^/]*)")      # a web or s3 address; its group is the host or bucket
+
+
+def scrub(text, secrets):
+    """`text` without any of the `secrets`, any s3:// address or any 12-digit account number."""
+    for secret in sorted((s for s in secrets if s), key=len, reverse=True):
+        text = text.replace(secret, "***")
+    return ACCOUNT_ID.sub("***", S3_ADDRESS.sub("s3://***", text))
+
+
+def source_secrets(source):
+    """What a source address gives away: itself and, for a web or s3 address, its host or bucket (a local path has
+    neither, and stays readable; no source gives nothing)."""
+    m = SCHEME.match(source or "")
+    return [source, m.group(1)] if m else []
 
 
 def _cell(value):
@@ -90,6 +112,7 @@ def main(argv=None, folder=library.QUERIES_DIR):
         values[name] = value
     if args.lint:
         return _lint(args.qid, folder)
+    secrets = source_secrets(args.source) + source_secrets(os.environ.get("PMA_URL")) + [os.environ.get("PMA_PASSWORD")]
     try:
         query = library.load(args.qid, folder)
         data = open_data(args.source, None, *NO_DAYS, args.cache)
@@ -97,8 +120,8 @@ def main(argv=None, folder=library.QUERIES_DIR):
             print(library.filled(query, values, data)[0])
             return 0
         columns, rows = library.run(query, values, data)
-    except (FileNotFoundError, ValueError) as e:             # FillError is a ValueError
-        print("error: %s" % e, file=sys.stderr)
+    except (FileNotFoundError, ValueError, duckdb.Error) as e:             # FillError is a ValueError
+        print("error: %s" % scrub(str(e), secrets), file=sys.stderr)
         return 2
     _print_table(columns, rows[:SHOWN])
     print("%d row%s%s" % (len(rows), "" if len(rows) == 1 else "s",

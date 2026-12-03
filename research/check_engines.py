@@ -38,15 +38,12 @@ if ROOT not in sys.path:
 
 from analysis.data import open_data  # noqa: E402
 from research import library  # noqa: E402
-from research.query import NO_DAYS  # noqa: E402
+from research.query import NO_DAYS, scrub, source_secrets  # noqa: E402
 
 DOLLARS_PER_TB = 5.0
 SHOWN = 3                                   # differences listed per query
 CELL_WIDTH = 60                             # longest cell written in a difference
 PAGE = 1000                                 # rows per get_query_results call (Athena's limit)
-ACCOUNT_ID = re.compile(r"(?<![0-9])[0-9]{12}(?![0-9])")
-S3_ADDRESS = re.compile(r"s3://\S+")
-SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://([^/]*)")      # a web or s3 address; its group is the host or bucket
 MAX_WAIT_S = 600                            # an Athena query unfinished after this long is stopped
 
 
@@ -160,13 +157,6 @@ def busiest_pair(con, from_date, to_date):
 
 # ---- output ----------------------------------------------------------------------------------------------------
 
-def scrub(text, secrets):
-    """`text` without any of the `secrets`, any s3:// address or any 12-digit account number."""
-    for secret in sorted((s for s in secrets if s), key=len, reverse=True):
-        text = text.replace(secret, "***")
-    return ACCOUNT_ID.sub("***", S3_ADDRESS.sub("s3://***", text))
-
-
 def _error_text(e, secrets):
     lines = str(e).strip().splitlines() or [""]
     return scrub("%s: %s" % (type(e).__name__, lines[0]), secrets)[:300]      # scrub first: a cut can split a secret
@@ -214,13 +204,6 @@ def _date(text):
     return text
 
 
-def _source_secrets(source):
-    """What a source address gives away: itself and, for a web or s3 address, its host or bucket (a local path has
-    neither, and stays readable)."""
-    m = SCHEME.match(source)
-    return [source, m.group(1)] if m else []
-
-
 def _check_one(query, args, user_values, data, con, busiest, athena, database, workgroup, sleep):
     """(DuckDB columns, Athena columns, differences, rows in the longer result, bytes Athena scanned) of one query:
     its filled SQL run in DuckDB, then the same text in Athena."""
@@ -243,7 +226,7 @@ def _run(args, queries, user_values, athena, data, outputs, sleep, secrets):
     secrets.extend(outputs.values())
     secrets.append(os.environ.get("PMA_PASSWORD"))
     if args.source:
-        secrets.extend(_source_secrets(args.source))
+        secrets.extend(source_secrets(args.source))
     needed = ["AthenaWorkGroupName", "GlueDatabaseName"]
     if data is None and not args.source:
         needed.append("DataBucketName")

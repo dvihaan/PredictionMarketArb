@@ -33,8 +33,7 @@ if ROOT not in sys.path:
 from analysis.data import open_data  # noqa: E402
 from analysis.episodes import _summary_groups  # noqa: E402
 from research import library  # noqa: E402
-from research.check_engines import scrub  # noqa: E402
-from research.query import NO_DAYS  # noqa: E402
+from research.query import NO_DAYS, scrub  # noqa: E402
 
 DIRECTIONS = ("pyes_kno", "pno_kyes")           # the suffixes of the gap_, size_ and tradable_ columns
 VENUES = ("kalshi", "poly")
@@ -302,9 +301,11 @@ def main(argv=None, data=None):
         if data is None:
             data = open_data(args.source, None, *NO_DAYS, args.cache)
         lines, agrees = _check(args, data)
-    except Exception as e:                  # a message without the address or the password, whatever went wrong
+    except (Exception, SystemExit) as e:    # a message without the address or the password, whatever went wrong
         text = _first_line(e)
-        if not isinstance(e, (FileNotFoundError, ValueError)):          # FillError is a ValueError: its text is enough
+        # a FillError is a ValueError, and open_data stops with SystemExit(message) for no source or no password: for
+        # these the text is enough
+        if not isinstance(e, (FileNotFoundError, ValueError, SystemExit)):
             text = "%s: %s" % (type(e).__name__, text)
         print("error: %s" % scrub(text, secrets)[:300], file=sys.stderr)      # scrub first: a cut can split one
         return 2

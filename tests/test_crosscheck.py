@@ -428,6 +428,20 @@ class CommandTest(unittest.TestCase):
         for text in ("secret.example.com", "hunter2"):
             self.assertNotIn(text, out + err)
 
+    def test_no_source_or_no_password_exits_2_with_the_message(self):
+        # open_data stops with SystemExit(message) for these; the documented exit code is 2, not Python's 1
+        for argv, word in ((("--date", D20, "--pair", "P"), "No data source"),
+                           (("--date", D20, "--pair", "P", "--source", "https://secret.example.com/data"), "password")):
+            with self.subTest(argv):
+                with mock.patch.dict(os.environ):
+                    os.environ.pop("PMA_URL", None)
+                    os.environ.pop("PMA_PASSWORD", None)
+                    code, out, err = self.run_main(*argv, data=None)
+                self.assertEqual((code, out), (2, ""))
+                self.assertTrue(err.startswith("error: "), err)
+                self.assertIn(word, err)
+                self.assertNotIn("secret.example.com", err)
+
     def test_what_cannot_be_used_is_an_error(self):
         for argv in (("--date", D20, "--pair", "nope"), ("--date", "2026-13-40", "--pair", "P"),
                      ("--date", D20, "--pair", "P", "--min-move-c", "50")):
