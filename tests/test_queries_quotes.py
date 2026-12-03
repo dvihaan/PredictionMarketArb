@@ -299,6 +299,9 @@ class GapTest(QuoteCase):
             self.q02(pair="NOPE", **self.DAY)          # not a pair of the data: the pairs table has none yet
         self.fx.add("pairs", D20, [pair(pair_id="P")])
         self.assertEqual(len(self.q02(pair="P", **self.DAY)), 1)
+        with self.assertRaises(FillError) as ctx:
+            self.q02(pair="all", **self.DAY)           # not a pair: it would silently give no rows
+        self.assertIn("choose one pair", str(ctx.exception))
 
     def test_lint_clean(self):
         for qid in ("q01", "q02"):

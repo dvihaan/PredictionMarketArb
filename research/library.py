@@ -21,7 +21,8 @@ A header line that fits none of these forms is an error (a typo there would othe
 Filling (every value is checked; a FillError names the filter by its label):
     date     YYYY-MM-DD, a real day within `dates` (first and last day with results); defaults "last", "last - N"
     number   a plain decimal in [lo, hi]; written as an integer when whole (1), else Python repr (0.5)
-    choice   one of the listed values            pair / family   "all" or a member of the given set
+    choice   one of the listed values            pair / family   "all" or a member of the given set, but a pair or
+                                                                 family with an empty default needs one: "all" fails
     text     free text without ";"
     All but numbers are written as '...' with single quotes doubled. A "from" date after "to" fails. A value that is
     not given takes the param's default (a date default is never before the first day with results: it is clamped);
@@ -228,6 +229,8 @@ def _render(p, value, dates, pairs, families):
         return _quote(value)
     if p.kind in ("pair", "family"):
         known = pairs if p.kind == "pair" else families
+        if value == "all" and p.default == "":
+            raise FillError("%s: choose one %s; 'all' is not allowed here" % (p.label, p.kind))
         if value != "all" and value not in known:
             raise FillError("%s: %r is not 'all' or a known %s" % (p.label, value, p.kind))
         return _quote(value)

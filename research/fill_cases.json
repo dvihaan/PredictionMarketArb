@@ -489,6 +489,27 @@
     "expected": "SELECT 3, 3 + 3"
   },
   {
+    "name": "pair and family with no default: a member of the given sets is filled",
+    "query": "-- Q2. One pair and one family\n-- param p: pair | Pair | default:\n-- param f: family | Family | default:\nSELECT {{p}}, {{f}}",
+    "values": {
+      "p": "B-1",
+      "f": "nba"
+    },
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "expected": "SELECT 'B-1', 'nba'"
+  },
+  {
     "name": "date: not a real day",
     "query": "-- Q9. Dates\n-- param from: date | From date | default: last - 6\n-- param to: date | To date | default: last\nSELECT {{from}}, {{to}}",
     "values": {
@@ -941,5 +962,67 @@
       "nba"
     ],
     "error": "nope"
+  },
+  {
+    "name": "pair with no default: 'all' is not allowed",
+    "query": "-- Q2. One pair and one family\n-- param p: pair | Pair | default:\n-- param f: family | Family | default:\nSELECT {{p}}, {{f}}",
+    "values": {
+      "p": "all",
+      "f": "nba"
+    },
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "error": "Pair: choose one pair; 'all' is not allowed here"
+  },
+  {
+    "name": "family with no default: 'all' is not allowed",
+    "query": "-- Q2. One pair and one family\n-- param p: pair | Pair | default:\n-- param f: family | Family | default:\nSELECT {{p}}, {{f}}",
+    "values": {
+      "p": "B-1",
+      "f": "all"
+    },
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "error": "Family: choose one family; 'all' is not allowed here"
+  },
+  {
+    "name": "pair with no default: a value is still required",
+    "query": "-- Q2. One pair and one family\n-- param p: pair | Pair | default:\n-- param f: family | Family | default:\nSELECT {{p}}, {{f}}",
+    "values": {
+      "f": "nba"
+    },
+    "dates": [
+      "2026-11-20",
+      "2026-11-30"
+    ],
+    "pairs": [
+      "KXTIME-26-ZOH",
+      "B-1"
+    ],
+    "families": [
+      "oscars",
+      "nba"
+    ],
+    "error": "Pair: a value is required"
   }
 ]
