@@ -717,3 +717,191 @@ costs if wrong; R15 and R16 confirmed by Binoy). **→** marks the ones later st
 | F3 | Not fixed: a failed download in `research.query` prints a traceback (exit 1) | an ugly message on the user's own terminal |
 
 There is no R24.
+
+## 6. Stages 3.I–3.K: research page, SQL guidance, plain-English assistant (draft for Binoy's approval, 2026-12-03)
+
+### 6.1 Why
+
+Researchers without AWS access (Vihaan first) answer the research questions from the password-protected page and then
+go past them with their own SQL. Guided mode answers a question from its filters and shows the SQL it runs, so it
+teaches SQL; SQL mode lets them write or change queries, with guidance (3.J) and a plain-English assistant (3.K) for
+when they don't know the SQL. The three stages share one page and one API, so they are designed together.
+
+**Success:** Vihaan answers Q1–Q10 from the page alone; the page's numbers are the laptop library's numbers for the
+same filters; he writes or adapts his own queries (§7 of RESEARCH_QUESTIONS.md: how gaps close, gaps by topic, ...)
+with the guidance and the assistant, without help.
+
+**Anti-goals** (a failure even if the page works): the page shows a different number than the library on the laptop
+for the same filters; a query silently downloads so much that the tab crashes; SQL presented as checked when it was
+not; assistant spend above the cap; AWS credentials or the password anywhere in the page's files; any way to change or
+delete data from the page.
+
+### 6.2 Decisions
+
+| Decision | By |
+|---|---|
+| Layout A: question list on the left (grouped), filters beside the live SQL (filled values highlighted), results full width below; SQL mode in the same frame (the list becomes the tables panel, the assistant above the editor) | Binoy, mockups 2026-12-03 |
+| Question details on demand: a hover card (asks, why, the claim it tests, one row is, filters, first caveat, Open / Pin), a pinned side panel with everything (follows the hovered or open question; ⓘ opens it on touch screens), an "All questions" page with every card and a search | Binoy, 2026-12-03 |
+| SQL mode as mocked: tables panel with descriptions, sizes, click to insert, search, "start from a question", building blocks; autocomplete with descriptions; checks as you type; engine Auto / Browser / Athena | Binoy, 2026-12-03 |
+| Assistant: Claude through AWS Bedrock in our account (no API key); $50 monthly cap; checks its SQL compiles and fixes once; questions and answers kept indefinitely | Binoy, 2026-12-03 |
+| Engines: both wherever possible, the browser by default, Athena when a query would likely exhaust the browser; the user can override; the threshold set by measuring the real page | Binoy, 2026-11-28 |
+| No AWS credentials in the browser; the page password only | Binoy, 2026-11-16 |
+| The AWS budget rises from $20 to $70 a month and sees the assistant: its calls go through a tagged Bedrock inference profile (if tagging the global profile doesn't work, a separate Bedrock budget instead) | Binoy, 2026-12-03 |
+| Claude publishes the page and library (`update.sh site`, site files only) after each reviewed change and says what changed; stack deploys stay Binoy's | Binoy, 2026-12-03 |
+| The live-page checks read the page password from SSM inside the check script, held in memory only, never printed, logged or written | Binoy, 2026-12-03 |
+| Plain JavaScript modules, no build step; the newest DuckDB-WASM that passes the parity checks; built 3.I first, then 3.J and 3.K in parallel | Claude's calls (TASKS.md decisions, 2026-12-03) |
+
+### 6.3 Approaches considered
+
+- **Page structure.** (a) Keep growing the single `index.html`: simplest to deploy, but three stages editing one
+  file can't be built in parallel and the file becomes hard to test. (b) **Plain ES modules, no build step (chosen):**
+  a small `index.html` and a few `.js` files the browser loads directly; each part testable in Node, parallel work on
+  separate files, the same hosting. (c) A framework with a bundler (React, Vite): richer components, but a build
+  toolchain, a dependency tree and a build step in every deploy, for a page of forms and tables.
+- **Assistant transport.** (a) Answer within one request: the API function stops after 15 s and an Opus answer takes
+  tens of seconds (measured on Bedrock: 3.7–14 s for a four-word reply). (b) Stream the answer: the Python runtime
+  can't stream from Lambda. (c) **Start, then check back (chosen):** as Athena queries already work: `ask` returns an
+  id at once, a worker function calls Claude, the page polls until the answer is there.
+
+### 6.4 How it works
+
+**Files** (exact split is the builder's): `infra/site/index.html` (frame) plus modules: the query library port, the
+engines, guided mode, question details, SQL mode, results table; 3.J and 3.K add their own modules. Shared data
+files, each with one source of truth:
+
+- `research/queries/*.sql`: the library. Two new header keys: `group:` (Taker gaps, Quotes, Maker, Activity and data)
+  and `tests:` (claim 1, claim 2, both, or none; RESEARCH_QUESTIONS.md §2). The Python parser accepts them.
+- `research/fill_cases.json`: the JS port of `parse`, `resolve_defaults` and `fill` must give the Python results on
+  every case (including R5's empty text default, R4's date clamp, F2's `all` rejected for a required pair, R7's
+  small numbers).
+- `research/tables.json` (new, 3.J): every table and column with type and a plain description, from §3.3 and the
+  results tables. 3.J's panel and autocomplete and 3.K's prompt read it; a Python test checks it names every column
+  of every table, so a new column can't go undescribed.
+- The library's lint rules (§5.4, `research/library.py`) as data that the JS checks reuse, so the page warns about
+  what the lint rejects.
+
+**Publishing.** The deploy copies `infra/site/` and the library (`.sql` files plus a generated `library/index.json`)
+to the site. A new `update.sh site` publishes the page and library alone, without a stack deploy; Binoy runs it.
+
+**Data in the browser.** Views are built from `curated/manifest.json` (it lists each file's date and size): `books`,
+`trades`, `coverage` and the results tables under their own names (`pair_quotes`, `episodes`, ...). Only the tables a
+query names (R9), split exactly as `library.views` does so the numbers match the laptop's: the small tables (`pairs`,
+`daily_quality`, `episodes`, the maker fills) over every day, since Q3, Q4 and Q10 look outside the chosen dates; the
+large ones (`pair_quotes`, `trades`, `coverage`, `books`) only over the days in range: guided mode's From/To filters,
+SQL mode's data range control (default the last 7 days; the query's own date filter applies too).
+
+**Engines.** The page estimates the download from the manifest sizes of the named tables in range. Auto runs in the
+browser below the threshold and on Athena above it, or when the SQL can only run on Athena; a library query can carry
+a measured note (e.g. Q8's memory) that moves it to Athena sooner. The user can force either engine. Athena queries
+go to `POST /api/query` with the SQL in a JSON body (Q3 and Q6 exceed 8 KB); CloudFront requires the page to send the
+body's SHA-256 (`x-amz-content-sha256`), which the page computes. The page shows all rows of an Athena result by
+reading its CSV (the API returns at most 1,000), and shows bytes scanned and cost as today.
+
+**Guided mode.** The list on the left (groups from the headers). The open question shows its title, asks, "why it
+matters" and caveats (expandable) and one-row-is; filters generated from its `param` lines (dates, choices, numbers
+with limits, a pair list from the `pairs` table, families, text); the filled SQL beside them, filled values
+highlighted, updated on every change; Run, the engine line (where it will run, about how much it reads, a switch);
+results. "Open in SQL mode" puts the filled SQL in the editor. The address keeps the question and its filter values,
+so a link reproduces a result.
+
+**Question details.** Hover card, pinned panel and "All questions" page as decided (§6.2), all from the headers.
+
+**Results table** (both modes): sort by any column (numbers as numbers), filter rows by text, row count and time,
+CSV of all rows, Excel (`.xlsx`, its library loaded only when asked for). Display uses the existing `formatValue`
+rules (decimals and dates printed as the engines print them).
+
+**SQL mode (3.I).** An editor with SQL highlighting and line numbers (CodeMirror 6, pinned), the data range control,
+Run, the engine control (Auto / Browser / Athena), results. Undo restores the editor after any insert.
+
+**SQL guidance (3.J).** Tables panel from `tables.json` (description, rough size per day from the manifest, columns
+with descriptions, click to insert, search); "start from a question" loads a library query with its defaults filled;
+building blocks insert snippets with blanks (date filter, read-close pairs only, pair names, per-minute buckets,
+share of time); autocomplete of tables and columns with descriptions; checks as you type: a large table without a date
+filter, the estimated download and the engine it implies, SQL only one engine runs (e.g. an alias in `HAVING` or
+`QUALIFY` for Athena; the §5.4 rule-1 list), the lint's rules (frames, missing `nullif`, `least`/`greatest` on empty
+values). Checks warn; they never block Run.
+
+**Assistant (3.K).**
+- The page sends `POST /api/ask` (question, chosen engine, optionally the editor's SQL, or one retry carrying the
+  previous SQL and its error) and gets an id; it polls `GET /api/answer?id=` until done (the answer, its explanation,
+  tokens, cost, this month's spend).
+- The API function checks the month's spend against the $50 cap (counting answers in flight at their maximum cost)
+  and a rate limit (a few questions a minute, two at a time), stores the question under `assistant/` in the data
+  bucket, and starts a worker function.
+- The worker builds the prompt (the role; `tables.json`; every library header and query as examples; the §5.4 rules;
+  the engine's dialect), calls Claude on Bedrock with prompt caching, takes a structured answer (SQL plus a short
+  explanation), stores it with tokens and cost in the same record, and adds the cost to the month's total (a
+  DynamoDB counter). Records are never deleted.
+- Model: Claude Opus 5.5 by default; the build measures Opus 5.5 against Sonnet 5.5 on real questions (right answers,
+  time, cost) and brings the choice to Binoy.
+- Self-check (Binoy's decision): the page plans the SQL where it will run (DuckDB `EXPLAIN` in the browser, which
+  reads only file footers; or Athena `EXPLAIN`, which scans no data). On an error it sends one retry with the error
+  message; the answer then shows "✓ compiles" or "⚠ did not compile" with the error. Nothing the assistant writes
+  is run without the user pressing Run; it goes into the editor only on "Put in the editor".
+- At the cap, the box says so until the next month; guided and SQL modes are unaffected.
+- With the engine on Auto, the assistant writes SQL that runs on both engines; on Browser or Athena, for that one.
+- From guided mode, an "Ask in plain English" link opens SQL mode with the box ready and the open question's filled
+  SQL as context ("available from both modes", TASKS 3.K).
+- The stored questions and answers stay private: the page can't read `assistant/` (CloudFront's read access to the
+  bucket excludes that prefix). Binoy reads them with an `ops.sh` command.
+
+**Stack changes** (one deploy, Binoy runs it): `/api/*` allows POST; the API function reads JSON bodies and gains
+`ask` and `answer`; a worker function (longer timeout) allowed to call the Claude models on Bedrock (Opus 5.5 is only
+offered through Bedrock's global profile in us-east-2; Sonnet 5.5 and Haiku 5.5 also through US-only profiles) and to
+write under `assistant/`; a tagged Bedrock inference profile the worker calls, and the budget raised to $70 (§6.2);
+CloudFront's read access to the bucket without `assistant/`; a DynamoDB table for the monthly spend; the deploy
+uploads the whole site folder and the library, and `update.sh site` does that alone. The Athena path stays read-only
+(one SELECT/WITH/SHOW/DESCRIBE/EXPLAIN statement).
+
+### 6.5 Build order
+
+1. **Wave 1, in parallel** (separate files): (a) 3.I base: module split, the library port and its parity, the
+   engines (views, DuckDB-WASM version chosen by the parity check, Athena by POST), results table, guided mode,
+   question details, basic SQL mode; (b) 3.K server side: `ask`/`answer`, worker, spend counter, prompt, with tests
+   on fakes; (c) 3.J data: `tables.json` and its coverage test, the lint rules as data and the JS checks module with
+   tests (no screen yet).
+2. **Stack deploy and page publish** (Binoy), then checks on the real page.
+3. **Wave 2, in parallel:** 3.J's screens (panel, autocomplete, building blocks, check display) and 3.K's (ask box,
+   self-check loop, spend line), then a publish and the checks below.
+
+Each wave item is a task with its own review; parallel tasks run in separate worktrees; one whole-branch review at
+the end. As in 3.H (R20), implementers get no AWS access: the controller runs everything that touches AWS (Bedrock,
+Athena, S3, the live page). The Opus 5.5 vs Sonnet 5.5 comparison runs from the laptop in wave 1 with the worker's
+own prompt code, before the stack exists (a few dollars, outside the cap's counter).
+
+### 6.6 Checks
+
+- The JS library port passes every case in `fill_cases.json`.
+- Browser parity: every library query with its defaults on fixed days gives the same text in DuckDB-WASM (the chosen
+  version) as in the laptop's DuckDB, compared as `check_engines` does; run headless (Node or a headless browser).
+- Athena by POST from the page: Q3 and Q6 (over 8 KB) run and match the browser.
+- Threshold: download, memory and time per library query in Chrome on a laptop, Q8 first; the threshold and any
+  per-query notes are set from these and written into §6.
+- Assistant: 15–20 real questions (Q1–Q10 phrased in plain words, and §7's points): share that compile on the first
+  try and after the retry, share that answer the question (judged by reading the SQL), time and cost per question for
+  Opus 5.5 and Sonnet 5.5; the cap and the rate limit refuse when they should (tests on fakes, and a low cap on the
+  real stack once).
+- Safety: no secret in the site files (a test greps them); the Athena path still rejects anything but one read-only
+  statement; the worker never runs SQL; the page never runs the assistant's SQL without Run.
+
+### 6.7 Known limits and risks
+
+- DuckDB-WASM lags the laptop's DuckDB (newest stable 1.32.0, Dec 2025; laptop 2.0.0): the parity check decides the
+  version, and any difference becomes a rule in §5.4.
+- CodeMirror from a CDN without a bundler can load two copies of a shared package; if it does, one pinned bundle
+  file is committed and documented (made once, not part of the deploy).
+- Browser memory varies by machine; the threshold is a guess for an ordinary laptop, and the user can override.
+- Opus answers take tens of seconds; the page shows progress and a cancel.
+- Opus 5.5 runs through Bedrock's global profile, so a request may be processed outside the US (questions are about
+  our market data only).
+- One password for everyone: the rate limit and the cap are shared, and the kept questions are not tied to a person.
+
+### 6.8 Left to the builder
+
+File split and names; CSS; how many rows the table shows at once; rate-limit numbers; the prompt's wording (judged by
+the assistant checks); how a library query's measured note is stored; the Excel library (loaded on demand, pinned).
+
+### 6.9 Not in these stages
+
+Charts and the pair explorer (3.M); the researcher guide (3.L); user accounts; saving queries on the server (the
+browser may keep a local history); scheduled queries.
