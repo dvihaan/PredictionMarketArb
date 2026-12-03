@@ -18,13 +18,16 @@
 //                not shown again): how a mode keeps its filters in the address
 // A mode is mounted as `mount(root, ctx)`; `root` is the frame (#frame) holding #rail, #main and #panel (hidden until used).
 
-import { dataDates, viewPlan } from "./data.js";
+import { dataDates, dataSummary, viewPlan } from "./data.js";
 import { Browser, Runner } from "./engines.js";
 import { loadLibrary } from "./library.js";
 
 const $ = (id) => document.getElementById(id);
 
 class SignedOut extends Error {}
+
+/** An error whose message is already fit to show the user as it is. */
+class UserMessage extends Error {}
 
 /** fetch that sends the browser to the sign-in page when the site answers 401, as the site's password check does. */
 async function authFetch(url, init) {
@@ -43,10 +46,17 @@ async function fetchText(path) {
   return response.text();
 }
 
-/** The data index; {tables: {}} when the nightly job has not made one yet. */
-async function loadManifest() {
-  const response = await authFetch("/curated/manifest.json", { cache: "no-store" });
-  return response.ok ? response.json() : { tables: {} };
+/** The data index: {tables: {}} when the nightly job has not made one yet (404), a UserMessage for any other failure.
+ *  `get` is the page's fetch (a test passes a fake). */
+export async function loadManifest(get = authFetch) {
+  const response = await get("/curated/manifest.json", { cache: "no-store" });
+  if (response.status === 404) return { tables: {} };
+  if (!response.ok) throw new UserMessage(`The data index could not be read (HTTP ${response.status})`);
+  try {
+    return await response.json();
+  } catch {
+    throw new UserMessage("The data index could not be read (it is not valid JSON)");
+  }
 }
 
 // The latest row of each pair, so a pair's family is its current one.
@@ -95,7 +105,9 @@ function showMessage(text, bad = false) {
 
 function start(ctx) {
   const root = $("frame");
+  let shown = 0;                                                        // which showing of a mode is the latest
   const show = () => {
+    const showing = ++shown;
     ctx.mode = modeOf(location.hash);
     ctx.runner.next();                                                  // a run still going belongs to the old view: drop its result
     for (const [id, mode] of [["tabGuided", "guided"], ["tabSql", "sql"]]) {
@@ -104,7 +116,15 @@ function start(ctx) {
     }
     for (const id of ["rail", "main", "panel"]) $(id).replaceChildren();
     $("panel").hidden = true;
-    MODES[ctx.mode](root, ctx);
+    const mode = ctx.mode;
+    const failed = (e) => {                                             // a mode that cannot be shown must not leave a blank page
+      if (showing === shown) showMessage(`${mode === "sql" ? "SQL" : "Guided"} mode could not be shown: ${e?.message ?? e}`, true);
+    };
+    try {
+      Promise.resolve(MODES[mode](root, ctx)).catch(failed);            // a mode may be asynchronous
+    } catch (e) {
+      failed(e);
+    }
   };
   ctx.navigate = (hash, { replace = false } = {}) => {
     const target = hash.startsWith("#") ? hash : "#" + hash;
@@ -123,7 +143,15 @@ async function main() {
   });
   const noData = "No data index yet: the nightly job creates it after the first full day.";
   showMessage("Loading the data index…");
-  const manifest = await loadManifest();
+  let manifest;
+  try {
+    manifest = await loadManifest();
+  } catch (e) {
+    if (!(e instanceof UserMessage)) throw e;
+    $("manifestInfo").textContent = e.message;
+    showMessage(e.message, true);
+    return;
+  }
   let dates;
   try {
     dates = dataDates(manifest);
@@ -132,7 +160,7 @@ async function main() {
     showMessage(noData);
     return;
   }
-  $("manifestInfo").textContent = `Data from ${dates[0]} to ${dates[1]} · index updated ${new Date(manifest.generated_ms).toLocaleString()}`;
+  $("manifestInfo").textContent = dataSummary(dates, manifest.generated_ms);
   showMessage("Loading the questions…");
   const library = await loadLibrary(fetchText);
   showMessage("Starting DuckDB in your browser…");
@@ -142,6 +170,10 @@ async function main() {
   start({ manifest, library, dates, pairs, families, browser, runner: new Runner(), fetch: authFetch, navigate: null, mode: null });
 }
 
-main().catch((e) => {
-  if (!(e instanceof SignedOut)) showMessage(`The page could not start: ${e.message ?? e}`, true);
-});
+// Only where there is a page: the tests import this file for `loadManifest`.
+if (globalThis.document) {
+  main().catch((e) => {
+    if (e instanceof SignedOut) return;
+    showMessage(e instanceof UserMessage ? e.message : `The page could not start: ${e.message ?? e}`, true);
+  });
+}

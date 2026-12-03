@@ -32,3 +32,22 @@ test("the tabs are the two modes, the side panel starts hidden, and the dark col
   assert.match(html, /prefers-color-scheme: dark/);
   assert.match(html, /--accent: #2b62d9/);
 });
+
+// ---- reading the data index ----------------------------------------------------------------------------------------------
+// app.js starts the page only where there is a document, so it can be imported here for the parts that take `fetch`.
+
+const { loadManifest } = await import("../js/app.js");
+const answer = (status, body) => async () => ({ ok: status >= 200 && status < 300, status, json: async () => { if (body === undefined) throw new SyntaxError("bad json"); return body; } });
+
+test("loadManifest: the index, and an empty one for 404 (the nightly job has not made it yet)", async () => {
+  const manifest = { generated_ms: 1, tables: { books: [] } };
+  assert.deepEqual(await loadManifest(answer(200, manifest)), manifest);
+  assert.deepEqual(await loadManifest(answer(404, { message: "not found" })), { tables: {} });
+});
+
+test("loadManifest: any other failure says what happened", async () => {
+  await assert.rejects(loadManifest(answer(503, {})), { message: "The data index could not be read (HTTP 503)" });
+  await assert.rejects(loadManifest(answer(403, {})), { message: "The data index could not be read (HTTP 403)" });
+  await assert.rejects(loadManifest(answer(500)), { message: "The data index could not be read (HTTP 500)" });
+  await assert.rejects(loadManifest(answer(200)), { message: "The data index could not be read (it is not valid JSON)" });
+});

@@ -39,16 +39,23 @@ FROM, TO = D20, D24
 NODE = shutil.which("node")
 
 
-def chosen_alias():
-    """The alias in tools/wasm/package.json of the DuckDB-WASM version infra/site/js/versions.js names (None if it names none)."""
+def chosen_version():
+    """The DuckDB-WASM version infra/site/js/versions.js names."""
     with open(os.path.join(ROOT, "infra", "site", "js", "versions.js"), encoding="utf-8") as f:
-        chosen = re.search(r'^export const DUCKDB_WASM = "([^"]+)";$', f.read(), re.M).group(1)
+        return re.search(r'^export const DUCKDB_WASM = "([^"]+)";$', f.read(), re.M).group(1)
+
+
+def chosen_alias():
+    """The alias in tools/wasm/package.json of that version; None unless exactly one candidate has it."""
     with open(os.path.join(ROOT, "tools", "wasm", "package.json"), encoding="utf-8") as f:
-        found = [a for a, spec in json.load(f)["dependencies"].items() if spec == "npm:@duckdb/duckdb-wasm@" + chosen]
+        found = [a for a, spec in json.load(f)["dependencies"].items()
+                 if spec == "npm:@duckdb/duckdb-wasm@" + chosen_version()]
     return found[0] if len(found) == 1 else None
 
 
 ALIAS = chosen_alias()
+MISMATCH = ("infra/site/js/versions.js names DUCKDB_WASM %s, which is not exactly one candidate of "
+            "tools/wasm/package.json: change one of the two so they agree" % chosen_version())
 # the check needs that package's build, not just some node_modules
 INSTALLED = ALIAS is not None and os.path.isdir(os.path.join(ROOT, "tools", "wasm", "node_modules", ALIAS, "dist"))
 
@@ -134,9 +141,11 @@ def build_store(folder):
     return folder
 
 
-@unittest.skipUnless(NODE and INSTALLED, "needs node and `npm install` in tools/wasm (the package versions.js names)")
+@unittest.skipUnless(NODE, "needs node")
+@unittest.skipIf(ALIAS is not None and not INSTALLED, "needs `npm install` in tools/wasm (the package versions.js names)")
 class FixtureStoreTest(unittest.TestCase):
     def test_fixture_store_matches(self):
+        self.assertIsNotNone(ALIAS, MISMATCH)           # a mismatch is a configuration error: fail, do not skip
         with tempfile.TemporaryDirectory() as tmp:
             store = build_store(os.path.join(tmp, "store"))
             out = io.StringIO()
@@ -160,7 +169,8 @@ class VersionTest(unittest.TestCase):
         chosen = re.search(r'^export const DUCKDB_WASM = "([^"]+)";$', text, re.M).group(1)
         with open(os.path.join(ROOT, "tools", "wasm", "package.json"), encoding="utf-8") as f:
             candidates = json.load(f)["dependencies"]
-        self.assertEqual(len([a for a, spec in candidates.items() if spec == "npm:@duckdb/duckdb-wasm@" + chosen]), 1)
+        self.assertEqual(len([a for a, spec in candidates.items() if spec == "npm:@duckdb/duckdb-wasm@" + chosen]), 1,
+                         MISMATCH)
         self.assertIn('export const SHEETJS = "0.20.3";', text)
         self.assertRegex(text, r"(?m)^export const CODEMIRROR = \{")
 

@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { LARGE_TABLES, SMALL_TABLES, dataDates, estimateBytes, namedTables, viewPlan, viewSql } from "../js/data.js";
+import { LARGE_TABLES, SMALL_TABLES, dataDates, dataSummary, estimateBytes, namedTables, viewPlan, viewSql } from "../js/data.js";
 
 const file = (table, date, bytes, venue = null) => {
   const folder = venue ? `curated/${table}/venue=${venue}/date=${date}` : `curated/${table}/date=${date}`;
@@ -44,6 +44,14 @@ test("namedTables ignores comments, string literals and longer words", () => {
   assert.deepEqual(namedTables("SELECT /* trades */ 1 FROM pairs /* and\n books */"), ["pairs"]);
   assert.deepEqual(namedTables("SELECT * FROM pair_quotes_old, my_books, pairs2"), []);
   assert.deepEqual(namedTables("SELECT 'unfinished books FROM trades"), []);               // an open string runs to the end
+});
+
+test("namedTables is case-insensitive, as SQL identifiers are, and names the table as the views do (lowercase)", () => {
+  assert.deepEqual(namedTables("SELECT * FROM Trades t JOIN PAIRS p USING (pair_id)"), ["pairs", "trades"]);
+  assert.deepEqual(namedTables("select * from BOOKS"), ["books"]);
+  assert.deepEqual(namedTables("SELECT * FROM Pair_Quotes"), ["pair_quotes"]);
+  assert.deepEqual(namedTables("SELECT * FROM MAKER_FILLS_LIVE -- Coverage\nWHERE x = 'TRADES'"), ["maker_fills_live"]);
+  assert.deepEqual(namedTables("SELECT * FROM TRADES_OLD, Books2"), []);
 });
 
 test("viewPlan: small tables read every day, large tables only [from, to]", () => {
@@ -100,6 +108,21 @@ test("estimateBytes counts a small table in full and an empty view as nothing", 
   assert.equal(estimateBytes(MANIFEST, ["pair_quotes"], "2026-11-01", "2026-11-10"), 0);      // only its columns are read
   assert.equal(estimateBytes(MANIFEST, [], "2026-11-20", "2026-11-23"), 0);
   assert.equal(estimateBytes(MANIFEST, ["episodes"], "2026-11-20", "2026-11-23"), 0);         // no files
+});
+
+test("estimateBytes counts the tables a query names whatever the case of the names", () => {
+  const sql = "SELECT * FROM Trades t JOIN BOOKS b USING (market)";
+  assert.equal(estimateBytes(MANIFEST, namedTables(sql), "2026-11-21", "2026-11-22"), 8200);
+  assert.equal(estimateBytes(MANIFEST, namedTables(sql.toLowerCase()), "2026-11-21", "2026-11-22"), 8200);
+});
+
+test("dataSummary: the data range and, when the manifest has one, the update time", () => {
+  const at = 1796000000000;
+  assert.equal(dataSummary(["2026-11-20", "2026-11-22"], at, "en-US"),
+               `Data from 2026-11-20 to 2026-11-22 · index updated ${new Date(at).toLocaleString("en-US")}`);
+  for (const missing of [undefined, null, NaN, "", "1796000000000", 1e20]) {
+    assert.equal(dataSummary(["2026-11-20", "2026-11-22"], missing), "Data from 2026-11-20 to 2026-11-22", String(missing));
+  }
 });
 
 test("dataDates is the first and last day of daily_quality", () => {

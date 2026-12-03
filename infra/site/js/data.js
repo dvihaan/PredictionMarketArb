@@ -19,10 +19,11 @@ const BY_VENUE = ["trades", "books"];                     // folders curated/<ta
 // starts first, so a `--` inside a string is not a comment and a quote inside a comment does not open a string.
 const NOT_CODE = /'(?:[^']|'')*(?:'|$)|--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/g;
 
-/** The names, sorted, of the nine tables that appear as words in `sql` outside comments and string literals. */
+/** The names, sorted, of the nine tables that appear as words in `sql` outside comments and string literals. Case does not
+ *  matter (SQL identifiers do not distinguish it, so `FROM Trades` needs the view `trades`); the names are the views' own. */
 export function namedTables(sql) {
   const code = sql.replace(NOT_CODE, " ");
-  return [...SMALL_TABLES, ...LARGE_TABLES].filter((table) => new RegExp(`\\b${table}\\b`).test(code)).sort();
+  return [...SMALL_TABLES, ...LARGE_TABLES].filter((table) => new RegExp(`\\b${table}\\b`, "i").test(code)).sort();
 }
 
 /** The manifest's files of `table` (every day, in manifest order). */
@@ -67,6 +68,13 @@ export function dataDates(manifest) {
   const days = entries(manifest, "daily_quality").map((e) => e.date).filter((d) => d !== undefined).sort();
   if (days.length === 0) throw new Error("the data has no daily_quality results yet");
   return [days[0], days[days.length - 1]];
+}
+
+/** The line under the page title: "Data from <first> to <last> · index updated <local time>". The update time is left out when
+ *  the manifest has none (`generatedMs` is not a time), rather than showing "Invalid Date". */
+export function dataSummary(dates, generatedMs, locale) {
+  const known = typeof generatedMs === "number" && Number.isFinite(new Date(generatedMs).getTime());
+  return `Data from ${dates[0]} to ${dates[1]}` + (known ? ` · index updated ${new Date(generatedMs).toLocaleString(locale)}` : "");
 }
 
 const quote = (value) => "'" + value.replaceAll("'", "''") + "'";
