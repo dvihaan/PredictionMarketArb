@@ -9,8 +9,8 @@
 -- caveats: Delays are measured from when our recorder saw the change. The recorder runs in Ohio, near Kalshi's
 --   servers; Polymarket's servers are in London; placing real orders would add time. The profit at a delay is the
 --   hedge walked again on the books as they stood then, over the first episode of the opportunity. Opportunities are
---   counted as in Q3, but only those that appeared: one whose first episode only continues from the previous midnight
---   starts at midnight, not at an appearance, so it is left out. A delay whose look-ahead is unknown (it crossed
+--   counted as in Q3, but only those that appeared: one that only continues from the previous midnight starts at
+--   midnight, not at an appearance, so it is left out. A delay whose look-ahead is unknown (it crossed
 --   midnight or a recorder hole) is left out of that delay's share and of its profit left, and the number of
 --   opportunities that are known at that delay is shown. Still profitable means a profit above zero at the delay,
 --   as a share of the known ones. Profit left is the sum of the profit at the delay divided by the sum of the profit
@@ -27,16 +27,17 @@
 WITH p AS (SELECT * FROM (SELECT pr.*, row_number() OVER (PARTITION BY pr.pair_id ORDER BY pr.date DESC) AS rn
                           FROM pairs pr WHERE pr.date BETWEEN {{from}} AND {{to}}) x WHERE x.rn = 1),
 -- the first episode of every part (one day, one opportunity id), by (start, start profit, start size, duration, peak
--- profit, the larger first), kept if it does not continue from the previous midnight. A part that does not continue
--- always starts an opportunity, and a part that does is no appearance, so the chain of Q3 is not needed here
+-- profit, the larger first), kept if no episode of the part continues from the previous midnight. A part that does not
+-- continue always starts an opportunity, and a part that does is no appearance, so the chain of Q3 is not needed here
 f AS (
   SELECT x.* FROM (
     SELECT e.*,
            row_number() OVER (PARTITION BY e.date, e.pair_id, e.basket, e.opportunity_id
                               ORDER BY e.start_utc, e.start_profit DESC, e.start_size DESC, e.duration_s DESC,
-                                       e.peak_profit DESC) AS part_first
+                                       e.peak_profit DESC) AS part_first,
+           bool_or(e.continues) OVER (PARTITION BY e.date, e.pair_id, e.basket, e.opportunity_id) AS part_continues
     FROM episodes e) x
-  WHERE x.part_first = 1 AND NOT coalesce(x.continues, false))
+  WHERE x.part_first = 1 AND NOT coalesce(x.part_continues, false))
 SELECT f.pair_id, p.kalshi_question, p.rule_status, count(*) AS opportunities,
        count(f.profit_50ms) AS known_50ms,
        CAST(round(100.0 * count(CASE WHEN f.profit_50ms > 0 THEN 1 END) / nullif(count(f.profit_50ms), 0), 1)

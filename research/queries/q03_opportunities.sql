@@ -6,21 +6,23 @@
 -- why: What a trader could actually have bought, not just the top price.
 -- row: one opportunity (one pair and direction)
 -- data: episodes, pairs
--- caveats: An opportunity is built as the episodes summary counts them: episodes of one pair and direction on one day
---   with the same opportunity id (split only by a recorder gap under 120 s) are one piece, and a piece that continues
---   from the previous midnight joins the previous day's opportunity if that ended at midnight on the day before. A
---   piece that continues from a day with no such end starts an opportunity of its own, at midnight (its start is a day
---   boundary, not a moment a trader reacted to). The start, profit, size, capital and returns are those of the
---   opportunity's first episode, what a trader acting then would get. Profit and size are at the chosen budget; the
---   capital and returns are for the full books whatever the budget. Duration and the counts are over all its episodes
---   (the time between them is not counted), the peak profit is the largest of any, the end reason is the last
---   episode's, and actionable means any episode was (read-close rules, at least $1 at a $1k budget, a total return
---   above the T-bill, still profitable 1 s later); it is empty when none could be assessed. The dates and the other
---   filters apply to the day the opportunity starts: one that starts in the range keeps all its episodes, also those
---   after the last date; one that began before the range is not shown, nor are its later pieces. Days flagged
---   incomplete are left out unless included (Q9 shows them); on such a day an opportunity across midnight can show
---   twice. The minimum profit is at the chosen budget, an empty profit counting as 0. Names and rule status come from
---   the pair's latest row in the chosen dates.
+-- caveats: An opportunity is built as the episodes summary counts them. A piece is the episodes of one pair and
+--   direction on one day with the same opportunity id. An id is shared by episodes split only by a recorder gap under
+--   120 s, and by episodes that start in the same second (most merges are such flickers). A piece that holds an
+--   episode continuing from the previous midnight joins the previous day's opportunity if an episode of that piece
+--   ended at midnight on the day before. A piece that continues from a day with no such end starts an opportunity of
+--   its own, at midnight (its start is a day boundary, not a moment a trader reacted to). The start, profit, size,
+--   capital and returns are those of the opportunity's first episode, what a trader acting then would get. Profit and
+--   size are at the chosen budget; the capital and returns are for the full books whatever the budget. Duration and
+--   the counts are over all its episodes (the time between them is not counted), the peak profit is the largest of
+--   any, and the end reason is that of the episode that ended last (the latest start, the longest of equal starts).
+--   Actionable means any episode of its first piece, its true start, was (read-close rules, at least $1 at a $1k
+--   budget, a total return above the T-bill, still profitable 1 s later); it is empty when none could be assessed.
+--   The dates and the other filters apply to the day the opportunity starts: one that starts in the range keeps all
+--   its episodes, also those after the last date; one that began before the range is not shown, nor are its later
+--   pieces. Days flagged incomplete are left out unless included (Q9 shows them); on such a day an opportunity across
+--   midnight can show twice. The minimum profit is at the chosen budget, an empty profit counting as 0. Names and rule
+--   status come from the pair's latest row in the chosen dates.
 -- engines: both
 -- param from: date | From | default: last - 6
 -- param to: date | To | default: last
@@ -33,25 +35,15 @@
 WITH p AS (SELECT * FROM (SELECT pr.*, row_number() OVER (PARTITION BY pr.pair_id ORDER BY pr.date DESC) AS rn
                           FROM pairs pr WHERE pr.date BETWEEN {{from}} AND {{to}}) x WHERE x.rn = 1),
 -- the chains are built over every day (the table is small and viewed whole), and the dates are applied to each
--- opportunity's start at the end. Every episode is ranked within its part (one day, one opportunity id): first by
--- (start, start profit, start size, duration, peak profit, the larger first), last by the reverse order
-ep AS (
-  SELECT e.*,
-         row_number() OVER (PARTITION BY e.date, e.pair_id, e.basket, e.opportunity_id
-                            ORDER BY e.start_utc, e.start_profit DESC, e.start_size DESC, e.duration_s DESC,
-                                     e.peak_profit DESC) AS part_first,
-         row_number() OVER (PARTITION BY e.date, e.pair_id, e.basket, e.opportunity_id
-                            ORDER BY e.start_utc DESC, e.start_profit, e.start_size, e.duration_s,
-                                     e.peak_profit) AS part_last
-  FROM episodes e),
--- one row per part: where it starts, whether it continues (its first episode says so), whether it ends at midnight
--- (its last episode says so)
+-- opportunity's start at the end. A part is one day's episodes of a pair and direction with one opportunity id: it
+-- starts at its first episode, continues if any of its episodes continues from the previous midnight, and ends at
+-- midnight if any of them does
 parts AS (
-  SELECT x.date, x.pair_id, x.basket, x.opportunity_id, min(x.start_utc) AS part_start,
-         coalesce(bool_or(x.continues) FILTER (WHERE x.part_first = 1), false) AS continues,
-         coalesce(bool_or(x.end_reason = 'midnight') FILTER (WHERE x.part_last = 1), false) AS ends_at_midnight
-  FROM ep x
-  GROUP BY x.date, x.pair_id, x.basket, x.opportunity_id),
+  SELECT e.date, e.pair_id, e.basket, e.opportunity_id, min(e.start_utc) AS part_start,
+         coalesce(bool_or(e.continues), false) AS continues,
+         coalesce(bool_or(e.end_reason = 'midnight'), false) AS ends_at_midnight
+  FROM episodes e
+  GROUP BY e.date, e.pair_id, e.basket, e.opportunity_id),
 -- the parts of a pair and direction in time order, each with the part before it
 prev AS (
   SELECT t.*,
@@ -62,30 +54,35 @@ prev AS (
 -- a part starts a new opportunity unless it continues, the part before it ended at midnight, and that part's day is
 -- the day before. The opportunity's number is the running count of the parts that start one
 chain AS (
-  SELECT t.date, t.pair_id, t.basket, t.opportunity_id,
+  SELECT t.date, t.pair_id, t.basket, t.opportunity_id, t.part_start,
          sum(CASE WHEN t.continues AND t.prev_midnight
                        AND CAST(t.prev_date AS DATE) = CAST(CAST(t.date AS DATE) - INTERVAL '1' DAY AS DATE)
                   THEN 0 ELSE 1 END)
            OVER (PARTITION BY t.pair_id, t.basket ORDER BY t.part_start, t.opportunity_id
                  ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS opp_no
   FROM prev t),
--- every episode with its opportunity's number, ranked within the opportunity as within a part
+-- every episode with its opportunity's number and the start of the opportunity's first part. First episode of an
+-- opportunity: by (start, start profit, start size, duration, peak profit, the larger first). Last to end: the latest
+-- start, then the longest (episodes of a pair and direction do not overlap), then the reverse of the other keys
 oe AS (
-  SELECT x.*, c.opp_no,
-         row_number() OVER (PARTITION BY x.pair_id, x.basket, c.opp_no
-                            ORDER BY x.start_utc, x.start_profit DESC, x.start_size DESC, x.duration_s DESC,
-                                     x.peak_profit DESC) AS opp_first,
-         row_number() OVER (PARTITION BY x.pair_id, x.basket, c.opp_no
-                            ORDER BY x.start_utc DESC, x.start_profit, x.start_size, x.duration_s,
-                                     x.peak_profit) AS opp_last
-  FROM ep x
-  JOIN chain c ON c.date = x.date AND c.pair_id = x.pair_id AND c.basket = x.basket
-              AND c.opportunity_id = x.opportunity_id),
--- the totals over the episodes of each opportunity (an empty actionable is ignored)
+  SELECT e.*, c.opp_no, c.part_start,
+         min(c.part_start) OVER (PARTITION BY e.pair_id, e.basket, c.opp_no) AS opp_start,
+         row_number() OVER (PARTITION BY e.pair_id, e.basket, c.opp_no
+                            ORDER BY e.start_utc, e.start_profit DESC, e.start_size DESC, e.duration_s DESC,
+                                     e.peak_profit DESC) AS opp_first,
+         row_number() OVER (PARTITION BY e.pair_id, e.basket, c.opp_no
+                            ORDER BY e.start_utc DESC, e.duration_s DESC, e.start_profit, e.start_size,
+                                     e.peak_profit) AS opp_last
+  FROM episodes e
+  JOIN chain c ON c.date = e.date AND c.pair_id = e.pair_id AND c.basket = e.basket
+              AND c.opportunity_id = e.opportunity_id),
+-- the totals over the episodes of each opportunity. Actionable is judged on the first part only, the opportunity's
+-- true start (an empty answer is ignored)
 tot AS (
   SELECT o.pair_id, o.basket, o.opp_no, sum(o.duration_s) AS duration_s, count(*) AS episodes,
          count(DISTINCT o.date) AS days, max(o.peak_profit) AS peak_profit,
-         max(CASE WHEN o.opp_last = 1 THEN o.end_reason END) AS end_reason, bool_or(o.actionable) AS actionable
+         max(CASE WHEN o.opp_last = 1 THEN o.end_reason END) AS end_reason,
+         bool_or(o.actionable) FILTER (WHERE o.part_start = o.opp_start) AS actionable
   FROM oe o
   GROUP BY o.pair_id, o.basket, o.opp_no),
 -- the opportunities: the first episode's fields (profit and size at the budget) with the totals

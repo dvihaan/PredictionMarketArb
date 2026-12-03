@@ -47,13 +47,15 @@ def ep(start_utc, duration_s, opp=None, pair_id="A", basket=YES_NO, **changes):
     return episode(**fields)
 
 
-def tied(pair_id, key, high, low, high_end="closed", low_end="edge_gone"):
-    """Two episodes of one opportunity in one second that differ only in `key`. The order of a part is start profit,
-    start size, duration, peak profit, each larger first: the `high` one is the part's first, the `low` one its last.
-    The first has capital 111 and ends as `high_end`, the last has capital 222 and ends as `low_end`."""
+def tied(pair_id, key, high, low, high_end="closed", low_end="edge_gone", start="2026-11-20 10:00:00",
+         high_continues=False, low_continues=False):
+    """Two episodes of one opportunity in one second that differ only in `key`. The first of them in the order of
+    start profit, start size, duration, peak profit (each larger first) is the `high` one. The first has capital 111,
+    ends as `high_end` and continues if `high_continues`; the other has capital 222, ends as `low_end` and continues
+    if `low_continues`."""
     same = dict(pair_id=pair_id, duration_s=30, start_profit=5, start_size=10, peak_profit=7)
-    return [ep("2026-11-20 10:00:00", **{**same, key: high}, start_capital_kalshi=111, end_reason=high_end),
-            ep("2026-11-20 10:00:00", **{**same, key: low}, start_capital_kalshi=222, end_reason=low_end)]
+    return [ep(start, **{**same, key: high}, start_capital_kalshi=111, end_reason=high_end, continues=high_continues),
+            ep(start, **{**same, key: low}, start_capital_kalshi=222, end_reason=low_end, continues=low_continues)]
 
 
 def chain_a():
@@ -135,20 +137,41 @@ class Q03Test(EpisodeCase):
             ("2026-11-24 05:00:00", 10.0, 1, 1, 6.0, True)])
         # the first opportunity in full: its fields are the first episode's, its totals those of both episodes
         self.assertEqual(rows[0], ("2026-11-20 10:00:00", D20, "A", YES_NO, "Will A?", "read-close", 30.1, 2, 1, 5.0,
-                                   100.0, 100.46, 200.0, 12.3, 4.0, 8.3, 7.0, "closed", True))
+                                   100.0, 100.46, 200.0, 12.3, 4.0, 8.3, 7.0, "edge_gone", True))
         # from 11-21 the 11-20 openers are gone, and the 11-21 piece does not become an opportunity of its own
         self.assertEqual([r[0] for r in self.q3(**{"from": D21})],
                          ["2026-11-22 01:00:00", "2026-11-24 00:00:00", "2026-11-24 05:00:00"])
 
     def test_it_counts_opportunities_as_the_episodes_summary_does(self):
-        episodes = chain_a()
-        group, _ = _summary_groups(episodes)
+        # chain_a, the split shape (a continues piece, a recorder gap under 120 s, a sibling of the same id that runs
+        # to midnight, and a continues piece on the next day), and a chain whose only actionable episode is in the
+        # continuation: the summary's groups, their episode counts and their actionable answer (judged on the true
+        # start) are those of Q3
+        episodes = chain_a() + [
+            ep("2026-11-20 23:00:00", 3600, pair_id="S", end_reason="midnight", actionable=True),
+            ep("2026-11-21 00:00:00", 300, pair_id="S", continues=True, end_reason="coverage_gap"),
+            ep("2026-11-21 00:06:00", 86040, pair_id="S", opp="2026-11-21 00:00:00", end_reason="midnight",
+               actionable=False),
+            ep("2026-11-22 00:00:00", 100, pair_id="S", continues=True),
+            ep("2026-11-20 23:00:00", 3600, pair_id="T", end_reason="midnight", actionable=False),
+            ep("2026-11-21 00:00:00", 300, pair_id="T", continues=True, end_reason="coverage_gap"),
+            ep("2026-11-21 00:06:00", 100, pair_id="T", opp="2026-11-21 00:00:00", actionable=True)]
+        group, joined = _summary_groups(episodes)
         counted = {}
         for e in episodes:
-            counted.setdefault(group[id(e)], []).append(e["start_utc"])
+            counted.setdefault(group[id(e)], []).append(e)
+
+        def answer(rs):
+            starts = [e["actionable"] for e in rs if id(e) not in joined]
+            return True if any(a for a in starts) else None if all(a is None for a in starts) else False
+        expected = sorted((min(e["start_utc"] for e in rs), rs[0]["pair_id"], len(rs), answer(rs))
+                          for rs in counted.values())
         self.put(episodes)
-        self.assertEqual([(r[0], r[7]) for r in self.q3()],
-                         sorted((min(starts), len(starts)) for starts in counted.values()))
+        self.assertEqual(sorted((r[0], r[2], r[7], r[18]) for r in self.q3()), expected)
+        # the shapes themselves: five of chain_a, then S and T as one opportunity each
+        self.assertEqual(len(expected), 7)
+        self.assertEqual([x for x in expected if x[1] in ("S", "T")],
+                         [("2026-11-20 23:00:00", "S", 4, True), ("2026-11-20 23:00:00", "T", 3, False)])
 
     def test_the_budget_picks_profit_and_size(self):
         self.put(chain_a())
@@ -172,10 +195,11 @@ class Q03Test(EpisodeCase):
         self.assertEqual([(r[0], r[7]) for r in self.q3(**{"from": D22, "to": D22})], [("2026-11-22 01:00:00", 2)])
         self.assertEqual(self.q3(**{"from": D21, "to": D21}), [])
 
-    def test_the_last_episode_gives_the_end_reason(self):
+    def test_the_last_ending_episode_gives_the_end_reason(self):
         self.put(chain_a())
+        # e1 (30 s) and e2 (0.1 s) start in the same second: e1 lasts past it, so it is the last to end
         self.assertEqual([r[17] for r in self.q3()],
-                         ["closed", "edge_gone", "edge_gone", "edge_gone", "closed"])
+                         ["edge_gone", "edge_gone", "edge_gone", "edge_gone", "closed"])
 
     def test_peak_profit_is_the_largest_over_the_episodes(self):
         self.put(chain_a())
@@ -255,26 +279,63 @@ class Q03Test(EpisodeCase):
             ("C", "2026-11-20 23:00:00", 1), ("D", "2026-11-20 23:00:00", 1), ("E", "2026-11-20 23:00:00", 1),
             ("D", "2026-11-21 00:00:00", 1), ("E", "2026-11-21 00:00:00", 1), ("C", "2026-11-22 00:00:00", 1)])
 
-    def test_the_first_and_last_episode_of_a_part_follow_the_tie_order(self):
+    def test_the_first_and_last_episode_follow_the_tie_order(self):
+        # the first episode (larger start profit, size, duration, peak profit) gives the capital. The last to end is
+        # the later start, then the longer one: only for equal starts and durations do the remaining keys go the other
+        # way, so the "high" episode is the last to end when the keys differ in duration
         self.put(tied("B", "start_profit", 6, 5), tied("C", "start_size", 11, 10), tied("D", "duration_s", 31, 30),
                  tied("F", "peak_profit", 8, 7))
         self.assertEqual([(r[2], r[11], r[17], r[7]) for r in self.q3()],
-                         [(x, 111.0, "edge_gone", 2) for x in "BCDF"])
+                         [("B", 111.0, "edge_gone", 2), ("C", 111.0, "edge_gone", 2), ("D", 111.0, "closed", 2),
+                          ("F", 111.0, "edge_gone", 2)])
 
-    def test_a_part_ends_at_midnight_by_its_last_episode(self):
-        keys = (("start_profit", 6, 5), ("start_size", 11, 10), ("duration_s", 31, 30), ("peak_profit", 8, 7))
-        for n, (key, high, low) in enumerate(keys):
-            # the last episode ends at midnight, the first does not: the next day's piece joins
-            self.put(tied("J%d" % n, key, high, low, high_end="edge_gone", low_end="midnight"),
-                     ep("2026-11-21 00:00:00", 50, continues=True, pair_id="J%d" % n, start_profit=1))
-            # the other way round: it does not
-            self.put(tied("N%d" % n, key, high, low, high_end="midnight", low_end="edge_gone"),
+    KEYS = (("start_profit", 6, 5), ("start_size", 11, 10), ("duration_s", 31, 30), ("peak_profit", 8, 7))
+
+    def test_a_part_ends_at_midnight_if_any_of_its_episodes_does(self):
+        # a midnight-ending episode with a same-second sibling that is the last of the part in any order still chains
+        # to the next day's continues piece
+        for n, (key, high, low) in enumerate(self.KEYS):
+            self.put(tied("H%d" % n, key, high, low, high_end="midnight", low_end="edge_gone"),
+                     tied("L%d" % n, key, high, low, high_end="edge_gone", low_end="midnight"),
+                     ep("2026-11-21 00:00:00", 50, continues=True, pair_id="H%d" % n, start_profit=1),
+                     ep("2026-11-21 00:00:00", 50, continues=True, pair_id="L%d" % n, start_profit=1),
+                     # no midnight episode in the part: the piece starts an opportunity of its own
+                     tied("N%d" % n, key, high, low),
                      ep("2026-11-21 00:00:00", 50, continues=True, pair_id="N%d" % n, start_profit=1))
         rows = self.q3()
-        self.assertEqual([(r[2], r[0][5:10], r[7]) for r in rows if r[2][0] == "J"],
-                         [("J%d" % n, "11-20", 3) for n in range(4)])
+        self.assertEqual([(r[2], r[0][5:10], r[7]) for r in rows if r[2][0] in "HL"],
+                         [("%s%d" % (x, n), "11-20", 3) for x in "HL" for n in range(4)])
         self.assertEqual([(r[2], r[0][5:10], r[7]) for r in rows if r[2][0] == "N"],
                          [("N%d" % n, "11-20", 2) for n in range(4)] + [("N%d" % n, "11-21", 1) for n in range(4)])
+
+    def test_a_part_continues_if_any_of_its_episodes_does(self):
+        # the next day's part continues by its first episode, by its last one, or by none
+        for n, (key, high, low) in enumerate(self.KEYS):
+            day = "2026-11-21 00:00:00"
+            self.put(ep("2026-11-20 23:00:00", 3600, end_reason="midnight", pair_id="F%d" % n, start_profit=1),
+                     tied("F%d" % n, key, high, low, start=day, high_continues=True),
+                     ep("2026-11-20 23:00:00", 3600, end_reason="midnight", pair_id="S%d" % n, start_profit=1),
+                     tied("S%d" % n, key, high, low, start=day, low_continues=True),
+                     ep("2026-11-20 23:00:00", 3600, end_reason="midnight", pair_id="N%d" % n, start_profit=1),
+                     tied("N%d" % n, key, high, low, start=day))
+        rows = self.q3()
+        self.assertEqual([(r[2], r[7]) for r in rows if r[2][0] in "FS"],
+                         [("%s%d" % (x, n), 3) for x in "FS" for n in range(4)])
+        self.assertEqual([(r[2], r[0][5:10], r[7]) for r in rows if r[2][0] == "N"],
+                         [("N%d" % n, "11-20", 1) for n in range(4)] + [("N%d" % n, "11-21", 2) for n in range(4)])
+
+    def test_actionable_is_judged_on_the_first_part(self):
+        # T: the first part is not actionable, a sibling in the continuation is (it appeared after the recorder gap).
+        # U: the first part has no answer, the continuation has one
+        self.put(ep("2026-11-20 23:00:00", 3600, pair_id="T", end_reason="midnight", actionable=False),
+                 ep("2026-11-21 00:00:00", 300, pair_id="T", continues=True, end_reason="coverage_gap"),
+                 ep("2026-11-21 00:06:00", 100, pair_id="T", opp="2026-11-21 00:00:00", actionable=True),
+                 ep("2026-11-21 00:00:00", 3600, pair_id="U", continues=True, end_reason="midnight"),
+                 ep("2026-11-22 00:00:00", 300, pair_id="U", continues=True, end_reason="coverage_gap"),
+                 ep("2026-11-22 00:06:00", 100, pair_id="U", opp="2026-11-22 00:00:00", actionable=True))
+        self.assertEqual([(r[2], r[0], r[7], r[18]) for r in self.q3()],
+                         [("T", "2026-11-20 23:00:00", 3, False), ("U", "2026-11-21 00:00:00", 3, None)])
+        self.assertEqual(self.q3(actionable_only="yes"), [])
 
     def test_lint_clean(self):
         self.assertEqual(lint(load("q03")), [])
@@ -334,6 +395,14 @@ class Q04Test(EpisodeCase):
         self.put(ep("2026-11-20 01:00:00", 5, start_profit=3))
         row, = self.q4()
         self.assertEqual(row[3:], (1, 0, None, None, 0, None, None, 0, None, None, 0, None, None))
+
+    def test_a_part_that_holds_a_continues_episode_is_not_an_appearance(self):
+        # whichever of its same-id episodes comes first, the part continues from midnight if any of them does
+        day = "2026-11-21 00:00:00"
+        self.put(tied("G", "start_profit", 6, 5, start=day, high_continues=True),
+                 tied("H", "start_profit", 6, 5, start=day, low_continues=True),
+                 tied("I", "start_profit", 6, 5, start=day))
+        self.assertEqual([(r[0], r[3]) for r in self.q4()], [("I", 1)])
 
     def test_a_part_that_continues_is_not_an_appearance_even_with_no_earlier_day(self):
         self.put(ep("2026-11-21 00:00:00", 5, continues=True, start_profit=3, profit_1000ms=3))
