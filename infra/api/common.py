@@ -9,8 +9,11 @@ The record (JSON) is written by the API with state "pending" and finished by the
      "question", "engine": "both" | "browser" | "athena", "editor_sql": str | null,
      "retry_of": id | null, "retry_error": str | null,    # the request's retry_of and error: the previous answer's
                                                            # SQL is in the record named by retry_of
-     "model": "opus-5-5", "answer": {"sql", "explanation", "engine"} | null, "error": str | null,
-     "usage": {"input", "output", "cache_read", "cache_write"} | null, "cost_usd": float | null, "ms": int | null}
+     "model": "opus-5-5", "answer": {"sql", "explanation", "engine": "both" | "duckdb" | "athena"} | null,
+     "error": str | null, "usage": {"input", "output", "cache_read", "cache_write"} | null, "cost_usd": float | null,
+     "ms": int | null}
+A record leaves "pending" only through a conditional put (read_record's ETag as IfMatch, put_record), so whoever
+writes second finds out and leaves the record alone.
 
 The spend table (DynamoDB, key "pk", amounts in millionths of a dollar):
     month#YYYY-MM            committed_micros (spent plus reserved), spent_micros, inflight
@@ -18,12 +21,16 @@ The spend table (DynamoDB, key "pk", amounts in millionths of a dollar):
     ask#<id>                 max_micros (the reservation), asked_ms (epoch ms; the API's sweep of questions nobody
                              polled), ttl; exists until released
 """
+import json
+import re
 import uuid
 
 from botocore.exceptions import ClientError
 
 MAX_INPUT_TOKENS = 60000
 MAX_OUTPUT_TOKENS = 4000
+LOST_WRITE = ("PreconditionFailed", "ConditionalRequestConflict")
+QUESTION_ID = re.compile(r"[0-9]{8}-[0-9a-f]{32}")  # what new_id makes
 
 # USD per million tokens (AWS Pricing API, 2026-12-03, global inference profiles)
 PRICES = {
@@ -59,13 +66,43 @@ def cost_usd(model, usage):
 
 
 def max_cost_usd(model):
-    """The most one call may cost: both token maxima, every input token at the uncached input price."""
+    """The most one call may cost: both token maxima, every input token at the higher of the input and the
+    cache-write price (a first call writes the cache, which costs more than plain input)."""
     prices = PRICES[model]
-    return round((MAX_INPUT_TOKENS * prices["input"] + MAX_OUTPUT_TOKENS * prices["output"]) / 1_000_000, 6)
+    input_price = max(prices["input"], prices["cache_write"])
+    return round((MAX_INPUT_TOKENS * input_price + MAX_OUTPUT_TOKENS * prices["output"]) / 1_000_000, 6)
 
 
 def conditional_check_failed(error):
     return error.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException"
+
+
+def read_record(s3, bucket, id):
+    """(record, etag) of a question's record in the data bucket; (None, None) if there is none."""
+    try:
+        response = s3.get_object(Bucket=bucket, Key=record_key(id))
+    except ClientError as e:
+        if e.response.get("Error", {}).get("Code") in ("NoSuchKey", "404", "NotFound"):
+            return None, None
+        raise
+    return json.loads(response["Body"].read()), response["ETag"]
+
+
+def put_record(s3, bucket, record, if_match=None):
+    """Write a record. With `if_match` (the ETag it was read with) the write happens only if the record is still
+    that version: True if written, False if someone else wrote it meanwhile (S3's PreconditionFailed, or its
+    ConditionalRequestConflict while another write to the key is in progress), and then nothing is changed."""
+    arguments = {"Bucket": bucket, "Key": record_key(record["id"]), "Body": json.dumps(record).encode(),
+                 "ContentType": "application/json"}
+    if if_match is not None:
+        arguments["IfMatch"] = if_match
+    try:
+        s3.put_object(**arguments)
+    except ClientError as e:
+        if if_match is not None and e.response.get("Error", {}).get("Code") in LOST_WRITE:
+            return False
+        raise
+    return True
 
 
 def release(table, id, actual_micros, now=None):
@@ -79,10 +116,13 @@ def release(table, id, actual_micros, now=None):
     `table` is a boto3 DynamoDB Table (or a fake with the same methods).
 
     Order, so that two callers never leave a record and the spend disagreeing:
-      - a caller that has the result (the worker, done or error) writes the record FIRST, then calls release with
-        the cost; that way the record is final by the time the reservation is given back.
+      - a caller that has the result (the worker, done or error) writes the record FIRST (a conditional put, over
+        the version it read as pending), then calls release with the cost; that way the record is final by the
+        time the reservation is given back. If the put finds the record no longer pending, or release comes back
+        False (the API gave up in between), the cost is still owed: charge() it.
       - a caller that only gives up (the API's answer timeout and its sweep of stale asks) calls release(0) FIRST
-        and writes its "did not answer in time" error only if it won AND the record is still pending.
+        and writes its "did not answer in time" error only if it won AND the record is still pending, by a
+        conditional put over the version it read.
       - False means another caller already released: never write or overwrite the record afterwards (re-read it).
     False also comes back for an id that never had an ask# item; the API reverses the month itself in that case
     (query_api.ask, when writing the ask# item failed).
@@ -100,3 +140,12 @@ def release(table, id, actual_micros, now=None):
         UpdateExpression="ADD committed_micros :delta, spent_micros :actual, inflight :minus_one",
         ExpressionAttributeValues={":delta": actual - int(old["max_micros"]), ":actual": actual, ":minus_one": -1})
     return True
+
+
+def charge(table, id, actual_micros):
+    """Charge a cost to the month of the id for a question whose reservation was already given back (release(0) by
+    the API's timeout, before the worker finished): spent and committed go up by the cost, inflight is untouched."""
+    actual = int(actual_micros)
+    table.update_item(Key={"pk": month_pk(f"{id[:4]}-{id[4:6]}")},
+                      UpdateExpression="ADD committed_micros :actual, spent_micros :actual",
+                      ExpressionAttributeValues={":actual": actual})

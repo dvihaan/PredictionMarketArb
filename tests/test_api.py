@@ -7,6 +7,7 @@ be aliased, floats are refused as boto3 refuses them), so the spend and rate-lim
     .venv/bin/python -m unittest tests.test_api
 """
 import base64
+import hashlib
 import io
 import json
 import os
@@ -79,20 +80,33 @@ class FakeAthena:
 
 
 class FakeS3:
+    """Objects with an ETag that is the MD5 of the body (as S3's is, for a plain upload); put_object honours IfMatch
+    as S3 does: a mismatch is a ClientError PreconditionFailed, and no such object is NoSuchKey."""
+
     def __init__(self, log):
         self.objects = {}
         self.puts = []
+        self.if_match = []  # the IfMatch of each put, in step with `puts` (None for an unconditional one)
         self.log = log
 
-    def put_object(self, Bucket, Key, Body, ContentType=None, **kw):
+    def etag(self, Key):
+        return '"%s"' % hashlib.md5(self.objects[Key], usedforsecurity=False).hexdigest()
+
+    def put_object(self, Bucket, Key, Body, ContentType=None, IfMatch=None, **kw):
         self.log.append("s3.put")
+        if IfMatch is not None:
+            if Key not in self.objects:
+                raise client_error("NoSuchKey", "PutObject")
+            if IfMatch != self.etag(Key):
+                raise client_error("PreconditionFailed", "PutObject")
         self.puts.append({"Bucket": Bucket, "Key": Key, "ContentType": ContentType})
+        self.if_match.append(IfMatch)
         self.objects[Key] = Body
 
     def get_object(self, Bucket, Key, **kw):
         if Key not in self.objects:
             raise client_error("NoSuchKey", "GetObject")
-        return {"Body": io.BytesIO(self.objects[Key])}
+        return {"Body": io.BytesIO(self.objects[Key]), "ETag": self.etag(Key)}
 
 
 class FakeLambda:
@@ -279,10 +293,58 @@ class CommonTest(unittest.TestCase):
         self.assertEqual(common.cost_usd("opus-5-5", {"input": 10}), 0.00004)
         self.assertEqual(common.cost_usd("opus-5-5", {}), 0)
 
-    def test_max_cost_is_both_maxima_at_the_uncached_input_price(self):
+    def test_max_cost_is_both_maxima_with_input_at_the_higher_of_the_input_and_cache_write_prices(self):
         self.assertEqual((common.MAX_INPUT_TOKENS, common.MAX_OUTPUT_TOKENS), (60000, 4000))
-        self.assertEqual(common.max_cost_usd("opus-5-5"), 0.32)
-        self.assertEqual(common.max_cost_usd("sonnet-5-5"), 0.16)
+        # a first call writes the cache, so every input token may cost the cache-write price:
+        # Opus 5.5: 60,000 x 5.00 + 4,000 x 20.00 = 380,000 millionths of a dollar
+        self.assertEqual(common.max_cost_usd("opus-5-5"), 0.38)
+        # Sonnet 5.5: 60,000 x 2.50 + 4,000 x 10.00 = 190,000
+        self.assertEqual(common.max_cost_usd("sonnet-5-5"), 0.19)
+        # a model whose uncached input is the dearer one is priced at that
+        prices = {"input": 3.00, "output": 10.00, "cache_write": 1.00, "cache_read": 0.10}
+        with mock.patch.dict(common.PRICES, {"made-up": prices}):
+            self.assertEqual(common.max_cost_usd("made-up"), 0.22)  # 60,000 x 3.00 + 4,000 x 10.00
+
+
+class RecordIoTest(unittest.TestCase):
+    """common.read_record and common.put_record: the ETag a record is read with is what a conditional write checks."""
+
+    ID = "20261203-" + "d" * 32
+
+    def setUp(self):
+        self.s3 = FakeS3([])
+        self.record = {"id": self.ID, "state": "pending"}
+
+    def test_read_gives_the_record_and_its_etag(self):
+        self.assertEqual(common.read_record(self.s3, "b", self.ID), (None, None))
+        common.put_record(self.s3, "b", self.record)
+        record, etag = common.read_record(self.s3, "b", self.ID)
+        self.assertEqual((record, etag), (self.record, self.s3.etag(common.record_key(self.ID))))
+        self.assertEqual(self.s3.puts, [{"Bucket": "b", "Key": common.record_key(self.ID),
+                                         "ContentType": "application/json"}])
+
+    def test_a_conditional_put_writes_only_over_the_version_that_was_read(self):
+        common.put_record(self.s3, "b", self.record)
+        _, etag = common.read_record(self.s3, "b", self.ID)
+        self.assertTrue(common.put_record(self.s3, "b", {**self.record, "state": "done"}, if_match=etag))
+        self.assertEqual(self.s3.if_match, [None, etag])
+        # the same ETag again no longer matches: nothing is written, and the caller is told
+        self.assertFalse(common.put_record(self.s3, "b", {**self.record, "state": "error"}, if_match=etag))
+        self.assertEqual(common.read_record(self.s3, "b", self.ID)[0]["state"], "done")
+
+    def test_a_write_in_progress_by_someone_else_counts_as_lost(self):
+        self.s3.put_object = mock.Mock(side_effect=client_error("ConditionalRequestConflict", "PutObject"))
+        self.assertFalse(common.put_record(self.s3, "b", self.record, if_match='"x"'))
+
+    def test_other_errors_are_not_swallowed(self):
+        self.s3.put_object = mock.Mock(side_effect=client_error("InternalError", "PutObject"))
+        with self.assertRaises(ClientError):
+            common.put_record(self.s3, "b", self.record, if_match='"x"')
+        with self.assertRaises(ClientError):  # an unconditional write has no "lost" outcome either
+            common.put_record(self.s3, "b", self.record)
+        self.s3.get_object = mock.Mock(side_effect=client_error("AccessDenied", "GetObject"))
+        with self.assertRaises(ClientError):
+            common.read_record(self.s3, "b", self.ID)
 
 
 # ----------------------------------------------------------------------------------------------- queries
@@ -394,7 +456,7 @@ class AskTest(ApiCase):
 
         # the reservation is the largest the call could cost
         reserved = common.micros(common.max_cost_usd("opus-5-5"))
-        self.assertEqual(reserved, 320000)
+        self.assertEqual(reserved, 380000)
         self.assertEqual(self.table.items[f"ask#{id}"]["max_micros"], reserved)
         self.assertEqual(self.month()["committed_micros"], reserved)
         self.assertEqual(self.month()["inflight"], 1)
@@ -402,7 +464,9 @@ class AskTest(ApiCase):
         minute = self.table.items["minute#2026-12-03T12:00"]
         self.assertEqual(minute["asks"], 1)
         self.assertGreater(minute["ttl"], int(T0.timestamp()))
-        self.assertGreater(self.table.items[f"ask#{id}"]["ttl"], int(T0.timestamp()))
+        # the ask item outlives any month, so a sweep can still find an abandoned question
+        self.assertEqual(query_api.ASK_ITEM_TTL, timedelta(days=40))
+        self.assertEqual(self.table.items[f"ask#{id}"]["ttl"], int((T0 + timedelta(days=40)).timestamp()))
         self.assertEqual(self.table.items[f"ask#{id}"]["asked_ms"], int(T0.timestamp() * 1000))  # for the sweep
 
     def test_a_retry_keeps_the_previous_id_and_error(self):
@@ -433,7 +497,7 @@ class AskTest(ApiCase):
         self.assertEqual(code, 429)
         self.assertIn("2 questions", body["error"])
         self.assertEqual(len(self.lam.calls), 2)
-        self.assertEqual((self.month()["inflight"], self.month()["committed_micros"]), (2, 640000))
+        self.assertEqual((self.month()["inflight"], self.month()["committed_micros"]), (2, 760000))
         # one finishes, and the next goes through
         done = self.lam.calls[0]["Payload"]
         common.release(self.table, json.loads(done)["id"], 100000, self.now)
@@ -450,7 +514,7 @@ class AskTest(ApiCase):
         self.assertEqual(self.month()["committed_micros"], 49_900_000)  # nothing reserved
 
     def test_ask_cap_allows_exactly_the_cap(self):
-        self.table.items[MONTH] = {"pk": MONTH, "committed_micros": 49_680_000, "spent_micros": 49_000_000}
+        self.table.items[MONTH] = {"pk": MONTH, "committed_micros": 49_620_000, "spent_micros": 49_000_000}
         self.assertEqual(self.ask()[0], 200)
         self.assertEqual(self.month()["committed_micros"], 50_000_000)
         self.assertEqual(self.ask()[0], 402)  # one more micro-dollar would not fit
@@ -463,14 +527,16 @@ class AskTest(ApiCase):
     def test_ask_uses_the_configured_cap(self):
         with mock.patch.dict(os.environ, {"CAP_USD": "0.30"}):
             code, body = self.ask()
-        self.assertEqual((code, body["cap_usd"]), (402, 0.3))  # a $0.32 reservation does not fit in $0.30
+        self.assertEqual((code, body["cap_usd"]), (402, 0.3))  # a $0.38 reservation does not fit in $0.30
+        with mock.patch.dict(os.environ, {"CAP_USD": "0.38"}):
+            self.assertEqual(self.ask()[0], 200)  # but one fits exactly in $0.38
 
     def test_each_month_has_its_own_total(self):
         self.table.items[MONTH] = {"pk": MONTH, "committed_micros": 49_900_000, "spent_micros": 49_900_000}
         self.now = datetime(2027, 1, 1, 0, 0, 5, tzinfo=timezone.utc)
         code, body = self.ask()
         self.assertEqual(code, 200)
-        self.assertEqual(self.table.items["month#2027-01"]["committed_micros"], 320000)
+        self.assertEqual(self.table.items["month#2027-01"]["committed_micros"], 380000)
         self.assertRegex(body["id"], r"^20270101-")
 
     def test_bad_body(self):
@@ -532,7 +598,7 @@ class AskTest(ApiCase):
             self.assertEqual((self.month()["committed_micros"], self.month()["inflight"]), (0, 0))
         self.assertEqual(self.lam.calls, [])
         self.assertEqual(self.ask()[0], 200)  # not locked out at "2 in flight"
-        self.assertEqual((self.month()["committed_micros"], self.month()["inflight"]), (320000, 1))
+        self.assertEqual((self.month()["committed_micros"], self.month()["inflight"]), (380000, 1))
 
 
 # ----------------------------------------------------------------------------------------------- sweep
@@ -559,7 +625,7 @@ class SweepTest(ApiCase):
             self.assertNotIn(f"ask#{id}", self.table.items)
         self.assertIn(f"ask#{body['id']}", self.table.items)
         self.assertEqual((self.month()["committed_micros"], self.month()["inflight"],
-                          self.month()["spent_micros"]), (320000, 1, 0))
+                          self.month()["spent_micros"]), (380000, 1, 0))
         self.assertEqual(len(self.lam.calls), 3)
 
     def test_a_fresh_in_flight_ask_is_not_swept(self):
@@ -573,14 +639,14 @@ class SweepTest(ApiCase):
         self.assertEqual(self.record(second)["state"], "pending")
         self.assertIn(f"ask#{second}", self.table.items)
         self.assertNotIn(f"ask#{first}", self.table.items)
-        self.assertEqual((self.month()["committed_micros"], self.month()["inflight"]), (640000, 2))
+        self.assertEqual((self.month()["committed_micros"], self.month()["inflight"]), (760000, 2))
 
     def test_nothing_is_swept_within_five_minutes(self):
         first, second = self.ask_id(), self.ask_id()
         self.now += timedelta(minutes=5)  # "more than 5 minutes" is the rule
         self.assertEqual(self.ask()[0], 429)
         self.assertEqual((self.record(first)["state"], self.record(second)["state"]), ("pending", "pending"))
-        self.assertEqual((self.month()["committed_micros"], self.month()["inflight"]), (640000, 2))
+        self.assertEqual((self.month()["committed_micros"], self.month()["inflight"]), (760000, 2))
 
     def test_the_sweep_never_overwrites_a_finished_record(self):
         first, second = self.ask_id(), self.ask_id()
@@ -591,17 +657,17 @@ class SweepTest(ApiCase):
         self.assertEqual(self.ask()[0], 200)
         self.assertEqual(self.record(first), done)
         self.assertEqual(self.record(second)["state"], "error")
-        self.assertEqual((self.month()["committed_micros"], self.month()["inflight"]), (320000, 1))
+        self.assertEqual((self.month()["committed_micros"], self.month()["inflight"]), (380000, 1))
 
     def test_the_sweep_also_frees_a_cap_held_by_stale_reservations(self):
         stale = self.ask_id()
-        self.table.items[MONTH].update(committed_micros=49_700_000, spent_micros=49_380_000)  # 0.32 is `stale`'s
+        self.table.items[MONTH].update(committed_micros=49_700_000, spent_micros=49_320_000)  # 0.38 is `stale`'s
         self.assertEqual(self.ask()[0], 402)  # while it is fresh the cap really is reached
         self.now += timedelta(minutes=6)
         self.assertEqual(self.ask()[0], 200)
         self.assertEqual(self.record(stale)["state"], "error")
         self.assertEqual((self.month()["committed_micros"], self.month()["spent_micros"], self.month()["inflight"]),
-                         (49_700_000, 49_380_000, 1))
+                         (49_700_000, 49_320_000, 1))
 
     def test_a_failing_sweep_does_not_break_the_ask(self):
         self.ask_id(), self.ask_id()
@@ -659,6 +725,16 @@ class ReleaseTest(unittest.TestCase):
         common.release(table, id, 100_000, datetime(2027, 1, 1, 0, 0, 1, tzinfo=timezone.utc))
         self.assertEqual(table.items["month#2026-12"]["spent_micros"], 1_100_000)
         self.assertNotIn("month#2027-01", table.items)
+
+    def test_charge_adds_a_cost_to_the_month_of_the_id_and_leaves_inflight_alone(self):
+        # the caller whose release was lost to an earlier release(0): the reservation is already given back
+        table, id = self.table_with_ask()
+        self.assertTrue(common.release(table, id, 0, T0))
+        common.charge(table, id, 41_200)
+        self.assertEqual(table.items["month#2026-12"],
+                         {"pk": "month#2026-12", "committed_micros": 1_041_200, "spent_micros": 1_041_200,
+                          "inflight": 0})
+        self.assertEqual(sorted(table.items), ["month#2026-12"])
 
     def test_unknown_id_changes_nothing(self):
         table = FakeTable()
@@ -739,6 +815,35 @@ class AnswerTest(ApiCase):
         code, body = self.call("GET", "/api/answer", {"id": id})
         self.assertEqual((code, body["state"], body["answer"]), (200, "done", answer))
         self.assertEqual(self.month()["spent_micros"], 10_000)  # charged once, by the worker
+
+    def test_a_timeout_writes_its_error_only_over_the_record_it_read(self):
+        id = self.ask()[1]["id"]
+        pending_etag = self.s3.etag(common.record_key(id))
+        self.now += timedelta(minutes=5, seconds=1)
+        self.call("GET", "/api/answer", {"id": id})
+        self.assertEqual(self.s3.if_match, [None, pending_etag])  # the ask's own write, then the conditional error
+
+    def test_a_timeout_never_overwrites_a_record_the_worker_writes_between_its_read_and_its_write(self):
+        id = self.ask()[1]["id"]
+        key = common.record_key(id)
+        answer = {"sql": "SELECT 1", "explanation": "One.", "engine": "both"}
+        done = {**self.record(id), "state": "done", "answer": answer, "ms": 1, "cost_usd": 0.01}
+        self.now += timedelta(minutes=6)
+        real_get, reads = self.s3.get_object, []
+
+        def get_object(**kw):
+            response = real_get(**kw)
+            if not reads:  # the worker's write lands right after the API's first read of the pending record
+                reads.append(1)
+                self.s3.put_object(Bucket="bucket-under-test", Key=key, Body=json.dumps(done).encode(),
+                                   ContentType="application/json")
+            return response
+        self.s3.get_object = get_object
+        code, body = self.call("GET", "/api/answer", {"id": id})
+        self.assertEqual((code, body["state"], body["answer"], body["error"]), (200, "done", answer, None))
+        self.assertEqual(self.record(id), done)  # the worker's record stands
+        self.assertEqual(len(self.s3.puts), 2)  # the ask's and the worker's; the API's error write was refused
+        self.assertEqual((self.month()["inflight"], self.month()["committed_micros"]), (0, 0))  # released with 0
 
     def test_answer_unknown_id(self):
         code, body = self.call("GET", "/api/answer", {"id": "20261203-" + "c" * 32})

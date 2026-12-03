@@ -32,14 +32,14 @@ import common
 
 READ_ONLY = re.compile(r"^\s*(select|with|show|describe|explain)\b", re.I)
 ATHENA_ID = re.compile(r"[0-9a-f-]{36}")
-QUESTION_ID = re.compile(r"[0-9]{8}-[0-9a-f]{32}")
+QUESTION_ID = common.QUESTION_ID
 ENGINES = ("both", "browser", "athena")
 MAX_QUESTION, MAX_EDITOR_SQL, MAX_ERROR = 2000, 20000, 2000
 ASKS_PER_MINUTE = 5
 MAX_IN_FLIGHT = 2
 ANSWER_TIMEOUT = timedelta(minutes=5)
 TIMEOUT_MESSAGE = "The assistant did not answer in time"
-ASK_ITEM_TTL = timedelta(days=7)
+ASK_ITEM_TTL = timedelta(days=40)  # longer than any month: a sweep can always find an abandoned ask
 MINUTE_ITEM_TTL = timedelta(hours=1)
 TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
@@ -164,19 +164,13 @@ def parse_ask(data):
             "retry_of": retry_of, "retry_error": optional_text(data, "error", MAX_ERROR)}
 
 
-def put_record(s3, record):
-    s3.put_object(Bucket=os.environ["BUCKET"], Key=common.record_key(record["id"]),
-                  Body=json.dumps(record).encode(), ContentType="application/json")
+def put_record(s3, record, if_match=None):
+    """True if written; False if `if_match` (an ETag) was given and the record has changed since (common.put_record)."""
+    return common.put_record(s3, os.environ["BUCKET"], record, if_match)
 
 
 def read_record(s3, id):
-    try:
-        body = s3.get_object(Bucket=os.environ["BUCKET"], Key=common.record_key(id))["Body"].read()
-    except ClientError as e:
-        if e.response.get("Error", {}).get("Code") in ("NoSuchKey", "404", "NotFound"):
-            return None
-        raise
-    return json.loads(body)
+    return common.read_record(s3, os.environ["BUCKET"], id)[0]
 
 
 def over_budget(table, now, cap):
@@ -202,13 +196,17 @@ def reserve(table, month, max_micros, limit):
 
 def expire(clients, id, now):
     """Give up on a question that never finished: release its reservation with nothing charged, and, if this
-    caller won the release and the record is still pending, mark the record an error. Returns the record as it
-    stands (None if there is none). Lost release: another caller finished it, and the record is left alone."""
+    caller won the release and the record is still pending, mark the record an error by a conditional put over the
+    version it read (the worker may be writing its answer right now; it then wins, and charges its own cost).
+    Returns the record as it stands (None if there is none). Lost release: another caller finished it, and the
+    record is left alone."""
     won = common.release(clients["dynamodb"], id, 0, now)
-    record = read_record(clients["s3"], id)
+    record, etag = common.read_record(clients["s3"], os.environ["BUCKET"], id)
     if won and record is not None and record["state"] == "pending":
-        record = {**record, "state": "error", "error": TIMEOUT_MESSAGE}
-        put_record(clients["s3"], record)
+        failed = {**record, "state": "error", "error": TIMEOUT_MESSAGE}
+        if put_record(clients["s3"], failed, if_match=etag):
+            return failed
+        return read_record(clients["s3"], id)  # the worker wrote its record first: that one stands
     return record
 
 
