@@ -503,6 +503,9 @@ over the manifest (local folder, S3, or the web address with the password); 3.I 
 7. Rounding: cents 2 decimals, dollars 2, percent 1, seconds 1, book sizes 0, fill and trade quantities 2 (they are
    fractional on Polymarket; a ruling in execution, 2026-12-02); each shown number is rounded and then
    cast to `DECIMAL`, so both engines print it the same way (Athena prints large and small doubles in E-notation).
+   Sums of floating-point columns are taken as exact decimals (`sum(CAST(x AS DECIMAL(18, 6)))`): a floating sum
+   depends on the order the engine adds in and can flip a rounded digit between engines or runs (found in
+   execution, 2026-12-02).
 8. Standard SQL that the page's DuckDB-WASM (1.29) also runs: the browser runs the library against the Python results
    in 3.I's checks.
 
