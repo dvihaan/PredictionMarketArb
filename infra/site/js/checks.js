@@ -1,0 +1,375 @@
+// The checks under the SQL editor: what is wrong or worth knowing about the SQL being typed. Checks warn; they never
+// block Run. Pure functions of the text, so they run in the browser and in node (infra/site/test/checks.test.mjs).
+//
+//   checkSql(sql, {tables, estimate, engine, rules}) -> [{level: "ok" | "warn", line: number | null, rule, message}]
+//
+//   tables    the parsed library/tables.json (research/site_data/tables.json): which tables are large (a `date`
+//             condition matters) and every table's column names. Its `tables` list is accepted too.
+//   estimate  the download in bytes that the SQL's tables would take: a number, or a function of the table names the
+//             SQL reads (an array of strings) that returns a number or {bytes, days}. Optional.
+//   engine    "browser" or "athena": where the caller's engine choice says the SQL will run. Optional.
+//   rules     the parsed library/lint_rules.json; by default what loadRules() fetched. The same file drives the
+//             Python lint (research/library.py), so the page warns about what the lint rejects.
+//
+// Rules, in the order of the results:
+//   date_filter         a large table read without a `date` condition: warn; every one filtered: ok, with the size
+//   engine              where it will run and what the browser would download (ok)
+//   athena_only_fails   DuckDB-only syntax (design 5.4 rule 1; QUALIFY and `::` are on the list) and a select-list name
+//                       used in HAVING: your browser runs them, Athena does not
+//   frame               a window frame that does not start at UNBOUNDED PRECEDING
+//   nullif              a division whose denominator is neither a number nor wrapped in nullif(
+//   greatest_least      an argument of greatest() / least() that is not wrapped in coalesce (Athena returns empty if any
+//                       argument is empty, DuckDB skips it)
+// Everything is looked for in the code only (without `--` comments, the text of string literals blanked), as library.py
+// does. The tables a query reads are the names after FROM and JOIN that tables.json knows, so a column called like a
+// table (daily_quality.trades) is not one. The heuristics are meant for the SQL people type, and a warning is a hint.
+
+let loadedRules = null;
+
+/** Fetch the lint rules the page serves next to the library and keep them for checkSql. */
+export async function loadRules(fetchFn = globalThis.fetch, url = "library/lint_rules.json") {
+  const response = await fetchFn(url);
+  if (!response.ok) throw new Error(`could not load ${url} (${response.status})`);
+  loadedRules = await response.json();
+  return loadedRules;
+}
+
+/** Bytes as the page says them (decimal units, as the manifest sizes and the engine threshold are). */
+export function formatBytes(bytes) {
+  for (const [size, unit] of [[1e9, "GB"], [1e6, "MB"], [1e3, "KB"]]) {
+    if (bytes >= size) {
+      const value = bytes / size;
+      return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${unit}`;
+    }
+  }
+  return `${Math.round(bytes)} bytes`;
+}
+
+// the SQL without `--` comments (a `--` inside a string literal is not one) and with the text of every string literal
+// blanked, both as spaces, so every index (and line) is the original's: library._code, which drops the comments instead
+function sqlCode(sql) {
+  let out = "";
+  let i = 0;
+  const n = sql.length;
+  const blank = (text) => text.replace(/[^\n]/g, " ");
+  while (i < n) {
+    if (sql[i] === "'") {
+      let j = i + 1;
+      while (j < n && !(sql[j] === "'" && sql[j + 1] !== "'")) j += sql[j] === "'" ? 2 : 1; // '' is a quote in the literal
+      const literal = sql.slice(i, j + 1);
+      out += literal.length >= 2 ? "'" + blank(literal.slice(1, -1)) + "'" : literal;
+      i = j + 1;
+    } else if (sql.startsWith("--", i)) {
+      let j = sql.indexOf("\n", i);
+      if (j < 0) j = n;
+      out += blank(sql.slice(i, j));
+      i = j;
+    } else {
+      out += sql[i];
+      i += 1;
+    }
+  }
+  return out;
+}
+
+// the parenthesised blocks of the code: owner[i] is the innermost block that holds character i (block 0 is the whole
+// text), parent[b] its enclosing block (-1 for block 0), close[b] where it ends
+function blocksOf(code) {
+  const owner = new Int32Array(code.length);
+  const parent = [-1];
+  const close = [code.length];
+  const open = [0];
+  for (let i = 0; i < code.length; i++) {
+    if (code[i] === "(") {
+      owner[i] = open.at(-1);
+      parent.push(open.at(-1));
+      close.push(code.length);
+      open.push(parent.length - 1);
+    } else if (code[i] === ")") {
+      if (open.length > 1) close[open.pop()] = i;
+      owner[i] = open.at(-1);
+    } else {
+      owner[i] = open.at(-1);
+    }
+  }
+  return { owner, parent, close };
+}
+
+const chainOf = (blocks, index) => {
+  const chain = [];
+  for (let b = blocks.owner[index]; b >= 0; b = blocks.parent[b]) chain.push(b);
+  return chain;
+};
+
+const lineOf = (code, index) => {
+  let line = 1;
+  for (let i = code.indexOf("\n"); i >= 0 && i < index; i = code.indexOf("\n", i + 1)) line += 1;
+  return line;
+};
+
+const global = (spec) => new RegExp(spec.pattern, spec.flags.includes("g") ? spec.flags : spec.flags + "g");
+const warn = (line, rule, message) => ({ level: "warn", line, rule, message });
+const ok = (rule, message) => ({ level: "ok", line: null, rule, message });
+const list = (items) => (items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`);
+
+// ---- date_filter -------------------------------------------------------------------------------------------------
+
+// a condition on a date column: `date BETWEEN ...`, `date >= ...`, `date IN (...)`, with an optional qualifier; not a
+// comparison with another table's column (a join on date reads every day just as well)
+const DATE_CONDITION =
+  /(?:\b([A-Za-z_]\w*)\s*\.\s*)?\bdate\s*(?:(?:NOT\s+)?(?:BETWEEN|IN|LIKE)\b|(?:>=|<=|<>|!=|=|>|<)(?![=<>])(?!\s*\w+\s*\.\s*\w))/gi;
+// words that follow a table name without being its alias
+const NOT_ALIASES = new Set(
+  ("on using where join inner left right full cross natural outer group order limit union intersect except having " +
+    "window qualify offset fetch lateral tablesample select").split(" "),
+);
+
+// the tables the SQL reads: a name after FROM or JOIN that tables.json knows, with the alias it is given
+function readTables(code, byName) {
+  const found = [];
+  for (const m of code.matchAll(/\b(?:FROM|JOIN)\s+([A-Za-z_]\w*)/gi)) {
+    const name = m[1].toLowerCase();
+    if (!byName.has(name)) continue;
+    const end = m.index + m[0].length;
+    const nameIndex = end - m[1].length;
+    const alias = /\s+(?:AS\s+)?([A-Za-z_]\w*)/iy;
+    alias.lastIndex = end;
+    const given = alias.exec(code)?.[1].toLowerCase();
+    found.push({ name, index: nameIndex, alias: given && !NOT_ALIASES.has(given) ? given : null });
+  }
+  return found;
+}
+
+function dateFilter(code, blocks, read, byName, size) {
+  const results = [];
+  const large = read.filter((t) => byName.get(t.name).size === "large");
+  if (large.length === 0) return results;
+  const names = new Set(read.flatMap((t) => [t.name, t.alias].filter(Boolean)));
+  const conditions = [...code.matchAll(DATE_CONDITION)].map((m) => ({
+    block: blocks.owner[m.index],
+    qualifier: m[1]?.toLowerCase() ?? null,
+  }));
+  // a condition covers a table when it is in the block that reads the table or one around it, and is not qualified with
+  // another table's name or alias (a name that is not a table's, a subquery's say, could stand for any)
+  const covers = (condition, table) =>
+    chainOf(blocks, table.index).includes(condition.block) &&
+    (condition.qualifier === null ||
+      condition.qualifier === table.name ||
+      condition.qualifier === table.alias ||
+      !names.has(condition.qualifier));
+  const filteredNames = [];
+  const lacking = []; // the first mention of each table that has a mention without a condition
+  for (const name of new Set(large.map((t) => t.name))) {
+    const bare = large.find((t) => t.name === name && !conditions.some((c) => covers(c, t)));
+    if (bare) lacking.push(bare);
+    else filteredNames.push(name);
+  }
+  if (filteredNames.length > 0) {
+    let text = `Date filter on ${list(filteredNames)}`;
+    if (size && lacking.length === 0) {
+      text += ` · reads about ${formatBytes(size.bytes)}${size.days ? ` (${size.days} day${size.days === 1 ? "" : "s"})` : ""}`;
+    }
+    results.push(ok("date_filter", text));
+  }
+  for (const table of lacking) {
+    results.push(
+      warn(
+        lineOf(code, table.index),
+        "date_filter",
+        `${table.name} has no date condition: on Athena it reads every day, and in your browser every day in the data ` +
+          "range. Add date BETWEEN DATE 'YYYY-MM-DD' AND DATE 'YYYY-MM-DD'.",
+      ),
+    );
+  }
+  return results;
+}
+
+// ---- engine ------------------------------------------------------------------------------------------------------
+
+function estimateOf(estimate, names) {
+  if (names.length === 0) return null;
+  const value = typeof estimate === "function" ? estimate(names) : estimate;
+  if (typeof value === "number") return { bytes: value };
+  return value && typeof value.bytes === "number" ? value : null;
+}
+
+function engineLine(engine, size) {
+  if (engine === "browser") return ok("engine", "Runs in your browser" + (size ? ` (downloads about ${formatBytes(size.bytes)})` : ""));
+  if (engine === "athena") {
+    return ok("engine", "Runs on Athena" + (size ? ` (your browser would download about ${formatBytes(size.bytes)})` : ""));
+  }
+  return null;
+}
+
+// ---- athena_only_fails -------------------------------------------------------------------------------------------
+
+// where the select list's own names (`expr AS name`, not the AS of a CAST(x AS type) inside parentheses) are used in the
+// HAVING of the same query, as {name, index}: DuckDB reads them there, Athena does not. A name that is also a column of
+// a table the query reads is that column to Athena, and a name that is qualified (t.n) or called (n(...)) is not one.
+const CLAUSE_ENDS = new Set(["order", "limit", "offset", "union", "intersect", "except", "window", "qualify", "fetch"]);
+const CALL = /\s*\(/y;
+
+function havingNames(code, blocks, words, knownColumns) {
+  const found = [];
+  words.forEach((having, k) => {
+    if (having.w !== "having") return;
+    const select = words.slice(0, k).findLast((w) => w.b === having.b && w.w === "select");
+    if (!select) return;
+    const from = words.find((w) => w.i > select.i && w.i < having.i && w.b === having.b && w.w === "from");
+    const listEnd = from ? from.i : having.i;
+    const aliases = new Set();
+    words.forEach((as, j) => {
+      const next = words[j + 1];
+      if (as.w !== "as" || as.b !== having.b || as.i <= select.i || as.i >= listEnd || !next || next.b !== having.b) return;
+      if (/^\s+$/.test(code.slice(as.i + 2, next.i)) && !knownColumns.has(next.w)) aliases.add(next.w);
+    });
+    if (aliases.size === 0) return;
+    const clauseEnd = Math.min(
+      blocks.close[having.b],
+      words.find((w) => w.i > having.i && w.b === having.b && CLAUSE_ENDS.has(w.w))?.i ?? code.length,
+    );
+    for (const w of words) {
+      if (w.i <= having.i || w.i >= clauseEnd || !aliases.has(w.w)) continue;
+      CALL.lastIndex = w.i + w.w.length;
+      if (code[w.i - 1] === "." || CALL.test(code)) continue;
+      found.push({ name: code.slice(w.i, w.i + w.w.length), index: w.i });
+    }
+  });
+  return found;
+}
+
+function athenaOnlyFails(code, rules, blocks, words, knownColumns, engine) {
+  const found = [];
+  for (const spec of rules.forbidden) {
+    const lines = new Set();
+    for (const m of code.matchAll(global(spec))) {
+      const line = lineOf(code, m.index);
+      if (lines.has(line)) continue;
+      lines.add(line);
+      found.push({ line, text: `Athena can't run ${spec.message}; your browser can.` });
+    }
+  }
+  const seen = new Set();
+  for (const { name, index } of havingNames(code, blocks, words, knownColumns)) {
+    const line = lineOf(code, index);
+    if (seen.has(`${name.toLowerCase()}:${line}`)) continue;
+    seen.add(`${name.toLowerCase()}:${line}`);
+    found.push({
+      line,
+      text: `Athena can't use the name ${name} in HAVING (your browser can); repeat the expression to run it on both.`,
+    });
+  }
+  const suffix = engine === "athena" ? " This SQL is going to run on Athena, so it will fail." : "";
+  return found.sort((a, b) => a.line - b.line).map(({ line, text }) => warn(line, "athena_only_fails", text + suffix));
+}
+
+// ---- frame and nullif --------------------------------------------------------------------------------------------
+
+function frames(code, spec) {
+  const lines = new Set();
+  const results = [];
+  for (const m of code.matchAll(global(spec))) {
+    const line = lineOf(code, m.index);
+    if (lines.has(line)) continue;
+    lines.add(line);
+    const start = (m[1] || m[2]).split(/\s+/).join(" ");
+    results.push(warn(line, "frame", "Your SQL " + spec.message.replace("{start}", start)));
+  }
+  return results;
+}
+
+function divisions(code, spec) {
+  const lines = new Set();
+  const results = [];
+  for (const m of code.matchAll(global(spec))) {
+    const line = lineOf(code, m.index + m[0].indexOf("/"));
+    if (lines.has(line)) continue;
+    lines.add(line);
+    results.push(warn(line, "nullif", "Your SQL " + spec.message));
+  }
+  return results;
+}
+
+// ---- greatest_least ----------------------------------------------------------------------------------------------
+
+const NUMBER = /^[-+]?\s*(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:e[-+]?[0-9]+)?$/i;
+const BLANK = /^\{\{\w+\}\}$/;
+
+// the arguments of the call whose "(" is at `open`, as [start, end) ranges, or null when the call is not closed yet
+function argumentsOf(code, open) {
+  const ranges = [];
+  let depth = 0;
+  let start = open + 1;
+  for (let i = open + 1; i < code.length; i++) {
+    if (code[i] === "(") depth += 1;
+    else if (code[i] === ")" && depth > 0) depth -= 1;
+    else if (code[i] === ")") return [...ranges, [start, i]];
+    else if (code[i] === "," && depth === 0) {
+      ranges.push([start, i]);
+      start = i + 1;
+    }
+  }
+  return null;
+}
+
+// a whole argument that is one coalesce(...) call, a number or a {{blank}}: it cannot come out empty
+function cannotBeEmpty(argument) {
+  if (NUMBER.test(argument) || BLANK.test(argument)) return true;
+  if (!/^coalesce\s*\(/i.test(argument)) return false;
+  let depth = 0;
+  for (let i = argument.indexOf("("); i < argument.length; i++) {
+    if (argument[i] === "(") depth += 1;
+    else if (argument[i] === ")" && --depth === 0) return i === argument.length - 1;
+  }
+  return false;
+}
+
+function greatestLeast(sql, code) {
+  const results = [];
+  const lines = new Set(); // one warning per line, for the first call on it (nested calls are shown once that is fixed)
+  for (const m of code.matchAll(/\b(greatest|least)\s*\(/gi)) {
+    const line = lineOf(code, m.index);
+    const ranges = argumentsOf(code, m.index + m[0].length - 1);
+    if (!ranges || lines.has(line)) continue;
+    const bare = ranges.filter(([a, b]) => !cannotBeEmpty(code.slice(a, b).trim()));
+    if (bare.length === 0) continue;
+    const shown = bare.map(([a, b]) => {
+      const text = sql.slice(a, b).trim().replace(/\s+/g, " ");
+      return text.length > 40 ? text.slice(0, 40) + "..." : text;
+    });
+    const fn = m[1].toLowerCase();
+    lines.add(line);
+    results.push(
+      warn(
+        line,
+        "greatest_least",
+        `${fn}() gives an empty value on Athena when any argument is empty (your browser skips empty ones); ` +
+          `wrap ${list(shown)} in coalesce(..., ${fn === "greatest" ? "-1e9" : "1e9"}), as the library does`,
+      ),
+    );
+  }
+  return results;
+}
+
+// ---- checkSql ----------------------------------------------------------------------------------------------------
+
+export function checkSql(sql, { tables, estimate, engine, rules = loadedRules } = {}) {
+  if (!rules) throw new Error("checkSql needs the lint rules: pass `rules` or await loadRules() first");
+  if (!tables) throw new Error("checkSql needs `tables`, the parsed tables.json");
+  const code = sqlCode(sql);
+  if (code.trim() === "") return [];
+  const byName = new Map((Array.isArray(tables) ? tables : tables.tables).map((t) => [t.name.toLowerCase(), t]));
+  const blocks = blocksOf(code);
+  const words = [...code.matchAll(/\b[A-Za-z_]\w*/g)].map((m) => ({ w: m[0].toLowerCase(), i: m.index, b: blocks.owner[m.index] }));
+  const read = readTables(code, byName);
+  const knownColumns = new Set(read.flatMap((t) => byName.get(t.name).columns.map((c) => c.name.toLowerCase())));
+  const size = estimateOf(estimate, [...new Set(read.map((t) => t.name))]);
+  return [
+    ...dateFilter(code, blocks, read, byName, size),
+    ...[engineLine(engine, size)].filter(Boolean),
+    ...athenaOnlyFails(code, rules, blocks, words, knownColumns, engine),
+    ...frames(code, rules.moving_frame),
+    ...divisions(code, rules.no_nullif),
+    ...greatestLeast(sql, code),
+  ];
+}

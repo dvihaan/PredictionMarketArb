@@ -40,6 +40,7 @@ Running (DuckDB, over the published results; the page does the same in the brows
 import contextlib
 import dataclasses
 import datetime
+import json
 import os
 import re
 import urllib.parse
@@ -418,26 +419,29 @@ def _top_level(code):
     return "".join(out)
 
 
-FORBIDDEN = [(re.compile(pattern, re.I), message) for pattern, message in [
-    (r"::", "'::' casts (write CAST(x AS type))"),
-    (r"//", "'//' integer division (divide by a decimal literal)"),
-    (r"\bQUALIFY\b", "QUALIFY (filter on a window function in a subquery)"),
-    (r"\bASOF\b", "ASOF joins"),
-    (r"\blist_\w*\s*\(", "list_* functions"),
-    (r"\bstruct_\w*\s*\(", "struct_* functions"),
-    (r"\bepoch_ms\s*\(", "epoch_ms()"),
-    (r"\bstrftime\s*\(", "strftime() (build text from the date and minute of the day)"),
-    (r"\bmedian\s*\(", "median() (compute it with window functions)"),
-    (r"\bquantile\w*\s*\(", "quantile*() (compute it with window functions)"),
-    (r"\bapprox_\w*\s*\(", "approx_*() functions"),
-    (r"\bstring_agg\s*\(", "string_agg()"),
-    (r"\bILIKE\b", "ILIKE (compare lower(...) values)"),
-    (r"\bWINDOW\s+\w+\s+AS\b", "a named WINDOW clause (repeat the OVER (...) clause)"),
-]]
+LINT_RULES = os.path.join(ROOT, "research", "site_data", "lint_rules.json")
+with open(LINT_RULES, encoding="utf-8") as _file:
+    _RULES = json.load(_file)
+
+
+def _compiled(spec):
+    """A rule's pattern. The file is shared with the research page's checks.js, so a pattern must mean the same to
+    Python's `re` and to JavaScript's `RegExp`: no inline flags, named groups or lookbehind, `[0-9]` for `\\d`, and the
+    one flag, "i". They agree on every ASCII text; `\\b`, `\\w` and `\\s` take non-ASCII letters and a few exotic spaces
+    differently (SQL here has none)."""
+    if spec["flags"] != "i":
+        raise ValueError("lint rule %r: flags must be 'i'" % spec["pattern"])
+    return re.compile(spec["pattern"], re.I)
+
+
+# DuckDB-only syntax (design 5.4 rule 1)
+FORBIDDEN = [(_compiled(spec), spec["message"]) for spec in _RULES["forbidden"]]
 # a window frame whose start is not UNBOUNDED PRECEDING, written `ROWS|RANGE|GROUPS BETWEEN <start> AND <end>` (group 1 is
-# the start) or without BETWEEN as `ROWS|RANGE|GROUPS <n> PRECEDING` / `... CURRENT ROW` (group 2 is the start)
-MOVING_FRAME = re.compile(r"\b(?:ROWS|RANGE|GROUPS)\s+(?:BETWEEN\s+(?!UNBOUNDED\s+PRECEDING\b)(\w+(?:\s+\w+)?)"
-                          r"|(?!UNBOUNDED\s+PRECEDING\b)(\w+\s+PRECEDING\b|CURRENT\s+ROW\b))", re.I)
+# the start) or without BETWEEN as `ROWS|RANGE|GROUPS <n> PRECEDING` / `... CURRENT ROW` (group 2 is the start); the
+# message has a {start} blank
+MOVING_FRAME, FRAME_MESSAGE = _compiled(_RULES["moving_frame"]), _RULES["moving_frame"]["message"]
+# a division whose denominator is neither a number literal (or a {{blank}}) nor wrapped in nullif(
+NO_NULLIF, NULLIF_MESSAGE = _compiled(_RULES["no_nullif"]), _RULES["no_nullif"]["message"]
 DATE_FILTER = re.compile(r"\bdate\s+BETWEEN\s+\{\{from\}\}\s+AND\s+\{\{to\}\}", re.I)
 STARTS_RIGHT = re.compile(r"(?:WITH|SELECT)\b", re.I)
 SELECT_WORD = re.compile(r"\bSELECT\b", re.I)
@@ -449,9 +453,10 @@ def lint(query):
     both DuckDB and Athena (design 5.4 rule 1, searched without the comments and string literals), no
     `date BETWEEN {{from}} AND {{to}}`, no final ORDER BY, a body that does not start with WITH or SELECT, any ';',
     a window frame that does not start at UNBOUNDED PRECEDING (`ROWS|RANGE|GROUPS BETWEEN <start> AND ...`, or the
-    short form `ROWS|RANGE|GROUPS <n> PRECEDING` / `CURRENT ROW`; `ROWS UNBOUNDED PRECEDING` is fine), a blank with no
-    param line, a param that is never used, a missing or invalid `short` (one to three words), `group` or `tests`
-    header line (the page's question list)."""
+    short form `ROWS|RANGE|GROUPS <n> PRECEDING` / `CURRENT ROW`; `ROWS UNBOUNDED PRECEDING` is fine), a division
+    whose denominator is neither a number nor wrapped in `nullif(`, a blank with no param line, a param that is never
+    used, a missing or invalid `short` (one to three words), `group` or `tests` header line (the page's question
+    list). The syntax, frame and division rules are data (research/site_data/lint_rules.json), shared with the page."""
     body = query.body
     plain = _code(body, False)
     code = _code(body, True)
@@ -463,10 +468,9 @@ def lint(query):
             problems.append("uses %s, which does not run in both engines" % message)
     frame = MOVING_FRAME.search(code)
     if frame:
-        problems.append("has a window frame that starts at %s, not at UNBOUNDED PRECEDING (Athena recomputes a frame "
-                        "whose start moves with each row, which is quadratic per partition: for the first later row "
-                        "write ORDER BY ... DESC and a frame that ends at 1 PRECEDING)"
-                        % " ".join((frame.group(1) or frame.group(2)).split()))
+        problems.append(FRAME_MESSAGE.replace("{start}", " ".join((frame.group(1) or frame.group(2)).split())))
+    if NO_NULLIF.search(code):
+        problems.append(NULLIF_MESSAGE)
     if not DATE_FILTER.search(plain):
         problems.append("has no `date BETWEEN {{from}} AND {{to}}` filter")
     top = _top_level(code)

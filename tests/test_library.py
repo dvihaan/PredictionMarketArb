@@ -583,6 +583,50 @@ class ViewsLintTest(unittest.TestCase):
         commented = "-- ROWS BETWEEN 1 PRECEDING AND CURRENT ROW\nSELECT q.date AS date"
         self.assertEqual(self.lint_variant("SELECT q.date AS date", commented), [])
 
+    def test_lint_division_needs_a_number_or_nullif(self):
+        # a zero denominator is an error (or an infinite value) on Athena and an empty value in DuckDB
+        select = "count(*) AS n"
+        for denominator in ("q.dur_ms", "(q.dur_ms + 1)", "count(*)", "CAST(q.dur_ms AS DOUBLE)", "q.dur_ms * 2.0",
+                            "\n    q.dur_ms", "nullifx(q.dur_ms, 0)"):
+            with self.subTest(denominator):
+                problems = self.lint_variant(select, select + ", sum(q.ts_ms) / %s AS r" % denominator)
+                self.assertOneProblem(problems, "nullif")
+        for denominator in ("3600000.0", "3", ".5", "1e3", "-2.0", "+ 2", "nullif(q.dur_ms, 0)", "NULLIF (q.dur_ms, 0)",
+                            "nullif(sum(q.dur_ms), 0)", "\n    nullif(q.dur_ms, 0)", "{{pair}}"):
+            with self.subTest(denominator):
+                self.assertEqual(self.lint_variant(select, select + ", sum(q.ts_ms) / %s AS r" % denominator), [])
+        # every division is looked at: the second one has no nullif
+        two = select + ", 100.0 * sum(q.ts_ms) / nullif(count(*), 0) / sum(q.dur_ms) AS r"
+        self.assertOneProblem(self.lint_variant(select, two), "nullif")
+        # '//' is its own rule (one problem, not two); strings, comments and '/*' are not divisions
+        self.assertOneProblem(self.lint_variant(select, select + ", q.ts_ms // 2 AS t"), "//")
+        self.assertEqual(self.lint_variant(select, select + ", 'a / b' AS label -- x / y\n"), [])
+        self.assertEqual(self.lint_variant(select, select + ", 1 /* a */ AS one"), [])
+
+    def test_lint_rules_are_data_both_engines_can_read(self):
+        # research/site_data/lint_rules.json is read by library.lint and by the page's checks.js, so a pattern may use
+        # only what Python's re and JavaScript's RegExp read the same way
+        with open(os.path.join(ROOT, "research", "site_data", "lint_rules.json"), encoding="utf-8") as f:
+            rules = json.load(f)
+        self.assertEqual(set(rules), {"forbidden", "moving_frame", "no_nullif"})
+        specs = rules["forbidden"] + [rules["moving_frame"], rules["no_nullif"]]
+        self.assertEqual(len(rules["forbidden"]), 14)
+        for spec in specs:
+            with self.subTest(spec["pattern"]):
+                self.assertEqual(set(spec), {"pattern", "flags", "message"})
+                self.assertEqual(spec["flags"], "i")
+                self.assertTrue(spec["pattern"] and spec["message"])
+                re.compile(spec["pattern"], re.I)
+                for token in ("(?P", "(?i", "(?s", "(?x", "(?m", "(?a", "(?L", "(?u", "(?#", "(?(", "(?>", "\\A", "\\Z",
+                              "\\d", "\\D", "\\h", "[[:"):
+                    self.assertNotIn(token, spec["pattern"])
+        self.assertIn("{start}", rules["moving_frame"]["message"])
+        # lint reads them: the compiled patterns and messages are the file's
+        self.assertEqual([(p.pattern, m) for p, m in library.FORBIDDEN],
+                         [(r["pattern"], r["message"]) for r in rules["forbidden"]])
+        self.assertEqual(library.MOVING_FRAME.pattern, rules["moving_frame"]["pattern"])
+        self.assertEqual(library.NO_NULLIF.pattern, rules["no_nullif"]["pattern"])
+
     def test_lint_unused_param(self):
         problems = self.lint_variant("AND ({{pair}} = 'all' OR q.pair_id = {{pair}})", "")
         self.assertOneProblem(problems, "pair")
@@ -798,6 +842,13 @@ class LibraryFilesTest(unittest.TestCase):
                 self.assertIn(group, ("Taker gaps", "Quotes", "Maker", "Activity and data"))
                 self.assertIn(tests, ("claim 1", "claim 2", "both", "none"))
                 self.assertEqual((short, group, tests), PAGE_KEYS_BY_QUERY[q.id.split("_")[0]])
+
+    def test_every_library_file_lints_clean(self):
+        queries = load_all()
+        self.assertEqual(len(queries), 12)
+        for q in queries:
+            with self.subTest(q.id):
+                self.assertEqual(lint(q), [])
 
     def test_a_data_line_lists_every_table_the_query_reads(self):
         # the incomplete-day filter reads daily_quality in most queries: it belongs in their `data:` line too
