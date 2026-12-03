@@ -709,6 +709,20 @@ class ViewsLintTest(unittest.TestCase):
                     for secret in (host, "hunter2"):
                         self.assertNotIn(secret, err)
 
+    def test_query_command_no_source_or_no_password_exits_2_with_the_message(self):
+        # open_data stops with SystemExit(message) for these; the documented exit code is 2, not Python's 1
+        for argv, word in ((["q99"], "No data source"), (["q99", "--sql"], "No data source"),
+                           (["q99", "--source", "https://secret.example.com/data"], "password")):
+            with self.subTest(argv):
+                with mock.patch.dict(os.environ):
+                    os.environ.pop("PMA_URL", None)
+                    os.environ.pop("PMA_PASSWORD", None)
+                    code, out, err = self.run_command(*argv)
+                self.assertEqual((code, out), (2, ""))
+                self.assertTrue(err.startswith("error: "), err)
+                self.assertIn(word, err)
+                self.assertNotIn("secret.example.com", err)
+
     def test_source_secrets(self):
         self.assertEqual(query.source_secrets("https://x.example.com/data"),
                          ["https://x.example.com/data", "x.example.com"])

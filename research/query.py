@@ -12,9 +12,9 @@ and only those the query's views need are fetched. Filters not given with --set 
 (research/library.py).
 
 Prints the columns, up to 50 rows and the row count; --csv FILE writes every row. Exit code 2 for a filter value or
-query id that cannot be used, or a DuckDB error, 1 for lint problems. Error messages have the source's address, its
-host or bucket and the password blanked out (a DuckDB file error can name the cache folder, which is named after the
-host).
+query id that cannot be used, no source or password, or a DuckDB error; 1 for lint problems. Error messages have the
+source's address, its host or bucket and the password blanked out (a DuckDB file error can name the cache folder,
+which is named after the host).
 """
 import argparse
 import csv
@@ -120,7 +120,8 @@ def main(argv=None, folder=library.QUERIES_DIR):
             print(library.filled(query, values, data)[0])
             return 0
         columns, rows = library.run(query, values, data)
-    except (FileNotFoundError, ValueError, duckdb.Error) as e:             # FillError is a ValueError
+    except (FileNotFoundError, ValueError, duckdb.Error, SystemExit) as e:
+        # a FillError is a ValueError; open_data stops with SystemExit(message) for no source or no password
         print("error: %s" % scrub(str(e), secrets), file=sys.stderr)
         return 2
     _print_table(columns, rows[:SHOWN])
