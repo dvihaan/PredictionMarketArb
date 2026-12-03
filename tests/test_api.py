@@ -126,6 +126,7 @@ class FakeTable:
     def __init__(self):
         self.items = {}
         self.updates = []
+        self.page_size = 1000  # items read per scan page, before the filter
 
     @staticmethod
     def _check(expression, names, values):
@@ -141,6 +142,9 @@ class FakeTable:
             return True
 
         def tokenize(m):
+            if m.group("bw_name"):
+                return f"item.get({names.get(m.group('bw_name'), m.group('bw_name'))!r}, '').startswith(" \
+                       f"values[{m.group('bw_value')!r}])"
             if m.group("not_exists"):
                 return f"({names.get(m.group('not_exists'), m.group('not_exists'))!r} not in item)"
             if m.group("exists"):
@@ -155,7 +159,8 @@ class FakeTable:
             if word.upper() in ("AND", "OR", "NOT"):
                 return word.lower()
             return f"attr({names.get(word, word)!r})"
-        python = re.sub(r"attribute_not_exists\((?P<not_exists>[#\w]+)\)|attribute_exists\((?P<exists>[#\w]+)\)"
+        python = re.sub(r"begins_with\((?P<bw_name>[#\w]+),\s*(?P<bw_value>:\w+)\)"
+                        r"|attribute_not_exists\((?P<not_exists>[#\w]+)\)|attribute_exists\((?P<exists>[#\w]+)\)"
                         r"|(?P<value>:\w+)|(?P<op><=|>=|<>|<|>|=)|(?P<word>#?\w+)", tokenize, expression)
         return bool(eval(python, {"__builtins__": {}},
                          {"item": item, "values": values or {}, "attr": lambda n: item.get(n, Missing())}))
@@ -192,6 +197,19 @@ class FakeTable:
                     item[names.get(name, name)] = values[value]
         self.updates.append((Key["pk"], UpdateExpression))
         return {}
+
+    def scan(self, FilterExpression=None, ExpressionAttributeNames=None, ExpressionAttributeValues=None,
+             ExclusiveStartKey=None, **kw):
+        """One page of up to page_size items, the filter applied after the page is read (as DynamoDB does)."""
+        self._check(FilterExpression, ExpressionAttributeNames, ExpressionAttributeValues)
+        keys = sorted(self.items)
+        start = keys.index(ExclusiveStartKey["pk"]) + 1 if ExclusiveStartKey else 0
+        page = keys[start:start + self.page_size]
+        response = {"Items": [{"pk": k} for k in page if self._condition(
+            FilterExpression, self.items[k], ExpressionAttributeNames or {}, ExpressionAttributeValues or {})]}
+        if start + self.page_size < len(keys):
+            response["LastEvaluatedKey"] = {"pk": page[-1]}
+        return response
 
     def delete_item(self, Key, ConditionExpression=None, ReturnValues="NONE", **kw):
         self._guard(Key["pk"], ConditionExpression, kw.get("ExpressionAttributeNames"),
@@ -385,6 +403,7 @@ class AskTest(ApiCase):
         self.assertEqual(minute["asks"], 1)
         self.assertGreater(minute["ttl"], int(T0.timestamp()))
         self.assertGreater(self.table.items[f"ask#{id}"]["ttl"], int(T0.timestamp()))
+        self.assertEqual(self.table.items[f"ask#{id}"]["asked_ms"], int(T0.timestamp() * 1000))  # for the sweep
 
     def test_a_retry_keeps_the_previous_id_and_error(self):
         first = self.ask()[1]["id"]
@@ -502,6 +521,105 @@ class AskTest(ApiCase):
             self.assertEqual(self.ask()[0], 500)
         self.assertEqual((self.month()["committed_micros"], self.month()["inflight"]), (0, 0))
         self.assertEqual(self.lam.calls, [])
+
+    def test_failure_to_write_the_ask_item_gives_the_month_its_reservation_back(self):
+        # release() finds no ask# item to delete, so the cleanup must reverse the month's reservation itself
+        for _ in range(2):
+            with mock.patch.object(self.table, "put_item",
+                                   side_effect=client_error("InternalServerError", "PutItem")), \
+                    self.assertLogs(level="ERROR"):
+                self.assertEqual(self.ask()[0], 500)
+            self.assertEqual((self.month()["committed_micros"], self.month()["inflight"]), (0, 0))
+        self.assertEqual(self.lam.calls, [])
+        self.assertEqual(self.ask()[0], 200)  # not locked out at "2 in flight"
+        self.assertEqual((self.month()["committed_micros"], self.month()["inflight"]), (320000, 1))
+
+
+# ----------------------------------------------------------------------------------------------- sweep
+
+class SweepTest(ApiCase):
+    """A question nobody polls is never timed out by /api/answer, so a refused ask first gives back the
+    reservations of questions asked more than 5 minutes ago and tries once more."""
+
+    def ask_id(self):
+        code, body = self.ask()
+        self.assertEqual(code, 200)
+        return body["id"]
+
+    def test_two_stale_asks_no_longer_block_a_new_ask(self):
+        first, second = self.ask_id(), self.ask_id()
+        self.assertEqual(self.ask()[0], 429)  # while they are fresh
+        self.table.page_size = 1  # the sweep reads every page of the scan
+        self.now += timedelta(minutes=6)  # never polled
+        code, body = self.ask()
+        self.assertEqual(code, 200)
+        for id in (first, second):
+            self.assertEqual((self.record(id)["state"], self.record(id)["error"]),
+                             ("error", "The assistant did not answer in time"))
+            self.assertNotIn(f"ask#{id}", self.table.items)
+        self.assertIn(f"ask#{body['id']}", self.table.items)
+        self.assertEqual((self.month()["committed_micros"], self.month()["inflight"],
+                          self.month()["spent_micros"]), (320000, 1, 0))
+        self.assertEqual(len(self.lam.calls), 3)
+
+    def test_a_fresh_in_flight_ask_is_not_swept(self):
+        first = self.ask_id()
+        self.now += timedelta(minutes=6)
+        second = self.ask_id()  # one place was free: nothing to sweep yet
+        self.assertEqual(self.record(first)["state"], "pending")
+        third_code, third = self.ask()  # refused at 2 in flight: only the 6-minute-old one is swept
+        self.assertEqual(third_code, 200)
+        self.assertEqual(self.record(first)["state"], "error")
+        self.assertEqual(self.record(second)["state"], "pending")
+        self.assertIn(f"ask#{second}", self.table.items)
+        self.assertNotIn(f"ask#{first}", self.table.items)
+        self.assertEqual((self.month()["committed_micros"], self.month()["inflight"]), (640000, 2))
+
+    def test_nothing_is_swept_within_five_minutes(self):
+        first, second = self.ask_id(), self.ask_id()
+        self.now += timedelta(minutes=5)  # "more than 5 minutes" is the rule
+        self.assertEqual(self.ask()[0], 429)
+        self.assertEqual((self.record(first)["state"], self.record(second)["state"]), ("pending", "pending"))
+        self.assertEqual((self.month()["committed_micros"], self.month()["inflight"]), (640000, 2))
+
+    def test_the_sweep_never_overwrites_a_finished_record(self):
+        first, second = self.ask_id(), self.ask_id()
+        answer = {"sql": "SELECT 1", "explanation": "One.", "engine": "both"}
+        done = {**self.record(first), "state": "done", "answer": answer, "ms": 900, "cost_usd": 0.02}
+        self.s3.objects[common.record_key(first)] = json.dumps(done).encode()  # written, not yet released
+        self.now += timedelta(minutes=6)
+        self.assertEqual(self.ask()[0], 200)
+        self.assertEqual(self.record(first), done)
+        self.assertEqual(self.record(second)["state"], "error")
+        self.assertEqual((self.month()["committed_micros"], self.month()["inflight"]), (320000, 1))
+
+    def test_the_sweep_also_frees_a_cap_held_by_stale_reservations(self):
+        stale = self.ask_id()
+        self.table.items[MONTH].update(committed_micros=49_700_000, spent_micros=49_380_000)  # 0.32 is `stale`'s
+        self.assertEqual(self.ask()[0], 402)  # while it is fresh the cap really is reached
+        self.now += timedelta(minutes=6)
+        self.assertEqual(self.ask()[0], 200)
+        self.assertEqual(self.record(stale)["state"], "error")
+        self.assertEqual((self.month()["committed_micros"], self.month()["spent_micros"], self.month()["inflight"]),
+                         (49_700_000, 49_380_000, 1))
+
+    def test_a_failing_sweep_does_not_break_the_ask(self):
+        self.ask_id(), self.ask_id()
+        self.now += timedelta(minutes=6)
+        with mock.patch.object(self.table, "scan", side_effect=RuntimeError("no scan permission")), \
+                self.assertLogs(level="ERROR"):
+            code, body = self.ask()
+        self.assertEqual(code, 429)  # as before the sweep existed
+        self.assertEqual(self.month()["inflight"], 2)
+
+    def test_a_stale_ask_whose_record_is_missing_is_still_released(self):
+        first = self.ask_id()
+        self.ask_id()
+        del self.s3.objects[common.record_key(first)]
+        self.now += timedelta(minutes=6)
+        self.assertEqual(self.ask()[0], 200)
+        self.assertNotIn(f"ask#{first}", self.table.items)
+        self.assertNotIn(common.record_key(first), self.s3.objects)  # no record is invented
 
 
 # ----------------------------------------------------------------------------------------------- release

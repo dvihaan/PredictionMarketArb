@@ -15,7 +15,8 @@ The record (JSON) is written by the API with state "pending" and finished by the
 The spend table (DynamoDB, key "pk", amounts in millionths of a dollar):
     month#YYYY-MM            committed_micros (spent plus reserved), spent_micros, inflight
     minute#YYYY-MM-DDTHH:MM  asks, ttl
-    ask#<id>                 max_micros (the reservation), ttl; exists until released
+    ask#<id>                 max_micros (the reservation), asked_ms (epoch ms; the API's sweep of questions nobody
+                             polled), ttl; exists until released
 """
 import uuid
 
@@ -76,6 +77,15 @@ def release(table, id, actual_micros, now=None):
     spent_micros and takes the question out of inflight. The month is the one in the id, whenever this runs;
     `now` is accepted so callers pass their clock, and does not decide anything.
     `table` is a boto3 DynamoDB Table (or a fake with the same methods).
+
+    Order, so that two callers never leave a record and the spend disagreeing:
+      - a caller that has the result (the worker, done or error) writes the record FIRST, then calls release with
+        the cost; that way the record is final by the time the reservation is given back.
+      - a caller that only gives up (the API's answer timeout and its sweep of stale asks) calls release(0) FIRST
+        and writes its "did not answer in time" error only if it won AND the record is still pending.
+      - False means another caller already released: never write or overwrite the record afterwards (re-read it).
+    False also comes back for an id that never had an ask# item; the API reverses the month itself in that case
+    (query_api.ask, when writing the ask# item failed).
     """
     try:
         old = table.delete_item(Key={"pk": ask_pk(id)}, ConditionExpression="attribute_exists(pk)",

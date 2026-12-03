@@ -14,6 +14,8 @@ Assistant (plain-English questions; the worker function writes the answer):
   GET  /api/answer?id=...   -> {"state": "pending" | "done" | "error", "answer", "error", "model", "ms", "cost_usd",
                                 "month_spent_usd", "cap_usd"}
   Record, spend table and the release rule: common.py.
+  A question nobody polls is never timed out by /api/answer, so an ask the month update refuses first expires the
+  questions asked more than 5 minutes ago (a scan of the spend table: needs dynamodb:Scan) and tries once more.
 
 Environment: WORKGROUP, DATABASE, MAX_RUNNING (Athena); BUCKET, SPEND_TABLE, WORKER_FUNCTION, CAP_USD, MODEL.
 """
@@ -182,6 +184,61 @@ def over_budget(table, now, cap):
                        "cap_usd": cap, "month_spent_usd": month_spent_usd(table, now)})
 
 
+def reserve(table, month, max_micros, limit):
+    """Add one question's reservation to the month's committed total and take one of the in-flight places.
+    False if the month is at its cap (committed above `limit`) or MAX_IN_FLIGHT questions are in flight."""
+    try:
+        table.update_item(
+            Key={"pk": month}, UpdateExpression="ADD committed_micros :max, inflight :one",
+            ConditionExpression="(attribute_not_exists(committed_micros) OR committed_micros <= :limit)"
+                                " AND (attribute_not_exists(inflight) OR inflight < :in_flight)",
+            ExpressionAttributeValues={":max": max_micros, ":one": 1, ":limit": limit, ":in_flight": MAX_IN_FLIGHT})
+    except ClientError as e:
+        if not common.conditional_check_failed(e):
+            raise
+        return False
+    return True
+
+
+def expire(clients, id, now):
+    """Give up on a question that never finished: release its reservation with nothing charged, and, if this
+    caller won the release and the record is still pending, mark the record an error. Returns the record as it
+    stands (None if there is none). Lost release: another caller finished it, and the record is left alone."""
+    won = common.release(clients["dynamodb"], id, 0, now)
+    record = read_record(clients["s3"], id)
+    if won and record is not None and record["state"] == "pending":
+        record = {**record, "state": "error", "error": TIMEOUT_MESSAGE}
+        put_record(clients["s3"], record)
+    return record
+
+
+def stale_ask_ids(table, now):
+    cutoff = int((now - ANSWER_TIMEOUT).timestamp() * 1000)
+    scan = {"FilterExpression": "begins_with(pk, :prefix) AND asked_ms < :cutoff", "ProjectionExpression": "pk",
+            "ExpressionAttributeValues": {":prefix": common.ask_pk(""), ":cutoff": cutoff}}
+    ids = []
+    while True:
+        page = table.scan(**scan)
+        ids += [item["pk"][len(common.ask_pk("")):] for item in page.get("Items", [])]
+        if "LastEvaluatedKey" not in page:
+            return [id for id in ids if QUESTION_ID.fullmatch(id)]
+        scan["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+
+
+def sweep(clients, now):
+    """Expire every question asked more than ANSWER_TIMEOUT ago that still holds a reservation. The spend table
+    is tiny (ask# items exist only while in flight), so a scan is fine. Never raises: a failing sweep must not
+    stop an ask from being refused the way it would have been."""
+    try:
+        for id in stale_ask_ids(clients["dynamodb"], now):
+            try:
+                expire(clients, id, now)
+            except Exception:
+                logging.exception("could not expire stale question %s", id)
+    except Exception:
+        logging.exception("could not look for stale questions")
+
+
 def ask(clients, data):
     table, model, cap = clients["dynamodb"], os.environ["MODEL"], cap_usd()
     fields = parse_ask(data)
@@ -204,25 +261,23 @@ def ask(clients, data):
         return reply(429, {"error": f"Too many questions in a minute ({ASKS_PER_MINUTE}); wait a little and try again."})
 
     month = common.month_pk(f"{now:%Y-%m}")
-    try:  # reserve the largest this answer could cost, and take one of the in-flight places
-        table.update_item(
-            Key={"pk": month}, UpdateExpression="ADD committed_micros :max, inflight :one",
-            ConditionExpression="(attribute_not_exists(committed_micros) OR committed_micros <= :limit)"
-                                " AND (attribute_not_exists(inflight) OR inflight < :in_flight)",
-            ExpressionAttributeValues={":max": max_micros, ":one": 1, ":limit": limit, ":in_flight": MAX_IN_FLIGHT})
-    except ClientError as e:
-        if not common.conditional_check_failed(e):
-            raise
-        item = table.get_item(Key={"pk": month}, ConsistentRead=True).get("Item", {})
-        if int(item.get("committed_micros", 0)) > limit:
-            return over_budget(table, now, cap)
-        return reply(429, {"error": f"{MAX_IN_FLIGHT} questions are already being answered; wait for one to finish."})
+    if not reserve(table, month, max_micros, limit):
+        # Questions nobody polled keep their place and reservation (answer's timeout needs a poll): give back
+        # the ones older than 5 minutes, then try once more.
+        sweep(clients, now)
+        if not reserve(table, month, max_micros, limit):
+            item = table.get_item(Key={"pk": month}, ConsistentRead=True).get("Item", {})
+            if int(item.get("committed_micros", 0)) > limit:
+                return over_budget(table, now, cap)
+            return reply(429, {"error": f"{MAX_IN_FLIGHT} questions are already being answered; "
+                                        "wait for one to finish."})
 
     id = common.new_id(now)
     record = {"id": id, "state": "pending", "created": now.strftime(TIME_FORMAT), **fields, "model": model,
               "answer": None, "error": None, "usage": None, "cost_usd": None, "ms": None}
     try:
         table.put_item(Item={"pk": common.ask_pk(id), "max_micros": max_micros,
+                             "asked_ms": int(now.timestamp() * 1000),
                              "ttl": int((now + ASK_ITEM_TTL).timestamp())})
         put_record(clients["s3"], record)
         clients["lambda_"].invoke(FunctionName=os.environ["WORKER_FUNCTION"], InvocationType="Event",
@@ -230,7 +285,11 @@ def ask(clients, data):
     except Exception:
         logging.exception("could not start the assistant for %s", id)
         try:
-            common.release(table, id, 0, now)
+            if not common.release(table, id, 0, now):
+                # no ask# item was written, so release had nothing to delete: give the reservation back here
+                table.update_item(
+                    Key={"pk": month}, UpdateExpression="ADD committed_micros :minus_max, inflight :minus_one",
+                    ExpressionAttributeValues={":minus_max": -max_micros, ":minus_one": -1})
             put_record(clients["s3"], {**record, "state": "error", "error": "The assistant could not be started."})
         except Exception:
             logging.exception("could not clean up after %s", id)
@@ -248,11 +307,8 @@ def answer(clients, q):
         return reply(404, {"error": "unknown question"})
     created = datetime.strptime(record["created"], TIME_FORMAT).replace(tzinfo=timezone.utc)
     if record["state"] == "pending" and now - created > ANSWER_TIMEOUT:
-        if common.release(table, id, 0, now):  # nothing was charged: the worker never finished
-            record = {**record, "state": "error", "error": TIMEOUT_MESSAGE}
-            put_record(s3, record)
-        else:  # the worker released first: show what it wrote
-            record = read_record(s3, id) or record
+        record = expire(clients, id, now) or record  # nothing was charged: the worker never finished
+    # month_spent_usd counts money spent only (spent_micros), not the reservations of questions in flight
     return reply(200, {"state": record["state"], "answer": record.get("answer"), "error": record.get("error"),
                        "model": record.get("model"), "ms": record.get("ms"), "cost_usd": record.get("cost_usd"),
                        "month_spent_usd": month_spent_usd(table, now), "cap_usd": cap_usd()})
