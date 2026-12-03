@@ -56,6 +56,16 @@
   th, td { padding: 4px 10px; border-bottom: 1px solid var(--line); text-align: left; white-space: nowrap; max-width: 520px;
            overflow: hidden; text-overflow: ellipsis; }
   th { position: sticky; top: 0; background: var(--card); }
+
+  /* The results table (js/results.js): toolbar, sortable headers (a button in each), numbers right-aligned, "Show more" */
+  .results { min-width: 0; }
+  .results-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0 6px; }
+  .results-bar .grow { flex: 1; }
+  .results-bar input { width: 170px; padding: 3px 8px; }
+  .results-bar button { padding: 3px 12px; }
+  .results th button { padding: 0; border: 0; border-radius: 0; background: none; font-weight: 600; white-space: nowrap; }
+  .results th.n, .results td.n { text-align: right; }
+  .results-more { display: flex; gap: 10px; align-items: center; margin: 8px 0; }
   code { background: var(--code); padding: 1px 5px; border-radius: 4px; font-size: 12.5px; }
 </style>
 </head>
