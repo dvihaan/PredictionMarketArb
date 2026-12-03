@@ -35,7 +35,8 @@ pyarrow, `unittest` (`.venv/bin/python -m unittest discover -s tests`).
   by a decimal literal. Every denominator is wrapped in `nullif(…, 0)`. Arguments that can be NULL are wrapped in
   `coalesce` inside `greatest`/`least`. Subqueries in `FROM` always have an alias.
 - Output numbers: `CAST(round(x, n) AS DECIMAL(18, n))` with n = 2 for cents, dollars and hours, 1 for percent and
-  seconds, 0 for contracts and milliseconds, 3 for prices and fee rates; counts stay integers.
+  seconds, 0 for book sizes and milliseconds, 2 for fill and trade quantities (fractional on Polymarket), 3 for prices
+  and fee rates; counts stay integers.
 - `pair_quotes` rows of a pair are ordered by `(ts_ms, dur_ms, changed_venue)` wherever order matters.
 - Directions are named `P_YES+K_NO` and `P_NO+K_YES` (the episodes' `basket`); `pair_quotes` columns use the
   suffixes `_pyes_kno` and `_pno_kyes`.

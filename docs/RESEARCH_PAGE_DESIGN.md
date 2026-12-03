@@ -500,7 +500,8 @@ over the manifest (local folder, S3, or the web address with the password); 3.I 
    `dur_ms` for `pair_quotes` measures (typical over time), unweighted for events (delays, fills); the lower median
    when the count is even.
 6. Every query ends with an `ORDER BY` that fixes the row order completely.
-7. Rounding: cents 2 decimals, dollars 2, percent 1, seconds 1, contracts 0; each shown number is rounded and then
+7. Rounding: cents 2 decimals, dollars 2, percent 1, seconds 1, book sizes 0, fill and trade quantities 2 (they are
+   fractional on Polymarket; a ruling in execution, 2026-12-02); each shown number is rounded and then
    cast to `DECIMAL`, so both engines print it the same way (Athena prints large and small doubles in E-notation).
 8. Standard SQL that the page's DuckDB-WASM (1.29) also runs: the browser runs the library against the Python results
    in 3.I's checks.
