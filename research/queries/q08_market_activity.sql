@@ -38,9 +38,9 @@ tm AS (
 -- contracts and dollars are summed as exact decimals: a sum of doubles depends on the order the engine adds in, which
 -- differs between engines and can flip a rounded digit
 tr AS (
-  SELECT m.date, m.pair_id, m.venue, count(*) AS trades, sum(CAST(m.size AS DECIMAL(18, 6))) AS contracts,
+  SELECT m.date, m.pair_id, m.venue, count(*) AS trades, sum(CAST(m.size AS DECIMAL(38, 12))) AS contracts,
          sum(CAST(m.size * CASE WHEN m.taker = 'buy_yes' THEN m.yes_price
-                                WHEN m.taker = 'sell_yes' THEN 1 - m.yes_price END AS DECIMAL(18, 6))) AS dollars
+                                WHEN m.taker = 'sell_yes' THEN 1 - m.yes_price END AS DECIMAL(38, 12))) AS dollars
   FROM tm m
   WHERE ({{pair}} = 'all' OR m.pair_id = {{pair}})
     AND ({{venue}} = 'all' OR m.venue = {{venue}})

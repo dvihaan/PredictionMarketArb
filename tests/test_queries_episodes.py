@@ -394,6 +394,14 @@ class Q03Test(EpisodeCase):
         row, = self.q3()
         self.assertEqual((row[6], row[7]), (6.2, 2))
 
+    def test_the_duration_is_summed_beyond_six_decimals(self):
+        # a sum rounded to 6 decimals per value first gets 0.0249995 + 0.0249995 wrong: DuckDB rounds each value to
+        # 0.025000 (the engines may disagree on such a tie), so the sum shows 0.05 -> 0.1; the durations total exactly
+        # 0.049999 s, which is 0.0
+        self.put(ep("2026-11-20 10:00:00", 0.0249995), ep("2026-11-20 10:00:00", 0.0249995))
+        row, = self.q3()
+        self.assertEqual((row[6], row[7]), (0.0, 2))
+
     def test_lint_clean(self):
         self.assertEqual(lint(load("q03")), [])
 
@@ -502,6 +510,20 @@ class Q04Test(EpisodeCase):
         left = lambda pair_id: [by_pair[pair_id][i] for i in (6, 9, 12, 15)]       # noqa: E731
         self.assertEqual(left("N"), [38.8, 58.8, 61.3, 83.8])        # 1.55, 2.35, 2.45, 3.35 of 4.0
         self.assertEqual(left("D"), [18.8, 31.3, 43.8, 56.3])        # 0.45, 0.75, 1.05, 1.35 of 2.4
+
+    def test_profit_left_sums_are_exact_beyond_six_decimals(self):
+        # No sum may be rounded to 6 decimals first. Pair S: a profit at the delay of 0.0004995 against a start profit
+        # of 1 is 0.04995 % left, which is 0.0; rounded to 6 decimals it is 0.0005 and 0.05 % shows as 0.1. Pair T has
+        # weights this small, 0.00000075 left of 0.0000015 (50 %), so that rounding only one of the two sums of a
+        # ratio shows 37.5 or 66.7 instead
+        self.put([ep("2026-11-20 10:00:00", 30, pair_id="S", start_profit=1.0, profit_50ms=0.0004995,
+                     profit_250ms=0.0004995, profit_1000ms=0.0004995, profit_5000ms=0.0004995),
+                  ep("2026-11-20 10:00:00", 30, pair_id="T", start_profit=0.0000015, profit_50ms=0.00000075,
+                     profit_250ms=0.00000075, profit_1000ms=0.00000075, profit_5000ms=0.00000075)])
+        by_pair = {r[0]: r for r in self.q4()}
+        left = lambda pair_id: [by_pair[pair_id][i] for i in (6, 9, 12, 15)]       # noqa: E731
+        self.assertEqual(left("S"), [0.0, 0.0, 0.0, 0.0])
+        self.assertEqual(left("T"), [50.0, 50.0, 50.0, 50.0])
 
     def test_lint_clean(self):
         self.assertEqual(lint(load("q04")), [])

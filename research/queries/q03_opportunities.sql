@@ -91,7 +91,7 @@ oe AS (
 -- true start (an empty answer is ignored). The durations are summed as exact decimals: a sum of doubles depends on
 -- the order the engine adds in, which differs between engines and can flip a rounded digit
 tot AS (
-  SELECT o.pair_id, o.basket, o.opp_no, sum(CAST(o.duration_s AS DECIMAL(18, 6))) AS duration_s, count(*) AS episodes,
+  SELECT o.pair_id, o.basket, o.opp_no, sum(CAST(o.duration_s AS DECIMAL(38, 12))) AS duration_s, count(*) AS episodes,
          count(DISTINCT o.date) AS days, max(o.peak_profit) AS peak_profit,
          max(CASE WHEN o.opp_last = 1 THEN o.end_reason END) AS end_reason,
          bool_or(o.actionable) FILTER (WHERE o.part_start = o.opp_start) AS actionable

@@ -329,6 +329,20 @@ class MakerFillsTest(MakerCase):
         self.assertEqual(got["N"], (2, 40.0, 1.58, 1.58, None, 12.6, 1.58, 1.58, 1.58, 1.58))
         self.assertEqual(got["D"], (2, 1.2, 0.33, 0.33, None, 3.8, 0.33, 0.33, 0.33, 0.33))
 
+    def test_q07b_sums_are_exact_beyond_six_decimals(self):
+        # No sum may be rounded to 6 decimals first. Pair S: contracts and profit of 0.0049995 total 0.00; rounded to 6
+        # decimals each is 0.005 and shows 0.01. Pair W has weights this small (size and capital 0.0000015, every
+        # value 0.5), so that rounding only one of the two sums of a ratio shows 0.38 or 0.67 instead of 0.5
+        self.fx.add("pairs", D20, [pair(pair_id=p) for p in "SW"])
+        self.fx.add("maker_fills_live", D20, [
+            live("S", size=0.0049995, profit=0.0049995),
+            live("W", size=0.0000015, capital=0.0000015, quoted_edge_c=0.5, realized_edge_c=0.5, annualized_pct=0.5,
+                 markout_0s_c=0.5, markout_1s_c=0.5, markout_10s_c=0.5, markout_60s_c=0.5)])
+        got = {r[0]: r[4:] for r in self.q07b(**self.DAY)}
+        # fills, contracts, quoted, realized, profit, annualized, markouts at 0, 1, 10 and 60 s
+        self.assertEqual(got["S"], (1, 0.0, None, None, 0.0, None, None, None, None, None))
+        self.assertEqual(got["W"], (1, 0.0, 0.5, 0.5, None, 0.5, 0.5, 0.5, 0.5, 0.5))
+
     def test_q07b_no_pairs_row_keeps_the_pair_with_empty_names(self):
         self.fx.add("pairs", D20, [pair(pair_id="A", kalshi_question="Will A?")])
         self.fx.add("maker_fills_live", D20, [live("Z", size=1.0, profit=0.1), live("A", size=1.0, profit=0.2)])
@@ -402,6 +416,19 @@ class MakerFillsTest(MakerCase):
         self.assertEqual(got["T"], (2, 35.9, None, None, 4.74, None))
         self.assertEqual(got["N"], (2, 40.0, 1.58, 1.58, None, 12.6))
         self.assertEqual(got["D"], (2, 1.2, 0.33, 0.33, None, 3.8))
+
+    def test_q07c_sums_are_exact_beyond_six_decimals(self):
+        # as for Q7b: pair S's contracts and profit of 0.0049995 total 0.00, not the 0.01 of values rounded to 6
+        # decimals first; pair W's weights are so small that rounding one sum of a ratio shows 0.38 or 0.67, not 0.5
+        self.fx.add("pairs", D20, [pair(pair_id=p) for p in "SW"])
+        self.fx.add("maker_fills_baseline", D20, [
+            fill_baseline(pair_id="S", size=0.0049995, profit=0.0049995),
+            fill_baseline(pair_id="W", size=0.0000015, capital=0.0000015, quoted_edge_c=0.5, realized_edge_c=0.5,
+                          annualized_pct=0.5)])
+        got = {r[0]: r[5:] for r in self.q07c(**self.DAY)}
+        # fills, contracts, quoted, realized, profit, annualized
+        self.assertEqual(got["S"], (1, 0.0, None, None, 0.0, None))
+        self.assertEqual(got["W"], (1, 0.0, 0.5, 0.5, None, 0.5))
 
     def test_q07c_incomplete_days(self):
         self.incomplete_day(D21)
@@ -499,6 +526,13 @@ class ActivityTest(MakerCase):
         # 17.319 + 18.576 = 35.895 -> 35.9 (doubles: 35.89); 17.319 x 0.12 + 18.576 x (1 - 0.78) = 2.07828 + 4.08672 =
         # 6.165 -> 6.17 (6.16)
         self.assertEqual([r[4:7] for r in self.q08(venue="kalshi", **self.DAY)], [(2, 35.9, 6.17)])
+
+    def test_q08_sums_are_exact_beyond_six_decimals(self):
+        # a trade of 0.0049995 contracts at the price 1 is 0.0049995 dollars: both total 0.00, where rounding each
+        # value to 6 decimals first gives 0.005 and shows 0.01
+        self.fx.add("pairs", D20, [pair(pair_id="A", kalshi_ticker="KA")])
+        self.fx.add("trades", D20, [trade("KA", "buy_yes", 1.0, 0.0049995, "t1")], venue="kalshi")
+        self.assertEqual([r[4:7] for r in self.q08(venue="kalshi", **self.DAY)], [(1, 0.0, 0.0)])
 
     def test_q08_trades_match_that_days_ticker_and_token(self):
         self.fx.add("pairs", D19, [pair(pair_id="A", kalshi_question="Old?", kalshi_ticker="K1", poly_yes_token="Y1")])

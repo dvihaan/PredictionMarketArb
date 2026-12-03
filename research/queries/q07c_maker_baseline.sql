@@ -33,19 +33,19 @@ WITH p AS (SELECT * FROM (SELECT pr.*, row_number() OVER (PARTITION BY pr.pair_i
 -- depend on the order the engine adds in (it differs between engines and can flip a rounded digit), so every
 -- sum is of exact decimals and the ratio is taken in doubles
 agg AS (
-  SELECT f.pair_id, f.model, f.maker_venue, count(*) AS fills, sum(CAST(f.size AS DECIMAL(18, 6))) AS contracts,
-         sum(CAST(f.profit AS DECIMAL(18, 6))) AS profit_sum,
-         CAST(sum(CAST(f.quoted_edge_c * f.size AS DECIMAL(18, 6))) AS DOUBLE)
+  SELECT f.pair_id, f.model, f.maker_venue, count(*) AS fills, sum(CAST(f.size AS DECIMAL(38, 12))) AS contracts,
+         sum(CAST(f.profit AS DECIMAL(38, 12))) AS profit_sum,
+         CAST(sum(CAST(f.quoted_edge_c * f.size AS DECIMAL(38, 12))) AS DOUBLE)
            / nullif(CAST(sum(CAST(CASE WHEN f.quoted_edge_c IS NOT NULL THEN f.size END
-                                        AS DECIMAL(18, 6))) AS DOUBLE), 0)
+                                        AS DECIMAL(38, 12))) AS DOUBLE), 0)
            AS quoted,
-         CAST(sum(CAST(f.realized_edge_c * f.size AS DECIMAL(18, 6))) AS DOUBLE)
+         CAST(sum(CAST(f.realized_edge_c * f.size AS DECIMAL(38, 12))) AS DOUBLE)
            / nullif(CAST(sum(CAST(CASE WHEN f.realized_edge_c IS NOT NULL THEN f.size END
-                                        AS DECIMAL(18, 6))) AS DOUBLE), 0)
+                                        AS DECIMAL(38, 12))) AS DOUBLE), 0)
            AS realized,
-         CAST(sum(CAST(f.annualized_pct * f.capital AS DECIMAL(18, 6))) AS DOUBLE)
+         CAST(sum(CAST(f.annualized_pct * f.capital AS DECIMAL(38, 12))) AS DOUBLE)
            / nullif(CAST(sum(CAST(CASE WHEN f.annualized_pct IS NOT NULL THEN f.capital END
-                                        AS DECIMAL(18, 6))) AS DOUBLE), 0)
+                                        AS DECIMAL(38, 12))) AS DOUBLE), 0)
            AS annualized
   FROM maker_fills_baseline f
   WHERE f.date BETWEEN {{from}} AND {{to}}
@@ -63,6 +63,6 @@ SELECT a.pair_id, a.model, a.maker_venue, p.kalshi_question, p.rule_status, a.fi
 FROM agg a
 LEFT JOIN p ON p.pair_id = a.pair_id
 WHERE ({{rule_status}} = 'all' OR p.rule_status = {{rule_status}})
--- profit here is the rounded output column, on purpose: sums can differ in the last digits between engines, and the
--- shown value is what both must order by
+-- profit here is the rounded output column, on purpose: rows that show the same profit come in pair, model and venue
+-- order, consistently with the value shown
 ORDER BY profit DESC NULLS LAST, a.pair_id, a.model, a.maker_venue
