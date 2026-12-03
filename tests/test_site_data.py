@@ -52,7 +52,10 @@ class TablesJsonTest(unittest.TestCase):
                           "maker_fills_baseline", "maker_fills_live"})
 
     def test_tables_json_covers_glue(self):
-        glue, doc = glue_tables(), {t["name"]: t for t in load_tables()}
+        tables = load_tables()
+        glue, doc = glue_tables(), {t["name"]: t for t in tables}
+        self.assertEqual(len(tables), len(glue), "tables.json must have exactly one entry per Glue table")
+        self.assertEqual(len(tables), 9)
         self.assertEqual(set(doc), set(glue), "tables.json must name exactly the Glue tables")
         for name, g in glue.items():
             t = doc[name]
