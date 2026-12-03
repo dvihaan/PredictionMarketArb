@@ -620,3 +620,50 @@ browser, a small daily summary table is a later option.
   sizes; approximate percentiles differ between the engines).
 - Days flagged incomplete are left out by default (a filter includes them).
 - 3.I moves the Athena endpoint from the URL to a request body (a stack deploy by Binoy).
+
+### 5.10 Results (2026-12-03)
+
+Built subagent-driven from [the plan](superpowers/plans/2026-12-02-query-library.md): `research/library.py` (header
+parser, blank filling, DuckDB views, `run`, `lint`), `research/query.py` (the laptop command), 12 query files in
+`research/queries/`, `research/check_engines.py` (DuckDB vs Athena) and `research/crosscheck.py` (plain-Python
+recomputations); 579 tests.
+
+**Checks on real data** (published results after the Nov 21 fee rebuild):
+
+| Check | Result |
+|---|---|
+| Lint | 12 files, 0 problems |
+| Engine check, Nov 24–26, every query with its defaults (Q2, Q6 on the busiest pair) | 12 of 12 identical in DuckDB and Athena, twice; Athena scanned 32 MB (about $0.0002, plus the 10 MB minimum per query) |
+| Engine check with a fractional `n_s` (Q5, 1.5 s) | identical |
+| Q3 vs the episodes summary, Nov 16–Dec 2 | 7,480 opportunities and 72 actionable in both |
+| Q9 vs `daily_quality`, Nov 16–Dec 2 | 34 rows, 0 differ |
+| Q7b vs the sums over Q7a, Nov 26–Dec 2 | 50 rows (1,381 fills), 0 differ |
+| Q1, Q5, Q6 vs plain Python, Nov 25, the busiest pair (KXOSCARACTO-27-AND), at 0.5¢ and 1¢ | all 18 measures agree |
+
+**Speed on the laptop** (DuckDB, defaults = 7 days; Q2 one pair-day; cache warm; one process each): every query
+0.9–1.2 s and 94–242 MB except Q6 (7.8 s, 420 MB) and Q8 (1.9 s, about 1 GB). These are the first input to 3.I's rule
+for when the page sends a query to Athena: Q8's memory is the one to watch in the browser.
+
+**Encoded length** of the unfilled bodies: Q3 11,150 and Q6 10,357 characters, over today's 8 KB URL limit; Q4 7,257;
+the rest under 6,700. Q3 and Q6 can run on Athena from the page only after 3.I moves the request to a body.
+
+**Learned in execution** (each a ruling in the plan's ledger; the rules are in §5.4):
+- Athena reads a decimal literal such as `3600000.0` as a DOUBLE, so dividing by one keeps full precision in both
+  engines.
+- Trino recomputes a window frame whose start moves with each row: `min(...) OVER (... RANGE BETWEEN 1 FOLLOWING AND
+  UNBOUNDED FOLLOWING)` took 52 s on 100k rows, against 0.5 s for the same rows looked up backwards (`ORDER BY ... DESC
+  RANGE BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING`). Q6 timed out on Athena until it was rewritten; the lint now
+  requires every frame to start at `UNBOUNDED PRECEDING`.
+- Same-second episodes often tie on every ordering key (1,185 pieces on Nov 21–Dec 1), and each engine then picked a
+  different row: Q3 and Q4 now break ties by every column they read from the chosen episode.
+- Floating-point sums depend on the engine's addition order and flipped a rounded digit between engines and between
+  Athena runs (43.75 → 43.7 or 43.8): sums of floating-point columns are now exact decimals.
+- The episodes summary split a midnight `continues` piece from its same-id siblings, counting 119 more opportunities
+  than the design's rule on Nov 21–Dec 1; it now chains whole pieces, and an opportunity is actionable when its first
+  piece is (Binoy, 2026-12-02; TASKS.md decisions).
+- Live maker fill sizes are fractional (capital clipping, Polymarket), so fill and trade quantities show 2 decimals.
+- Q5 shows the suspect share as §5.4 says (the plan had left it out); a Q6 move is measured against the previous row,
+  so the first row after a hole is never a move (§5.5).
+
+**Left for later:** the minor findings parked during the task reviews are triaged in the branch's final review (the
+ones kept go to TASKS.md); the page (3.I) must not offer `all` for a required pair filter (Q2).

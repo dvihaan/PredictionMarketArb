@@ -1,5 +1,7 @@
 > **Note (2026-11-16):** this project is being redesigned on the `arch-redesign` branch: see [docs/ARCHITECTURE_PLAN.md](docs/ARCHITECTURE_PLAN.md) and [TASKS.md](TASKS.md). Files have moved: `edge.py`, `maker.py` and the analyzers are in `analysis/`, tests are in `tests/`, and the old recorder and its tools are in `deprecated/` (reference only). The instructions below describe the old recorder and will be rewritten.
 
+> **Query library (Stage 3.H):** the research questions in [docs/RESEARCH_QUESTIONS.md](docs/RESEARCH_QUESTIONS.md) are answered by the SQL files in [research/queries/](research/queries/), one per question (Q7 is three), each with a header that says what it asks, why, what a row is, its caveats and its filters ([docs/RESEARCH_PAGE_DESIGN.md](docs/RESEARCH_PAGE_DESIGN.md) §5). The same text runs in DuckDB and Athena. On a laptop: `python -m research.query q01` runs a query over the published results (source from `PMA_URL` and `PMA_PASSWORD`, or `--source`), `--set name=value` changes a filter, `--sql` prints the filled SQL, and `python -m research.query --lint` checks every file. `python -m research.check_engines --from D --to D` runs every query in both engines and compares the rows (needs AWS credentials; costs a fraction of a cent), and `python -m research.crosscheck --date D --pair P` recomputes Q1, Q5 and Q6 for one pair-day in plain Python.
+
 # Prediction market book recorder
 
 Records public Kalshi and Polymarket order books and trades for the rule-checked pairs in `watchlist.json`, then measures two things:
