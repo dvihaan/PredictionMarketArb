@@ -425,8 +425,10 @@ FORBIDDEN = [(re.compile(pattern, re.I), message) for pattern, message in [
     (r"\bILIKE\b", "ILIKE (compare lower(...) values)"),
     (r"\bWINDOW\s+\w+\s+AS\b", "a named WINDOW clause (repeat the OVER (...) clause)"),
 ]]
-# a window frame `ROWS|RANGE|GROUPS BETWEEN <start> AND <end>` whose start is not UNBOUNDED PRECEDING; group 1 is the start
-MOVING_FRAME = re.compile(r"\b(?:ROWS|RANGE|GROUPS)\s+BETWEEN\s+(?!UNBOUNDED\s+PRECEDING\b)(\w+(?:\s+\w+)?)", re.I)
+# a window frame whose start is not UNBOUNDED PRECEDING, written `ROWS|RANGE|GROUPS BETWEEN <start> AND <end>` (group 1 is
+# the start) or without BETWEEN as `ROWS|RANGE|GROUPS <n> PRECEDING` / `... CURRENT ROW` (group 2 is the start)
+MOVING_FRAME = re.compile(r"\b(?:ROWS|RANGE|GROUPS)\s+(?:BETWEEN\s+(?!UNBOUNDED\s+PRECEDING\b)(\w+(?:\s+\w+)?)"
+                          r"|(?!UNBOUNDED\s+PRECEDING\b)(\w+\s+PRECEDING\b|CURRENT\s+ROW\b))", re.I)
 DATE_FILTER = re.compile(r"\bdate\s+BETWEEN\s+\{\{from\}\}\s+AND\s+\{\{to\}\}", re.I)
 STARTS_RIGHT = re.compile(r"(?:WITH|SELECT)\b", re.I)
 SELECT_WORD = re.compile(r"\bSELECT\b", re.I)
@@ -437,8 +439,9 @@ def lint(query):
     """What is wrong with the query file, as a list of problems (empty when clean): syntax that does not run in
     both DuckDB and Athena (design 5.4 rule 1, searched without the comments and string literals), no
     `date BETWEEN {{from}} AND {{to}}`, no final ORDER BY, a body that does not start with WITH or SELECT, any ';',
-    a window frame (`ROWS|RANGE BETWEEN ...`) that does not start at UNBOUNDED PRECEDING, a blank with no param line,
-    a param that is never used."""
+    a window frame that does not start at UNBOUNDED PRECEDING (`ROWS|RANGE|GROUPS BETWEEN <start> AND ...`, or the
+    short form `ROWS|RANGE|GROUPS <n> PRECEDING` / `CURRENT ROW`; `ROWS UNBOUNDED PRECEDING` is fine), a blank with no
+    param line, a param that is never used."""
     body = query.body
     plain = _code(body, False)
     code = _code(body, True)
@@ -452,7 +455,8 @@ def lint(query):
     if frame:
         problems.append("has a window frame that starts at %s, not at UNBOUNDED PRECEDING (Athena recomputes a frame "
                         "whose start moves with each row, which is quadratic per partition: for the first later row "
-                        "write ORDER BY ... DESC and a frame that ends at 1 PRECEDING)" % " ".join(frame.group(1).split()))
+                        "write ORDER BY ... DESC and a frame that ends at 1 PRECEDING)"
+                        % " ".join((frame.group(1) or frame.group(2)).split()))
     if not DATE_FILTER.search(plain):
         problems.append("has no `date BETWEEN {{from}} AND {{to}}` filter")
     top = _top_level(code)

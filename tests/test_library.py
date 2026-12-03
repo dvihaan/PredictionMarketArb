@@ -551,13 +551,23 @@ class ViewsLintTest(unittest.TestCase):
         over = "min(q.ts_ms) OVER (PARTITION BY q.pair_id ORDER BY q.ts_ms %s) AS m"
         for frame in ("RANGE BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING", "ROWS BETWEEN CURRENT ROW AND 2 FOLLOWING",
                       "ROWS BETWEEN 3 PRECEDING AND CURRENT ROW", "range  between\n  1 following and unbounded following",
-                      "ROWS BETWEEN UNBOUNDED FOLLOWING AND UNBOUNDED FOLLOWING"):
+                      "ROWS BETWEEN UNBOUNDED FOLLOWING AND UNBOUNDED FOLLOWING",
+                      "GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW"):
             with self.subTest(frame):
                 problems = self.lint_variant(select, select + ", " + over % frame)
                 self.assertOneProblem(problems, "UNBOUNDED PRECEDING")
+        # the short forms have no BETWEEN, and their start moves with each row just the same
+        for frame, start in (("ROWS 5 PRECEDING", "5 PRECEDING"), ("RANGE 1 PRECEDING", "1 PRECEDING"),
+                             ("GROUPS 2 PRECEDING", "2 PRECEDING"), ("ROWS CURRENT ROW", "CURRENT ROW"),
+                             ("range\n  current  row", "CURRENT ROW"), ("rows 10\n  preceding", "10 PRECEDING")):
+            with self.subTest(frame):
+                problems = self.lint_variant(select, select + ", " + over % frame)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("starts at " + start.lower(), problems[0].lower())
         for frame in ("ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW",
                       "RANGE BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING", "rows between unbounded preceding and current row",
-                      "ROWS BETWEEN\n  UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING"):
+                      "ROWS BETWEEN\n  UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING",
+                      "ROWS UNBOUNDED PRECEDING", "range  unbounded\n  preceding", "GROUPS UNBOUNDED PRECEDING"):
             with self.subTest(frame):
                 self.assertEqual(self.lint_variant(select, select + ", " + over % frame), [])
         # one problem however many frames are wrong; a frame in a comment or a string does not count
