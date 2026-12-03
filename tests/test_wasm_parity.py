@@ -37,7 +37,20 @@ from tests.test_queries_quotes import H, MIN, SEC, at, mid_row  # noqa: E402
 D19, D20, D21, D22, D23, D24 = ("2026-11-%02d" % d for d in range(19, 25))
 FROM, TO = D20, D24
 NODE = shutil.which("node")
-INSTALLED = os.path.isdir(os.path.join(ROOT, "tools", "wasm", "node_modules"))
+
+
+def chosen_alias():
+    """The alias in tools/wasm/package.json of the DuckDB-WASM version infra/site/js/versions.js names (None if it names none)."""
+    with open(os.path.join(ROOT, "infra", "site", "js", "versions.js"), encoding="utf-8") as f:
+        chosen = re.search(r'^export const DUCKDB_WASM = "([^"]+)";$', f.read(), re.M).group(1)
+    with open(os.path.join(ROOT, "tools", "wasm", "package.json"), encoding="utf-8") as f:
+        found = [a for a, spec in json.load(f)["dependencies"].items() if spec == "npm:@duckdb/duckdb-wasm@" + chosen]
+    return found[0] if len(found) == 1 else None
+
+
+ALIAS = chosen_alias()
+# the check needs that package's build, not just some node_modules
+INSTALLED = ALIAS is not None and os.path.isdir(os.path.join(ROOT, "tools", "wasm", "node_modules", ALIAS, "dist"))
 
 
 def started(date, offset_ms):
@@ -121,7 +134,7 @@ def build_store(folder):
     return folder
 
 
-@unittest.skipUnless(NODE and INSTALLED, "needs node and `npm install` in tools/wasm")
+@unittest.skipUnless(NODE and INSTALLED, "needs node and `npm install` in tools/wasm (the package versions.js names)")
 class FixtureStoreTest(unittest.TestCase):
     def test_fixture_store_matches(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -11,28 +11,23 @@
 // in the form of research.check_engines.normalize (NULL is "", booleans are true and false, a decimal keeps its scale),
 // and a query that cannot be filled or run as {"error": "..."}. --version prints {"wasm": "1.32.0", "duckdb": "v1.4.3"}.
 //
-// Each query is filled by js/library.js and its views are built as research/library.py `views` builds them: one view per
-// table over the manifest's Parquet files (the small tables over every day, a large one over [FROM, TO] only, and an
-// empty view with its columns when no file is in range), read with hive_partitioning, hive_types (date and venue as
-// text) and union_by_name. Defaults come from the data: the first and last day with daily_quality results; a required
-// pair filter is the pair with most pair_quotes rows from FROM to TO, as research/check_engines.py picks it.
+// Each query is filled by js/library.js and its views are the page's own: js/data.js `namedTables` says which tables the
+// filled SQL names, `viewPlan` which of the manifest's Parquet files each view reads (the small tables over every day, a
+// large one over [FROM, TO] only, and an empty view with its columns when no file is in range) and `viewSql` the statement
+// (hive_partitioning, hive_types with date and venue as text, union_by_name), as research/library.py `views` writes it. So
+// this check tests the page's code, not a copy. Defaults come from the data: the first and last day with daily_quality
+// results; a required pair filter is the pair with most pair_quotes rows from FROM to TO, as research/check_engines.py picks it.
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { DUCKDB_WASM } from "../../infra/site/js/versions.js";
+import { namedTables, viewPlan, viewSql } from "../../infra/site/js/data.js";
 import { fill, loadLibrary, resolveDefaults } from "../../infra/site/js/library.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const QUERIES = path.join(HERE, "..", "..", "research", "queries");
-
-// As research/library.py: which tables are small (all days) and large ([FROM, TO]), where the files of a table are listed
-// in the manifest, and which folders have a venue.
-const SMALL_TABLES = ["pairs", "daily_quality", "episodes", "maker_fills_baseline", "maker_fills_live"];
-const LARGE_TABLES = ["pair_quotes", "trades", "coverage", "books"];
-const RESULT_TABLES = ["pair_quotes", ...SMALL_TABLES];
-const BY_VENUE = ["trades", "books"];
 
 const fail = (message) => {
   process.stderr.write(`error: ${message}\n`);
@@ -100,47 +95,32 @@ function rowsOf(conn, sql) {
 
 const quote = (value) => "'" + value.replaceAll("'", "''") + "'";
 
-/** The text of the SQL without `--` comments and with the inside of every string literal blanked, as library.py `_code`. */
-function code(sql) {
-  return sql.replace(/'(?:[^']|'')*'|--[^\n]*/g, (m) => (m.startsWith("'") ? "'" + " ".repeat(m.length - 2) + "'" : ""));
-}
-
 class Views {
   constructor(wasm, storeDir, manifest) {
     Object.assign(this, { wasm, storeDir, manifest, registered: new Set() });
   }
 
-  entries(table) {
-    return this.manifest.tables[(RESULT_TABLES.includes(table) ? "results/" : "") + table] ?? [];
-  }
-
-  /** One view per table of `tables` (as library.py `views`), over the files of the store registered under their keys. */
+  /** One view per table of `tables`, as the page makes them (data.js `viewPlan` and `viewSql`), over the files of the store
+   *  registered under their manifest keys (a view's address is its key). */
   build(tables, from, to) {
     const { duckdb, db, conn } = this.wasm;
-    for (const table of tables) {
-      const entries = this.entries(table);
-      if (entries.length === 0) continue;
-      const inside = LARGE_TABLES.includes(table) ? entries.filter((e) => from <= e.date && e.date <= to) : entries;
-      const keys = (inside.length ? inside : entries.slice(0, 1)).map((e) => e.key);
-      for (const key of keys) {
+    for (const [table, plan] of Object.entries(viewPlan(this.manifest, tables, from, to))) {
+      for (const key of plan.keys) {
         if (this.registered.has(key)) continue;
         db.registerFileURL(key, path.join(this.storeDir, ...key.split("/")), duckdb.DuckDBDataProtocol.NODE_FS, false);
         this.registered.add(key);
       }
-      const types = BY_VENUE.includes(table) ? "'date': VARCHAR, 'venue': VARCHAR" : "'date': VARCHAR";
-      conn.query(`CREATE OR REPLACE VIEW ${table} AS SELECT * FROM read_parquet([${keys.map(quote).join(", ")}], ` +
-                 `hive_partitioning = true, hive_types = {${types}}, union_by_name = true)${inside.length ? "" : " WHERE false"}`);
+      conn.query(viewSql(table, plan.keys, plan));
     }
   }
 
-  /** The large tables the (filled) SQL names, as library.py `run` decides which to view. */
-  named(sql) {
-    const text = code(sql);
-    return LARGE_TABLES.filter((t) => new RegExp(`\\b${t}\\b`).test(text));
+  /** Whether the manifest lists any file of `table` (data.js gives such a table a view). */
+  has(table) {
+    return table in viewPlan(this.manifest, [table], "", "");
   }
 
   distinct(column) {
-    if (this.entries("pairs").length === 0) return new Set();
+    if (!this.has("pairs")) return new Set();
     return new Set(rowsOf(this.wasm.conn, `SELECT DISTINCT ${column} FROM pairs WHERE ${column} IS NOT NULL`).rows.map((r) => r[0]));
   }
 
@@ -174,7 +154,7 @@ function answer(query, views, from, to, dates, pairs, families) {
     for (const name of Object.keys(values)) if (!query.params.some((p) => p.name === name)) delete values[name];
     const sql = fill(query, values, dates, pairs, families);
     const days = { ...resolveDefaults(query, dates[1], dates[0]), ...values };
-    views.build([...SMALL_TABLES, ...views.named(sql)], days.from ?? dates[0], days.to ?? dates[1]);
+    views.build(namedTables(sql), days.from ?? dates[0], days.to ?? dates[1]);
     return rowsOf(views.wasm.conn, sql);
   } catch (e) {
     return { error: `${e.name === "Error" ? "" : e.name + ": "}${String(e.message).split("\n")[0]}`.slice(0, 300) };

@@ -110,7 +110,7 @@ console.log(JSON.stringify(failed));
 class QueryPageTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "Node.js not installed")
     def test_value_formatting(self):
-        page = os.path.join(ROOT, "infra", "site", "index.html")
+        page = os.path.join(ROOT, "infra", "site", "js", "results.js")
         with tempfile.TemporaryDirectory() as d:
             with open(os.path.join(d, "run.js"), "w", encoding="utf-8") as f:
                 f.write(FORMAT_TESTS)
