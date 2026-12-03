@@ -8,7 +8,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
-  PAGE_SIZE, SHEETJS_URL, columnKind, filterRows, nextSort, parseNumber, renderResults, rowCountText, sortRows, timingText,
+  ExportError, PAGE_SIZE, SHEETJS_URL, columnKind, filterRows, nextSort, parseNumber, renderResults, rowCountText, sortRows, timingText,
   toCsv, toXlsx,
 } from "../js/results.js";
 import { SHEETJS } from "../js/versions.js";
@@ -32,7 +32,14 @@ test("parseNumber: numbers as numbers, an integer too long for a double as BigIn
   assert.equal(parseNumber("007"), 7);
   assert.equal(parseNumber("9007199254740993"), 9007199254740993n);
   assert.equal(parseNumber("-12345678901234567890"), -12345678901234567890n);
-  for (const s of ["", " ", "abc", "1,000", "0x10", "1.2.3", "12abc", "NaN", "-", "."]) assert.equal(parseNumber(s), null, s);
+  for (const s of ["", " ", "abc", "1,000", "0x10", "1.2.3", "12abc", "-", ".", "nan", "inf", "Infinit", "--5"]) assert.equal(parseNumber(s), null, s);
+});
+
+test("parseNumber: NaN, Infinity and -Infinity (how Athena writes them) are numbers", () => {
+  assert.ok(Number.isNaN(parseNumber("NaN")));
+  assert.equal(parseNumber("Infinity"), Infinity);
+  assert.equal(parseNumber("-Infinity"), -Infinity);
+  assert.equal(parseNumber(" +Infinity "), Infinity);
 });
 
 // ---- sortRows --------------------------------------------------------------------------------------------------------------
@@ -63,6 +70,17 @@ test("sortRows: Athena text of numbers sorts as numbers ('10.5' after '9.25'), e
   const types = ["text"];
   assert.deepEqual(firstColumn(sortRows(rows, 0, "asc", types)), ["-3", "1.0E-4", "9.25", "10.5", "100", "", "  "]);
   assert.deepEqual(firstColumn(sortRows(rows, 0, "desc", types)), ["100", "10.5", "9.25", "1.0E-4", "-3", "", "  "]);
+});
+
+test("sortRows: Athena's NaN and Infinity keep the column numeric: infinities at the ends, NaN last like an empty value", () => {
+  const rows = [["10.5"], ["NaN"], ["9.25"], ["Infinity"], ["-Infinity"], [""], ["-3"]];
+  assert.equal(columnKind(rows, 0, "text"), "number");
+  assert.deepEqual(firstColumn(sortRows(rows, 0, "asc", ["text"])), ["-Infinity", "-3", "9.25", "10.5", "Infinity", "NaN", ""]);
+  assert.deepEqual(firstColumn(sortRows(rows, 0, "desc", ["text"])), ["Infinity", "10.5", "9.25", "-3", "-Infinity", "NaN", ""]);
+  const floats = [[2], [NaN], [Infinity], [-1], [null]];                                          // Float64 values of the browser
+  assert.deepEqual(firstColumn(sortRows(floats, 0, "asc", ["Float64"])), [-1, 2, Infinity, NaN, null]);
+  assert.deepEqual(firstColumn(sortRows(floats, 0, "desc", ["Float64"])), [Infinity, 2, -1, NaN, null]);
+  assert.equal(columnKind([["NaN"], ["abc"]], 0, "text"), "text");                                // one word that is no number: text
 });
 
 test("sortRows: an Athena column that is not all numbers sorts as text", () => {
@@ -168,6 +186,21 @@ test("toCsv: the header is quoted too, and values are written as the table shows
   assert.equal(csv, '"day, of",px,big,none,book\r\n2026-11-10,-123.45,12345678901234567890,,"[{""price"":0.4,""size"":10}]"\r\n');
 });
 
+test("toCsv: a cell that a spreadsheet would run as a formula gets a leading ' (numbers, even negative, do not)", () => {
+  const cells = ["=1+1", "@handle", "+5 votes", "-x", "-", "\t=2", "\r=3", "=HYPERLINK(\"http://x\",\"y\")", "-12.5", "-3.2e-4", "+7", "-Infinity", "5-3", "plain", "a=b", "'=quoted"];
+  const csv = toCsv(["v"], cells.map((c) => [c]), ["Utf8"]);
+  assert.equal(csv, [
+    "v",
+    "'=1+1", "'@handle", "'+5 votes", "'-x", "'-", "'\t=2", "\"'\r=3\"", "\"'=HYPERLINK(\"\"http://x\"\",\"\"y\"\")\"",
+    "-12.5", "-3.2e-4", "+7", "-Infinity", "5-3", "plain", "a=b", "'=quoted",
+  ].join("\r\n") + "\r\n");
+});
+
+test("toCsv: the header is protected the same way, and a negative decimal of the browser is still a number", () => {
+  const csv = toCsv(["=cmd", "-5"], [[dec("-12345"), -0.5]], ["Decimal[18e+2]", "Float64"]);
+  assert.equal(csv, "'=cmd,-5\r\n-123.45,-0.5\r\n");
+});
+
 test("toCsv: a result with no rows is just its header", () => {
   assert.equal(toCsv(["a", "b"], [], ["Utf8", "Utf8"]), "a,b\r\n");
 });
@@ -216,6 +249,13 @@ test("toXlsx: numbers go in as numbers, empties as blanks, text and dates as tex
   ]);
 });
 
+test("toXlsx: Athena text keeps an identifier's leading zeros (text), but 10.00, 1.0 and 1.0E-4 are numbers", async () => {
+  const { XLSX, calls } = fakeSheetJs();
+  const rows = [["007"], ["10.00"], ["1.0"], ["1.0E-4"], ["-007"], ["0.5"], ["0"], ["0123.5"], ["-0.25"]];
+  await toXlsx(["code"], rows, ["text"], { load: async () => XLSX });
+  assert.deepEqual(calls.writes[0].book.sheets[0].sheet.aoa.slice(1).map((r) => r[0]), ["007", 10, 1, 0.0001, "-007", 0.5, 0, "0123.5", -0.25]);
+});
+
 test("toXlsx: loads SheetJS only when called, and a result too long for a sheet says so", async () => {
   let loads = 0;
   const { XLSX } = fakeSheetJs();
@@ -224,12 +264,15 @@ test("toXlsx: loads SheetJS only when called, and a result too long for a sheet 
   await toXlsx(["a"], [[1]], ["Int32"], { load });
   assert.equal(loads, 1);
   const tooLong = Array.from({ length: 1_048_576 }, () => [1]);
-  await assert.rejects(toXlsx(["a"], tooLong, ["Int32"], { load }), /1,048,575 rows.*CSV/);
+  await assert.rejects(toXlsx(["a"], tooLong, ["Int32"], { load }), /Excel holds at most 1,048,575 rows.*use CSV/);
   assert.equal(loads, 1);                                                // refused before loading anything
 });
 
-test("toXlsx: a failed load is an error for the caller", async () => {
-  await assert.rejects(toXlsx(["a"], [[1]], ["Int32"], { load: async () => { throw new Error("offline"); } }), /offline/);
+test("toXlsx: a failed load is a plain sentence, with the technical error kept as its cause", async () => {
+  const error = await toXlsx(["a"], [[1]], ["Int32"], { load: async () => { throw new Error("offline"); } }).catch((e) => e);
+  assert.ok(error instanceof ExportError);
+  assert.equal(error.message, "The Excel file could not be made (the Excel library did not load); the CSV download still works.");
+  assert.equal(error.cause.message, "offline");
 });
 
 // ---- nextSort, summary texts ---------------------------------------------------------------------------------------------
@@ -483,14 +526,35 @@ test("renderResults: Excel builds the file with SheetJS and downloads it; a fail
     await flush();
     assert.equal(made.length, 1);
     assert.equal(excel.disabled, false);
-    assert.match(root.textContent, /Excel download failed: network down/);
+    const failure = one(root, (n) => n.className === "bad");
+    assert.equal(failure.textContent, "The Excel file could not be made (the Excel library did not load); the CSV download still works.");
+    assert.equal(failure.title, "network down");                                                    // the technical message, for whoever looks
 
     fail = false;
     excel.click();
     await flush();
     assert.equal(made.length, 2);
-    assert.doesNotMatch(root.textContent, /download failed/);                                      // the message goes with the next try
+    assert.equal(failure.textContent, "");                                                         // the message goes with the next try
+    assert.equal(failure.title, "");
   });
+});
+
+test("renderResults: a result too long for Excel says so, as it is, and an unexpected failure is a plain sentence too", async () => {
+  const rows = Array.from({ length: 1_048_576 }, () => [1]);
+  const root = mount({ columns: ["a"], types: ["Int32"], rows, engine: "browser", ms: 1, scannedBytes: null });
+  const failure = one(root, (n) => n.className === "bad");
+  buttonLabelled(root, "Excel").click();
+  await flush();
+  assert.match(failure.textContent, /^Excel holds at most 1,048,575 rows, this result has 1,048,576: use CSV$/);
+
+  const { XLSX } = fakeSheetJs();
+  XLSX.write = () => { throw new TypeError("x.write is not a function"); };
+  const small = mount(sample(), { load: async () => XLSX });
+  const smallFailure = one(small, (n) => n.className === "bad");
+  buttonLabelled(small, "Excel").click();
+  await flush();
+  assert.equal(smallFailure.textContent, "The Excel file could not be made.");
+  assert.equal(smallFailure.title, "x.write is not a function");
 });
 
 test("renderResults: drawing again replaces what was in the container", () => {
@@ -503,6 +567,12 @@ test("renderResults: drawing again replaces what was in the container", () => {
 });
 
 // ---- the page's CSS covers the classes results.js uses ---------------------------------------------------------------------
+
+test("results.js has no invisible character in it: the byte-order mark is written as an escape", () => {
+  const source = fs.readFileSync(path.join(SITE, "js", "results.js"), "utf8");
+  assert.ok(!source.includes("\ufeff"));
+  assert.ok(source.includes('"\\ufeff"'));
+});
 
 test("every class results.js gives an element has a rule in index.html", () => {
   const html = fs.readFileSync(path.join(SITE, "index.html"), "utf8");

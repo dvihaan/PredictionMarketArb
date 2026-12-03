@@ -70,24 +70,30 @@ function cellsOf(row, types) {
 const INTEGER = /^[+-]?\d+$/;
 const NUMBER = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
 
-/** `text` as a number: a number, a BigInt for an integer a double cannot hold exactly, or null when it is not a number. */
+/** `text` as a number: a number, a BigInt for an integer a double cannot hold exactly, or null when it is not a number. "NaN",
+ *  "Infinity" and "-Infinity" (how Athena writes them) are numbers too. */
 export function parseNumber(text) {
   const s = text.trim();
   if (INTEGER.test(s)) {
     const n = Number(s);
     return Number.isSafeInteger(n) ? n : BigInt(s);
   }
-  return NUMBER.test(s) ? Number(s) : null;
+  return NUMBER.test(s) || s === "NaN" || /^[+-]?Infinity$/.test(s) ? Number(s) : null;
 }
 
-/** A value of a number column as a number or BigInt (to compare with < and >), or null when there is none: an empty value,
- *  NaN, text that is not a number. */
+/** A value of a number column as a number or BigInt (to compare with < and >), or null when it is not a number: an empty value,
+ *  text that is not a number. (NaN is a number, but it has no place in an order: see `numberKey`.) */
 function numberOf(v, type) {
   if (v === null || v === undefined) return null;
   if (/^Decimal/.test(type)) return parseNumber(formatValue(v, type));    // the scale is in the type, the value is its digits
-  if (typeof v === "number") return Number.isNaN(v) ? null : v;
-  if (typeof v === "bigint") return v;
+  if (typeof v === "number" || typeof v === "bigint") return v;
   return typeof v === "string" ? parseNumber(v) : null;
+}
+
+/** What a number column sorts by: `numberOf`, but NaN, like an empty value, has none (null: last in both directions). */
+function numberKey(v, type) {
+  const n = numberOf(v, type);
+  return typeof n === "number" && Number.isNaN(n) ? null : n;
 }
 
 /** A date or timestamp (epoch time in the browser) as a number or BigInt, or null. */
@@ -124,12 +130,12 @@ const collator = new Intl.Collator("en", { sensitivity: "accent" });   // text s
 const byNumber = (a, b) => (a < b ? -1 : a > b ? 1 : 0);                // a number against a BigInt works too
 
 /** `rows` sorted by column `col` ("asc" or "desc"; anything else keeps the order) as a new array. Numbers sort as numbers (and
- *  Athena's text of numbers too), dates by time, anything else as text without regard to case. An empty value is last in
- *  both directions; rows with equal values keep their order. */
+ *  Athena's text of numbers too), dates by time, anything else as text without regard to case. An empty value (and NaN) is
+ *  last in both directions; rows with equal values keep their order. */
 export function sortRows(rows, col, dir, types = NO_TYPES) {
   if (dir !== "asc" && dir !== "desc") return rows.slice();
   const kind = columnKind(rows, col, types[col]);
-  const keyOf = kind === "number" ? (row) => numberOf(row[col], types[col])
+  const keyOf = kind === "number" ? (row) => numberKey(row[col], types[col])
     : kind === "date" ? (row) => timeOf(row[col])
     : (row) => { const text = cellsOf(row, types)[col]; return text.trim() === "" ? null : text; };
   const compare = kind === "text" ? collator.compare : byNumber;
@@ -155,17 +161,29 @@ export function nextSort(sort, col) {
 
 // ---- downloads -----------------------------------------------------------------------------------------------------------
 
+const FORMULA_START = /^[=+\-@\t\r]/;
+
+/** One value of a CSV line. Excel and others run a cell that starts with = + - @ (or a tab or carriage return) as a formula, and
+ *  market titles come from third parties: such a cell, unless it is a number (-12.5 stays), gets a leading ' (the spreadsheet
+ *  then shows it as text). Quoted when it holds a comma, quote or line break. */
+function csvCell(text) {
+  if (FORMULA_START.test(text) && parseNumber(text) === null) text = "'" + text;
+  return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+}
+
 /** CSV (RFC 4180, lines end in CRLF) of the columns and rows as the table shows them. */
 export function toCsv(columns, rows, types = NO_TYPES) {
-  const quote = (s) => (/[",\r\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s);
-  const lines = [columns.map(quote).join(",")];
-  for (const row of rows) lines.push(cellsOf(row, types).map(quote).join(","));
+  const lines = [columns.map(csvCell).join(",")];
+  for (const row of rows) lines.push(cellsOf(row, types).map(csvCell).join(","));
   return lines.join("\r\n") + "\r\n";
 }
 
 export const SHEETJS_URL = `https://cdn.sheetjs.com/xlsx-${SHEETJS}/package/xlsx.mjs`;
 const XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 const XLSX_MAX_ROWS = 1_048_576;                                       // a sheet's limit, header included
+
+/** A download that cannot be made, with a message fit to show the user as it is; `cause` (if any) is the technical error. */
+export class ExportError extends Error {}
 
 let sheetjs = null;
 /** SheetJS, loaded from its CDN on first use (a failed load can be tried again). */
@@ -174,13 +192,16 @@ function loadSheetJs() {
   return sheetjs;
 }
 
-/** What goes in a cell of the sheet: a number column's numbers as numbers, an empty value as a blank cell, anything else (and an
- *  integer too long for a double: a token id, which Excel would round) as text. */
+const ZERO_PADDED = /^[+-]?0\d/;
+
+/** What goes in a cell of the sheet: a number column's numbers as numbers, an empty value as a blank cell, anything else as text.
+ *  So is what Excel would change as a number: an integer too long for a double (a token id), and digits with a leading zero
+ *  (an identifier such as "007"). Athena's "10.00" and "1.0E-4" are numbers. */
 function sheetCell(v, text, kind) {
   if (text === "") return null;
   if (kind !== "number") return text;
   if (typeof v === "number") return Number.isFinite(v) ? v : text;
-  const n = parseNumber(text);
+  const n = ZERO_PADDED.test(text.trim()) ? null : parseNumber(text);
   return typeof n === "number" && Number.isFinite(n) ? n : text;
 }
 
@@ -188,11 +209,16 @@ function sheetCell(v, text, kind) {
  *  (a test passes a fake; the page loads the real one from its CDN on the first call). */
 export async function toXlsx(columns, rows, types = NO_TYPES, { load = loadSheetJs } = {}) {
   if (rows.length + 1 > XLSX_MAX_ROWS) {
-    throw new Error(`Excel holds at most ${(XLSX_MAX_ROWS - 1).toLocaleString("en-US")} rows, this result has ${rows.length.toLocaleString("en-US")}: use CSV`);
+    throw new ExportError(`Excel holds at most ${(XLSX_MAX_ROWS - 1).toLocaleString("en-US")} rows, this result has ${rows.length.toLocaleString("en-US")}: use CSV`);
   }
   const kinds = columns.map((_, j) => columnKind(rows, j, types[j]));
   const sheetRows = rows.map((row) => cellsOf(row, types).map((text, j) => sheetCell(row[j], text, kinds[j])));
-  const XLSX = await load();
+  let XLSX;
+  try {
+    XLSX = await load();
+  } catch (e) {
+    throw new ExportError("The Excel file could not be made (the Excel library did not load); the CSV download still works.", { cause: e });
+  }
   const book = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([columns, ...sheetRows]), "Results");
   return new Blob([XLSX.write(book, { bookType: "xlsx", type: "array" })], { type: XLSX_TYPE });
@@ -334,17 +360,20 @@ export function renderResults(container, result, { onSort, onFilter, debounceMs 
 
   const download = (button, what, name, make) => button.addEventListener("click", async () => {
     failure.textContent = "";
+    failure.title = "";
     button.disabled = true;
     try {
       save(doc, await make(), name);
     } catch (e) {
-      failure.textContent = `${what} download failed: ${e?.message ?? e}`;
+      const detail = e?.cause ?? (e instanceof ExportError ? null : e);                // the technical message goes in the title
+      failure.textContent = e instanceof ExportError ? e.message : `The ${what} file could not be made.`;
+      failure.title = detail ? String(detail.message ?? detail) : "";
     } finally {
       button.disabled = false;
     }
   });
   // The byte-order mark makes Excel read the CSV as UTF-8 (without it, "É" shows as two odd characters).
-  download(csv, "CSV", "results.csv", () => new Blob(["﻿", toCsv(columns, view, types)], { type: "text/csv;charset=utf-8" }));
+  download(csv, "CSV", "results.csv", () => new Blob(["\ufeff", toCsv(columns, view, types)], { type: "text/csv;charset=utf-8" }));
   download(excel, "Excel", "results.xlsx", () => toXlsx(columns, view, types, { load }));
 
   draw();
