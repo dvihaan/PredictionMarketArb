@@ -24,7 +24,9 @@
 # The API functions' code is infra/api/ (the query API and the assistant worker, one package). The template says
 # `Code: api/`; `aws cloudformation package` zips that folder, uploads it to the data bucket under code/lambda/ and
 # writes a copy of the template that points at the upload, which is the template deployed. The zip is made from a clean
-# copy of the folder's .py files, so its content (and so the functions' version) changes only with the code.
+# copy of the folder's .py files with a fixed modification time and mode (the zip stores both, and the upload's name is
+# its hash), so the upload's name, and so the functions' version, changes only with the code: an unchanged deploy ends
+# at "No changes to deploy".
 #
 # The recorder's machine image is pinned. The stack's AmiId parameter is an SSM-parameter type that CloudFormation
 # looks up again on every update; left at "latest Amazon Linux 2023", a newer image would change the recorder's
@@ -129,6 +131,8 @@ trap 'rm -rf "$WORK"' EXIT
 mkdir "$WORK/api"
 cp "$HERE/stack.yaml" "$WORK/stack.yaml"
 cp "$HERE"/api/*.py "$WORK/api/"
+chmod 644 "$WORK"/api/*.py
+touch -t 202001010000 "$WORK"/api/*.py
 aws cloudformation package --region "$REGION" --template-file "$WORK/stack.yaml" \
   --s3-bucket "$TEMPLATE_BUCKET" --s3-prefix code/lambda --output-template-file "$WORK/packaged.yaml" >/dev/null
 

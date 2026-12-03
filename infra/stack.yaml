@@ -1381,6 +1381,12 @@ Resources:
                 Effect: Allow
                 Action: s3:GetObject
                 Resource: !Sub "${DataBucket.Arn}/library/*"
+              # Key names only. With it S3 answers "no such key" for a record that does not exist (a retry_of that is
+              # gone, which the worker tolerates) instead of "access denied", which would fail the question.
+              - Sid: ListData
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt DataBucket.Arn
               - Sid: Records
                 Effect: Allow
                 Action: [s3:GetObject, s3:PutObject]
@@ -1457,10 +1463,12 @@ Resources:
           var req = event.request;
           var uri = req.uri;
           // The assistant's records (assistant/ in the bucket) are read only by the API function, never through this
-          // address, whatever the password. The path is decoded first, so an encoded spelling does not get past.
+          // address, whatever the password. The path is decoded first, so an encoded spelling does not get past, and a
+          // path with a dot segment (/../ /./ or one at the end) is refused, so it cannot lead there either.
           var path = uri;
           try { path = decodeURIComponent(uri); } catch (e) { }
-          if (path.indexOf('/assistant/') === 0) {
+          if (path.indexOf('/assistant/') === 0 || path.indexOf('/../') !== -1 || path.indexOf('/./') !== -1 ||
+              path.slice(-3) === '/..' || path.slice(-2) === '/.') {
             return {statusCode: 403, statusDescription: 'Forbidden'};
           }
           if (uri === '/login.html' || uri === '/favicon.ico') { return req; }

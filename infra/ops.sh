@@ -50,6 +50,15 @@ output() {
     --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text
 }
 
+# The newest COUNT keys under a prefix of the data bucket (by modification time, oldest first), one per line. `aws s3 ls`
+# exits 1 with no output when nothing is there: that is an empty answer; any other failure stops the script.
+latest_keys() {  # latest_keys BUCKET PREFIX COUNT
+  local listing status=0
+  listing="$(aws s3 ls --region "$REGION" --recursive "s3://$1/$2")" || status=$?
+  [ "$status" = 0 ] || [ "$status" = 1 ] || exit "$status"
+  printf '%s\n' "$listing" | sort | tail -n "$3" | awk '{print $4}'
+}
+
 # Start a job machine from a launch template, tagged with the job (the machine reads its tags at start-up).
 start_job() {
   local template="$1"; shift
@@ -117,7 +126,7 @@ case "${1:-status}" in
     ;;
   bootlog)
     bucket="$(output DataBucketName)"
-    key="$(aws s3 ls --region "$REGION" --recursive "s3://$bucket/jobs/boot-logs/" | sort | tail -1 | awk '{print $4}')"
+    key="$(latest_keys "$bucket" jobs/boot-logs/ 1)"
     if [ -z "$key" ]; then echo "no start-up logs yet"; else echo "== $key"; aws s3 cp --region "$REGION" --quiet "s3://$bucket/$key" - | tail -n 60; fi
     ;;
   assistant)
@@ -125,7 +134,7 @@ case "${1:-status}" in
     case "$count" in ""|*[!0-9]*) echo "usage: infra/ops.sh assistant [N]" >&2; exit 2 ;; esac
     bucket="$(output DataBucketName)"
     # Records are in day folders, in no order inside a day: the latest are the last modified.
-    keys="$(aws s3 ls --region "$REGION" --recursive "s3://$bucket/assistant/" | sort | tail -n "$count" | awk '{print $4}')"
+    keys="$(latest_keys "$bucket" assistant/ "$count")"
     if [ -z "$keys" ]; then
       echo "no assistant records yet"
     else

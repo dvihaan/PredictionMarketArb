@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime
 
 import yaml
 
@@ -81,6 +82,19 @@ const cases = [
   ['a page whose name starts like the folder is not blocked', req('/assistants.html', {}, {pma_auth: {value: H}}),
    r => r.uri === '/assistants.html'],
   ['a malformed encoding does not crash the check', req('/%E0%A4%A', {}, {pma_auth: {value: H}}), r => r.uri === '/%E0%A4%A'],
+  ['a path through /../ to assistant records is 403', req('/x/../assistant/2026/12/03/x.json', {authorization: {value: 'Bearer s3cret:pw'}}),
+   r => r.statusCode === 403],
+  ['an encoded /../ to assistant records is 403', req('/x/%2e%2e/assistant/2026/12/03/x.json', {authorization: {value: 'Bearer s3cret:pw'}}),
+   r => r.statusCode === 403],
+  ['an encoded slash and dots to assistant records is 403', req('/x%2F..%2Fassistant/2026/12/03/x.json', {authorization: {value: 'Bearer s3cret:pw'}}),
+   r => r.statusCode === 403],
+  ['a /./ segment is 403', req('/curated/./a.parquet', {authorization: {value: 'Bearer s3cret:pw'}}), r => r.statusCode === 403],
+  ['a path ending in /.. is 403', req('/curated/..', {authorization: {value: 'Bearer s3cret:pw'}}), r => r.statusCode === 403],
+  ['a path ending in /. is 403', req('/curated/.', {authorization: {value: 'Bearer s3cret:pw'}}), r => r.statusCode === 403],
+  ['dots inside a name are not a dot segment', req('/curated/a..b.parquet', {authorization: {value: 'Bearer s3cret:pw'}}),
+   r => r.uri === '/curated/a..b.parquet'],
+  ['a name that starts with dots is not a dot segment', req('/curated/..hidden', {authorization: {value: 'Bearer s3cret:pw'}}),
+   r => r.uri === '/curated/..hidden'],
 ];
 let failed = [];
 for (const [name, ev, check] of cases) { if (!check(handler(ev))) failed.push(name); }
@@ -267,7 +281,9 @@ elif (svc, op) == ("cloudformation", "package"):
     if not os.path.isdir(api):
         sys.stderr.write("Parameter Code of resource QueryFunction refers to a file or folder that does not exist\n")
         sys.exit(1)
-    note(api=sorted(os.listdir(api)))
+    note(api=sorted(os.listdir(api)),
+         files={n: [os.stat(os.path.join(api, n)).st_mtime_ns, os.stat(os.path.join(api, n)).st_mode & 0o777]
+                for n in sorted(os.listdir(api))})
     shutil.copyfile(template, arg("--output-template-file"))
 elif (svc, op) == ("cloudformation", "deploy"):
     if sc.get("changes") is None:
@@ -283,7 +299,12 @@ elif (svc, op) == ("s3", "sync"):
     source = args[[a.startswith("s3://") for a in args].index(True) - 1]
     note(synced=sorted(os.listdir(source)) if os.path.isdir(source) else None)
 elif (svc, op) == ("s3", "ls"):
-    print("\n".join(sc.get("s3_ls", [])))
+    if sc.get("s3_ls_error"):
+        sys.stderr.write("An error occurred (AccessDenied) when calling the ListObjectsV2 operation: Access Denied\n")
+        sys.exit(255)
+    if not sc.get("s3_ls"):
+        sys.exit(1)                 # the real command: nothing under the prefix is exit status 1 and no output
+    print("\n".join(sc["s3_ls"]))
 elif (svc, op) == ("s3", "cp") and args[-1] == "-":
     key = [a for a in args if a.startswith("s3://")][0].split("/", 3)[3]
     sys.stdout.write(json.dumps(sc["records"][key]))
@@ -429,6 +450,23 @@ class DeployScriptTest(FakeAwsMixin, unittest.TestCase):
         self.assertTrue({"query_api.py", "assistant_worker.py", "common.py"} <= set(note["api"]))
         package = self.first_call(calls, "cloudformation", "package")
         self.assertFalse(os.path.exists(os.path.dirname(option(package, "--template-file"))))   # removed afterwards
+
+    def test_the_package_folder_is_the_same_on_every_run(self):
+        """`aws cloudformation package` hashes a zip that stores each file's modification time and mode, so the copies get
+        a fixed time and mode: the code/lambda/ key (and the functions' version) then changes only with the code, and an
+        unchanged deploy reaches "No changes to deploy"."""
+        runs = []
+        for _ in range(2):          # built one after the other: the copies are made at different moments
+            _, calls = self.run_deploy("UPDATE_COMPLETE", changes=[self.SAFE], PLAN_ONLY="1")
+            (note,) = self.notes_of(calls)
+            runs.append(note["files"])
+        self.assertEqual(runs[0], runs[1])
+        self.assertEqual(len({tuple(v) for v in runs[0].values()}), 1)               # one time and one mode for all
+        (mtime_ns, mode), = {tuple(v) for v in runs[0].values()}
+        self.assertEqual(mode, 0o644)
+        source = os.stat(os.path.join(ROOT, "infra", "api", "common.py")).st_mtime_ns
+        self.assertNotEqual(mtime_ns, source)           # a fixed date, not the checkout's: a git checkout changes nothing
+        self.assertEqual(datetime.fromtimestamp(mtime_ns / 1e9).strftime("%Y-%m-%d %H:%M"), "2020-01-01 00:00")
 
     def test_a_first_deploy_packages_into_the_staging_bucket(self):
         _, calls = self.run_deploy("missing", changes=[self.SAFE], PLAN_ONLY="1", DEPLOY_BUCKET="staging")
@@ -582,7 +620,6 @@ ASSISTANT_RESOURCES = {
     "AssistantWorkerLogs": "AWS::Logs::LogGroup",
     "AssistantWorkerInvokeConfig": "AWS::Lambda::EventInvokeConfig",
 }
-BEDROCK_MODELS = ("opus-5-5", "sonnet-5-5")
 
 
 class AssistantStackTest(unittest.TestCase):
@@ -659,8 +696,10 @@ class AssistantStackTest(unittest.TestCase):
 
     def test_the_worker_reads_the_library_and_writes_the_records_and_the_spend(self):
         allow = allowed("AssistantWorkerRole")
+        # ListBucket (key names only): a retry_of record that does not exist is "no such key", which Job.retry
+        # tolerates, and not "access denied", which would fail the question
         self.assertEqual({(a, r) for a, r in allow if a.startswith("s3:")}, {
-            ("s3:GetObject", "${DataBucket.Arn}/library/*"),
+            ("s3:GetObject", "${DataBucket.Arn}/library/*"), ("s3:ListBucket", "DataBucket.Arn"),
             ("s3:GetObject", "${DataBucket.Arn}/assistant/*"), ("s3:PutObject", "${DataBucket.Arn}/assistant/*")})
         self.assertEqual({(a, r) for a, r in allow if a.startswith("dynamodb:")},
                          {(f"dynamodb:{a}", "AssistantSpendTable.Arn")
@@ -785,6 +824,16 @@ class UpdateSiteTest(FakeAwsMixin, unittest.TestCase):
                 self.assertEqual(option(c, "--cache-control"), "no-cache")
                 self.assertIn("--delete", c)
 
+    def test_the_library_index_goes_up_after_the_queries_it_names(self):
+        """The .json pass holds library/index.json: it runs after the .sql pass (and every other), so the index never
+        names a file that is not there yet."""
+        _, calls = self.run_site()
+        passes = [c for c in self.syncs(calls) if destination(c) == f"s3://{BUCKET}/library/"]
+        kinds = [option(c, "--content-type") if "--content-type" in c else "rest" for c in passes]
+        self.assertEqual(kinds[-1], "application/json")
+        self.assertLess(kinds.index("text/plain; charset=utf-8"), kinds.index("application/json"))
+        self.assertLess(kinds.index("rest"), kinds.index("application/json"))
+
     def test_the_bundle_is_built_in_a_fresh_folder_and_removed(self):
         _, calls = self.run_site()
         sources = [c[[a.startswith("s3://") for a in c].index(True) - 1] for c in self.syncs(calls)]
@@ -823,9 +872,9 @@ class OpsAssistantTest(FakeAwsMixin, unittest.TestCase):
         return {"id": f"20261203-{n:032x}", "state": "done", "created": f"2026-12-03T1{n}:00:00Z",
                 "question": f"question number {n}", "model": "opus-5-5", "cost_usd": 0.0294, **over}
 
-    def run_ops(self, *args, listing=None, records=None):
-        return self.run_script("ops.sh", ["assistant", *args], scenario={
-            "bucket": BUCKET, "s3_ls": listing or [], "records": records or {}})
+    def run_ops(self, *args, listing=None, records=None, command="assistant", **scenario):
+        return self.run_script("ops.sh", [command, *args], scenario={
+            "bucket": BUCKET, "s3_ls": listing or [], "records": records or {}, **scenario})
 
     def test_the_last_n_by_time_with_model_cost_state_and_the_question(self):
         # keys are in day folders, in random order inside a day: the newest is the one last modified
@@ -858,9 +907,31 @@ class OpsAssistantTest(FakeAwsMixin, unittest.TestCase):
         self.assertEqual(re.findall(r"^.*\s(q\d\d)$", p.stdout, re.M), [f"q{h:02d}" for h in range(2, 12)])
 
     def test_nothing_yet(self):
+        """The fake exits 1 with no output for an empty prefix, as `aws s3 ls` does."""
         p, _ = self.run_ops()
-        self.assertEqual(p.returncode, 0)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn("no assistant records yet", p.stdout)
+
+    def test_a_listing_that_fails_for_another_reason_is_not_read_as_nothing_yet(self):
+        p, calls = self.run_ops(s3_ls_error=True)
+        self.assertEqual(p.returncode, 255)
+        self.assertNotIn("no assistant records yet", p.stdout)
+        self.assertIn("AccessDenied", p.stderr)
+        self.assertEqual([c for c in self.calls_of(calls) if c[:2] == ["s3", "cp"]], [])
+
+    def test_bootlog_with_no_start_up_logs_says_so(self):
+        p, _ = self.run_ops(command="bootlog")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("no start-up logs yet", p.stdout)
+
+    def test_bootlog_shows_the_latest_log(self):
+        key = "jobs/boot-logs/2026-12-03/i-0abc.log"
+        p, calls = self.run_ops(command="bootlog", listing=[f"2026-12-03 03:20:00       500 {key}"],
+                                records={key: {"boot": "ok"}})
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn(key, p.stdout)
+        self.assertEqual(destination(next(c for c in self.calls_of(calls) if c[:2] == ["s3", "ls"])),
+                         f"s3://{BUCKET}/jobs/boot-logs/")
 
     def test_the_bucket_name_is_not_printed(self):
         listing = [f"2026-12-03 11:30:00       900 {self.KEY % 1}"]

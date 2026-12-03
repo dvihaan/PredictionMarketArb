@@ -46,9 +46,10 @@ if [ "${1:-}" = site ]; then
     mkdir -p "$BUNDLE/$prefix"   # a folder the bundle does not have: the bucket's copy of it is emptied
     sync_pass "$prefix" "text/html; charset=utf-8" --exclude "*" --include "*.html"
     sync_pass "$prefix" "text/javascript" --exclude "*" --include "*.js" --include "*.mjs"
-    sync_pass "$prefix" "application/json" --exclude "*" --include "*.json"
     sync_pass "$prefix" "text/plain; charset=utf-8" --exclude "*" --include "*.sql"
     sync_pass "$prefix" "" --exclude "*.html" --exclude "*.js" --exclude "*.mjs" --exclude "*.json" --exclude "*.sql"
+    # last: library/index.json lists the queries above, so it never names a file that is not up yet
+    sync_pass "$prefix" "application/json" --exclude "*" --include "*.json"
   done
   # The pages last, so a new page never points at a file that is not up yet.
   for page in index.html login.html; do
