@@ -1,0 +1,92 @@
+"""Shared by the API function (query_api.py) and the assistant worker (assistant_worker.py), which ship in one package.
+
+Ids and record keys
+    new_id(now)      "YYYYMMDD-<32 hex>", e.g. 20261203-9f2c...   (now: an aware datetime, UTC)
+    record_key(id)   "assistant/YYYY/MM/DD/<id>.json" in the data bucket; private, never deleted
+
+The record (JSON) is written by the API with state "pending" and finished by the worker:
+    {"id", "state": "pending" | "done" | "error", "created": "YYYY-MM-DDTHH:MM:SSZ",
+     "question", "engine": "both" | "browser" | "athena", "editor_sql": str | null,
+     "retry_of": id | null, "retry_error": str | null,    # the request's retry_of and error: the previous answer's
+                                                           # SQL is in the record named by retry_of
+     "model": "opus-5-5", "answer": {"sql", "explanation", "engine"} | null, "error": str | null,
+     "usage": {"input", "output", "cache_read", "cache_write"} | null, "cost_usd": float | null, "ms": int | null}
+
+The spend table (DynamoDB, key "pk", amounts in millionths of a dollar):
+    month#YYYY-MM            committed_micros (spent plus reserved), spent_micros, inflight
+    minute#YYYY-MM-DDTHH:MM  asks, ttl
+    ask#<id>                 max_micros (the reservation), ttl; exists until released
+"""
+import uuid
+
+from botocore.exceptions import ClientError
+
+MAX_INPUT_TOKENS = 60000
+MAX_OUTPUT_TOKENS = 4000
+
+# USD per million tokens (AWS Pricing API, 2026-12-03, global inference profiles)
+PRICES = {
+    "opus-5-5": {"input": 4.00, "output": 20.00, "cache_write": 5.00, "cache_read": 0.20},
+    "sonnet-5-5": {"input": 2.00, "output": 10.00, "cache_write": 2.50, "cache_read": 0.10},
+}
+
+
+def new_id(now):
+    return f"{now:%Y%m%d}-{uuid.uuid4().hex}"
+
+
+def record_key(id):
+    return f"assistant/{id[:4]}/{id[4:6]}/{id[6:8]}/{id}.json"
+
+
+def month_pk(year_month):
+    return f"month#{year_month}"
+
+
+def ask_pk(id):
+    return f"ask#{id}"
+
+
+def micros(usd):
+    return int(round(usd * 1_000_000))
+
+
+def cost_usd(model, usage):
+    """usage holds token counts under input, output, cache_read, cache_write (missing ones are 0)."""
+    prices = PRICES[model]
+    return round(sum(usage.get(kind, 0) * price for kind, price in prices.items()) / 1_000_000, 6)
+
+
+def max_cost_usd(model):
+    """The most one call may cost: both token maxima, every input token at the uncached input price."""
+    prices = PRICES[model]
+    return round((MAX_INPUT_TOKENS * prices["input"] + MAX_OUTPUT_TOKENS * prices["output"]) / 1_000_000, 6)
+
+
+def conditional_check_failed(error):
+    return error.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException"
+
+
+def release(table, id, actual_micros, now=None):
+    """Give back a question's reservation and charge what it actually cost (0 if it never ran).
+
+    Only the first caller for an id does anything (the delete of ask#<id> carries a condition, so a second caller
+    from the API's timeout, the worker or a retry finds nothing to delete); it returns True, the others False.
+    The winner moves the month's total from the reserved maximum to the actual cost, adds the actual cost to
+    spent_micros and takes the question out of inflight. The month is the one in the id, whenever this runs;
+    `now` is accepted so callers pass their clock, and does not decide anything.
+    `table` is a boto3 DynamoDB Table (or a fake with the same methods).
+    """
+    try:
+        old = table.delete_item(Key={"pk": ask_pk(id)}, ConditionExpression="attribute_exists(pk)",
+                                ReturnValues="ALL_OLD")["Attributes"]
+    except ClientError as e:
+        if conditional_check_failed(e):
+            return False
+        raise
+    actual = int(actual_micros or 0)
+    table.update_item(
+        Key={"pk": month_pk(f"{id[:4]}-{id[4:6]}")},
+        UpdateExpression="ADD committed_micros :delta, spent_micros :actual, inflight :minus_one",
+        ExpressionAttributeValues={":delta": actual - int(old["max_micros"]), ":actual": actual, ":minus_one": -1})
+    return True

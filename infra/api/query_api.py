@@ -1,0 +1,299 @@
+"""The research page's API, reached only through CloudFront (which checks the password).
+
+Athena (read-only):
+  GET  /api/query?sql=...   start a query            -> {"id"}
+  POST /api/query           same, body {"sql"}       -> {"id"}
+  GET  /api/status?id=...   state, scanned bytes     -> {"state", "error", "scanned_bytes", "ms", "csv"}
+  GET  /api/results?id=...  first rows (max 1000)    -> {"columns", "rows", "truncated"}
+  GET  /api/cancel?id=...   stop a running query
+  The full result is a CSV under /athena-results/<id>.csv on the same address.
+
+Assistant (plain-English questions; the worker function writes the answer):
+  POST /api/ask             body {"question", "engine", "editor_sql", "retry_of", "error"}
+                            -> 200 {"id"}; 429 (5 a minute, 2 in flight); 402 (monthly cap); 400 (bad body)
+  GET  /api/answer?id=...   -> {"state": "pending" | "done" | "error", "answer", "error", "model", "ms", "cost_usd",
+                                "month_spent_usd", "cap_usd"}
+  Record, spend table and the release rule: common.py.
+
+Environment: WORKGROUP, DATABASE, MAX_RUNNING (Athena); BUCKET, SPEND_TABLE, WORKER_FUNCTION, CAP_USD, MODEL.
+"""
+import base64
+import json
+import logging
+import os
+import re
+from datetime import datetime, timedelta, timezone
+
+from botocore.exceptions import ClientError
+
+import common
+
+READ_ONLY = re.compile(r"^\s*(select|with|show|describe|explain)\b", re.I)
+ATHENA_ID = re.compile(r"[0-9a-f-]{36}")
+QUESTION_ID = re.compile(r"[0-9]{8}-[0-9a-f]{32}")
+ENGINES = ("both", "browser", "athena")
+MAX_QUESTION, MAX_EDITOR_SQL, MAX_ERROR = 2000, 20000, 2000
+ASKS_PER_MINUTE = 5
+MAX_IN_FLIGHT = 2
+ANSWER_TIMEOUT = timedelta(minutes=5)
+TIMEOUT_MESSAGE = "The assistant did not answer in time"
+ASK_ITEM_TTL = timedelta(days=7)
+MINUTE_ITEM_TTL = timedelta(hours=1)
+TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+
+_clients = None  # real clients, made once per container
+
+
+class BadRequest(Exception):
+    pass
+
+
+def utcnow():
+    return datetime.now(timezone.utc)
+
+
+def make_clients():
+    import boto3
+    return {"athena": boto3.client("athena"), "s3": boto3.client("s3"),
+            "dynamodb": boto3.resource("dynamodb").Table(os.environ["SPEND_TABLE"]),
+            "lambda_": boto3.client("lambda")}
+
+
+def reply(code, body):
+    return {"statusCode": code, "body": json.dumps(body, default=str),
+            "headers": {"content-type": "application/json", "cache-control": "no-store"}}
+
+
+def read_json_object(event):
+    raw = event.get("body")
+    if raw is None:
+        raise BadRequest("A JSON body is required.")
+    try:
+        if event.get("isBase64Encoded"):
+            raw = base64.b64decode(raw)
+        data = json.loads(raw)
+    except ValueError:
+        raise BadRequest("The body is not valid JSON.")
+    if not isinstance(data, dict):
+        raise BadRequest("The body must be a JSON object.")
+    return data
+
+
+# ----------------------------------------------------------------------------------------------- Athena
+
+def running(athena, workgroup):
+    ids = athena.list_query_executions(WorkGroup=workgroup, MaxResults=50)["QueryExecutionIds"]
+    if not ids:
+        return 0
+    execs = athena.batch_get_query_execution(QueryExecutionIds=ids)["QueryExecutions"]
+    return sum(e["Status"]["State"] in ("QUEUED", "RUNNING") for e in execs)
+
+
+def start_query(athena, sql):
+    workgroup, database, max_running = os.environ["WORKGROUP"], os.environ["DATABASE"], int(os.environ["MAX_RUNNING"])
+    sql = (sql or "").strip().rstrip(";").strip()
+    if not READ_ONLY.match(sql) or ";" in sql:
+        return reply(400, {"error": "Only one SELECT, WITH, SHOW, DESCRIBE or EXPLAIN statement is allowed."})
+    if running(athena, workgroup) >= max_running:
+        return reply(429, {"error": f"{max_running} queries are already running; try again shortly."})
+    qid = athena.start_query_execution(QueryString=sql, WorkGroup=workgroup,
+                                       QueryExecutionContext={"Database": database})["QueryExecutionId"]
+    return reply(200, {"id": qid})
+
+
+def athena_endpoint(athena, path, q):
+    workgroup = os.environ["WORKGROUP"]
+    qid = q.get("id", "")
+    if not ATHENA_ID.fullmatch(qid):
+        return reply(400, {"error": "missing or invalid id"})
+    if path.endswith("/status"):
+        e = athena.get_query_execution(QueryExecutionId=qid)["QueryExecution"]
+        if e.get("WorkGroup") != workgroup:
+            return reply(404, {"error": "unknown query"})
+        st, stats = e["Status"], e.get("Statistics", {})
+        return reply(200, {"state": st["State"], "error": st.get("StateChangeReason"),
+                           "scanned_bytes": stats.get("DataScannedInBytes"),
+                           "ms": stats.get("TotalExecutionTimeInMillis"),
+                           "csv": f"/athena-results/{qid}.csv"})
+    if path.endswith("/results"):
+        r = athena.get_query_results(QueryExecutionId=qid, MaxResults=1000)
+        rows = [[c.get("VarCharValue") for c in row["Data"]] for row in r["ResultSet"]["Rows"]]
+        cols = [c["Name"] for c in r["ResultSet"]["ResultSetMetadata"]["ColumnInfo"]]
+        if rows and rows[0] == cols:
+            rows = rows[1:]
+        return reply(200, {"columns": cols, "rows": rows, "truncated": bool(r.get("NextToken"))})
+    if path.endswith("/cancel"):
+        athena.stop_query_execution(QueryExecutionId=qid)
+        return reply(200, {"cancelled": qid})
+    return reply(404, {"error": "unknown endpoint"})
+
+
+# ----------------------------------------------------------------------------------------------- assistant
+
+def cap_usd():
+    return float(os.environ["CAP_USD"])
+
+
+def month_spent_usd(table, now):
+    item = table.get_item(Key={"pk": common.month_pk(f"{now:%Y-%m}")}, ConsistentRead=True).get("Item", {})
+    return int(item.get("spent_micros", 0)) / 1_000_000
+
+
+def optional_text(data, key, limit):
+    value = data.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, str) or len(value) > limit:
+        raise BadRequest(f"{key} must be text of at most {limit:,} characters.")
+    return value
+
+
+def parse_ask(data):
+    question = data.get("question")
+    if not isinstance(question, str) or not question.strip() or len(question.strip()) > MAX_QUESTION:
+        raise BadRequest(f"question must be text of 1 to {MAX_QUESTION:,} characters.")
+    if data.get("engine") not in ENGINES:
+        raise BadRequest('engine must be "both", "browser" or "athena".')
+    retry_of = data.get("retry_of")
+    if retry_of is not None and not (isinstance(retry_of, str) and QUESTION_ID.fullmatch(retry_of)):
+        raise BadRequest("retry_of must be the id of an earlier question.")
+    return {"question": question.strip(), "engine": data["engine"],
+            "editor_sql": optional_text(data, "editor_sql", MAX_EDITOR_SQL),
+            "retry_of": retry_of, "retry_error": optional_text(data, "error", MAX_ERROR)}
+
+
+def put_record(s3, record):
+    s3.put_object(Bucket=os.environ["BUCKET"], Key=common.record_key(record["id"]),
+                  Body=json.dumps(record).encode(), ContentType="application/json")
+
+
+def read_record(s3, id):
+    try:
+        body = s3.get_object(Bucket=os.environ["BUCKET"], Key=common.record_key(id))["Body"].read()
+    except ClientError as e:
+        if e.response.get("Error", {}).get("Code") in ("NoSuchKey", "404", "NotFound"):
+            return None
+        raise
+    return json.loads(body)
+
+
+def over_budget(table, now, cap):
+    return reply(402, {"error": f"The assistant's monthly budget (${cap:g}) is used up; it starts again next month.",
+                       "cap_usd": cap, "month_spent_usd": month_spent_usd(table, now)})
+
+
+def ask(clients, data):
+    table, model, cap = clients["dynamodb"], os.environ["MODEL"], cap_usd()
+    fields = parse_ask(data)
+    now = utcnow()
+    max_micros = common.micros(common.max_cost_usd(model))
+    limit = common.micros(cap) - max_micros  # the month's committed total may be at most this before a new ask
+    if limit < 0:  # a cap below one reservation: the conditional update would let a first ask through
+        return over_budget(table, now, cap)
+
+    try:  # rate: at most ASKS_PER_MINUTE asks in this minute
+        table.update_item(
+            Key={"pk": f"minute#{now:%Y-%m-%dT%H:%M}"}, UpdateExpression="ADD asks :one SET #ttl = :ttl",
+            ConditionExpression="attribute_not_exists(asks) OR asks < :per_minute",
+            ExpressionAttributeNames={"#ttl": "ttl"},
+            ExpressionAttributeValues={":one": 1, ":ttl": int((now + MINUTE_ITEM_TTL).timestamp()),
+                                       ":per_minute": ASKS_PER_MINUTE})
+    except ClientError as e:
+        if not common.conditional_check_failed(e):
+            raise
+        return reply(429, {"error": f"Too many questions in a minute ({ASKS_PER_MINUTE}); wait a little and try again."})
+
+    month = common.month_pk(f"{now:%Y-%m}")
+    try:  # reserve the largest this answer could cost, and take one of the in-flight places
+        table.update_item(
+            Key={"pk": month}, UpdateExpression="ADD committed_micros :max, inflight :one",
+            ConditionExpression="(attribute_not_exists(committed_micros) OR committed_micros <= :limit)"
+                                " AND (attribute_not_exists(inflight) OR inflight < :in_flight)",
+            ExpressionAttributeValues={":max": max_micros, ":one": 1, ":limit": limit, ":in_flight": MAX_IN_FLIGHT})
+    except ClientError as e:
+        if not common.conditional_check_failed(e):
+            raise
+        item = table.get_item(Key={"pk": month}, ConsistentRead=True).get("Item", {})
+        if int(item.get("committed_micros", 0)) > limit:
+            return over_budget(table, now, cap)
+        return reply(429, {"error": f"{MAX_IN_FLIGHT} questions are already being answered; wait for one to finish."})
+
+    id = common.new_id(now)
+    record = {"id": id, "state": "pending", "created": now.strftime(TIME_FORMAT), **fields, "model": model,
+              "answer": None, "error": None, "usage": None, "cost_usd": None, "ms": None}
+    try:
+        table.put_item(Item={"pk": common.ask_pk(id), "max_micros": max_micros,
+                             "ttl": int((now + ASK_ITEM_TTL).timestamp())})
+        put_record(clients["s3"], record)
+        clients["lambda_"].invoke(FunctionName=os.environ["WORKER_FUNCTION"], InvocationType="Event",
+                                  Payload=json.dumps({"id": id}).encode())
+    except Exception:
+        logging.exception("could not start the assistant for %s", id)
+        try:
+            common.release(table, id, 0, now)
+            put_record(clients["s3"], {**record, "state": "error", "error": "The assistant could not be started."})
+        except Exception:
+            logging.exception("could not clean up after %s", id)
+        return reply(500, {"error": "The assistant could not be started; try again."})
+    return reply(200, {"id": id})
+
+
+def answer(clients, q):
+    table, s3, now = clients["dynamodb"], clients["s3"], utcnow()
+    id = q.get("id") or ""
+    if not QUESTION_ID.fullmatch(id):
+        return reply(400, {"error": "missing or invalid id"})
+    record = read_record(s3, id)
+    if record is None:
+        return reply(404, {"error": "unknown question"})
+    created = datetime.strptime(record["created"], TIME_FORMAT).replace(tzinfo=timezone.utc)
+    if record["state"] == "pending" and now - created > ANSWER_TIMEOUT:
+        if common.release(table, id, 0, now):  # nothing was charged: the worker never finished
+            record = {**record, "state": "error", "error": TIMEOUT_MESSAGE}
+            put_record(s3, record)
+        else:  # the worker released first: show what it wrote
+            record = read_record(s3, id) or record
+    return reply(200, {"state": record["state"], "answer": record.get("answer"), "error": record.get("error"),
+                       "model": record.get("model"), "ms": record.get("ms"), "cost_usd": record.get("cost_usd"),
+                       "month_spent_usd": month_spent_usd(table, now), "cap_usd": cap_usd()})
+
+
+# ----------------------------------------------------------------------------------------------- handler
+
+def handler(event, context, clients=None):
+    """Lambda function-URL event in, {"statusCode", "body", "headers"} out. `clients` (tests): athena, s3,
+    dynamodb (the spend Table) and lambda_; None uses real boto3 clients, made once per container."""
+    global _clients
+    if clients is None:
+        if _clients is None:
+            _clients = make_clients()
+        clients = _clients
+    athena = clients["athena"]
+    path = event.get("rawPath", "")
+    method = (event.get("requestContext", {}).get("http", {}).get("method") or "GET").upper()
+    q = event.get("queryStringParameters") or {}
+    try:
+        if path.endswith("/query"):
+            if method == "POST":
+                sql = read_json_object(event).get("sql")
+                if sql is not None and not isinstance(sql, str):
+                    raise BadRequest("sql must be text.")
+            elif method == "GET":
+                sql = q.get("sql")
+            else:
+                return reply(405, {"error": "method not allowed"})
+            return start_query(athena, sql)
+        if path.endswith("/ask"):
+            if method != "POST":
+                return reply(405, {"error": "method not allowed"})
+            return ask(clients, read_json_object(event))
+        if path.endswith("/answer"):
+            return answer(clients, q)
+        return athena_endpoint(athena, path, q)
+    except BadRequest as e:
+        return reply(400, {"error": str(e)})
+    except athena.exceptions.InvalidRequestException as e:
+        return reply(400, {"error": str(e)})
+    except Exception:
+        logging.exception("unhandled error on %s %s", method, path)
+        return reply(500, {"error": "internal error"})
