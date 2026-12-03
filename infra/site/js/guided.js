@@ -1,0 +1,486 @@
+// Guided mode: pick one of the library's questions in the list on the left, set its filters, see the SQL that will run (the
+// filled values marked), run it and read the table. Layout A of the mockups: the list in #rail, the question, its filters
+// beside the SQL, the engine line and the results in #main.
+//
+// The address is the question and the filters that differ from their defaults: "#guided/q01_gap_overview?from=2026-11-20&
+// min_gap_c=5", "#guided/all" for the All questions page. The page keeps it up to date (without a new history entry), and
+// opens an address from outside (a link, Back) with `parseHash`: a question or a value it cannot use is dropped, said so on
+// the page, and the defaults are used.
+//
+// Everything before "the screens" is pure (no DOM), so Node tests it (infra/site/test/guided.test.mjs).
+
+import { estimateBytes, namedTables } from "./data.js";
+import { cardModel, el, mountDetails, questionNumber, renderAllQuestions } from "./details.js";
+import { chooseEngine, runAthena } from "./engines.js";
+import { FillError, fillSegments, resolveDefaults } from "./library.js";
+import { renderResults } from "./results.js";
+
+// ---- the list ------------------------------------------------------------------------------------------------------------
+
+/** The groups of the list, in the order of the page; a group the page does not know goes after them. */
+export const GROUP_ORDER = ["Taker gaps", "Quotes", "Maker", "Activity and data"];
+
+/** [{group, items: [{id, short, title}]}] of the index's questions (js/library.js `loadLibrary`'s `index`), in the index's order. */
+export function groupQueries(index) {
+  const groups = new Map(GROUP_ORDER.map((group) => [group, []]));
+  for (const { id, short, title, group } of index.queries) {
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group).push({ id, short, title });
+  }
+  return [...groups].filter(([, items]) => items.length > 0).map(([group, items]) => ({ group, items }));
+}
+
+/** The text of a question in the list: "Q4 Survival". */
+export function railLabel(item) {
+  return `${questionNumber(item.title)} ${item.short}`;
+}
+
+// ---- the address ---------------------------------------------------------------------------------------------------------
+
+export const ALL_QUESTIONS_HASH = "#guided/all";
+
+/** The address of a question with its filters: only the `values` that differ from `defaults` (all of them when there are none). */
+export function hashFor(qid, values = {}, defaults = {}) {
+  const changed = Object.entries(values).filter(([name, value]) => !(Object.hasOwn(defaults, name) && defaults[name] === value));
+  const query = changed.map(([name, value]) => `${encodeURIComponent(name)}=${encodeURIComponent(value)}`).join("&");
+  return `#guided/${qid}${query === "" ? "" : "?" + query}`;
+}
+
+/** The message about a filter value that cannot be used, or null. Asks the library, so the rules are the ones `fill` applies. */
+function valueProblem(param, value, dates, pairs, families) {
+  try {
+    fillSegments({ params: [param], body: `{{${param.name}}}` }, { [param.name]: value }, dates, pairs, families);
+    return null;
+  } catch (e) {
+    if (e instanceof FillError) return e.message;
+    throw e;
+  }
+}
+
+const ADDRESS = /^#?(guided|sql)?(?:\/([^?]*))?(?:\?(.*))?$/s;
+const decode = decodeURIComponent;
+
+/** What an address asks for: {mode: "guided" | "sql", page: "question" | "all", qid, values, dropped}. `values` are the filter
+ *  values of the address that can be used; `dropped` says (in words) which parts could not be: an unknown question (Q1 is then
+ *  opened, with none of the address's filters), a filter the question does not have, a value that is no longer valid (a pair
+ *  that has left the list, a date outside the data, text where a number goes). `library` is `loadLibrary`'s result. */
+export function parseHash(hash, library, dates, pairs, families) {
+  const m = ADDRESS.exec(hash ?? "");
+  const mode = m?.[1] ?? "guided";
+  const none = { mode, page: "question", qid: null, values: {}, dropped: [] };
+  if (mode === "sql") return none;
+  let id = m?.[2] ?? "";
+  try { id = decode(id); } catch { /* an id that cannot be read is an id that is not there */ }
+  if (id === "all") return { ...none, page: "all" };
+  const first = library.index.queries[0]?.id ?? null;
+  if (id !== "" && !library.queries.has(id)) {
+    return { ...none, qid: first, dropped: [`question "${id}" is not in the library`] };
+  }
+  const qid = id === "" ? first : id;
+  const query = library.queries.get(qid);
+  const values = {};
+  const dropped = [];
+  for (const part of (m?.[3] ?? "").split("&")) {
+    if (part === "") continue;
+    const at = part.indexOf("=");
+    const rawName = at < 0 ? part : part.slice(0, at);
+    const rawValue = at < 0 ? "" : part.slice(at + 1);
+    let name;
+    let value;
+    try {
+      name = decode(rawName);
+      value = decode(rawValue);
+    } catch {
+      dropped.push(`${rawName}=${rawValue} could not be read`);
+      continue;
+    }
+    if (name === "") continue;
+    const param = query.params.find((p) => p.name === name);
+    if (!param) {
+      dropped.push(`${name} is not a filter of ${questionNumber(query.title)}`);
+      continue;
+    }
+    const problem = valueProblem(param, value, dates, pairs, families);
+    if (problem === null) values[name] = value;
+    else {
+      delete values[name];
+      dropped.push(`${problem} (${name}=${value} in the address)`);
+    }
+  }
+  return { ...none, qid, values, dropped };
+}
+
+// ---- the filter form -----------------------------------------------------------------------------------------------------
+
+const option = (value, label = value) => ({ value, label });
+
+/** What the form shows for each filter of `query`: {name, label, type} and by type min and max (a date's are the first and last
+ *  day with data, a number's its limits) and step, or `options` [{value, label}] for choice, pair and family. A pair or family
+ *  list offers "all" only when the filter's default is all; one with no default starts at "Choose a pair…" (a value is required). */
+export function fieldSpecs(query, { dates, pairs, families }) {
+  return query.params.map((p) => {
+    const base = { name: p.name, label: p.label };
+    if (p.kind === "date") return { ...base, type: "date", min: dates[0], max: dates[1] };
+    if (p.kind === "number") return { ...base, type: "number", min: p.lo, max: p.hi, step: "any" };
+    if (p.kind === "choice") return { ...base, type: "choice", options: p.choices.map((c) => option(c)) };
+    if (p.kind === "pair" || p.kind === "family") {
+      const lead = p.default === "all" ? [option("all")] : p.default === "" ? [option("", `Choose a ${p.kind}…`)] : [];
+      return { ...base, type: p.kind, options: [...lead, ...(p.kind === "pair" ? pairs : families).map((v) => option(v))] };
+    }
+    return { ...base, type: "text" };
+  });
+}
+
+// ---- the SQL that will run -----------------------------------------------------------------------------------------------
+
+const BLANK = { date: "choose a date", number: "enter a number" };
+
+/** {segments, sql, error} for the filters as the form holds them (`values`: every filter's value as text). `segments` are
+ *  js/library.js `fillSegments`' pieces ({text, param}: `param` names the filter a piece fills, null for the query's own text)
+ *  and `sql` is exactly `fill`'s text; or `error` is the message about the filter that cannot be used, with no SQL. */
+export function liveSql(query, values, { dates, pairs, families }) {
+  const failed = (error) => ({ segments: null, sql: null, error });
+  const send = {};
+  for (const p of query.params) {
+    if (!Object.hasOwn(values, p.name)) continue;
+    const value = String(values[p.name]);
+    if (value.trim() === "" && p.kind in BLANK) return failed(`${p.label}: ${BLANK[p.kind]}`);
+    if (value === "" && p.default === "" && (p.kind === "pair" || p.kind === "family")) continue;      // not chosen yet: "a value is required"
+    send[p.name] = value;
+  }
+  try {
+    const segments = fillSegments(query, send, dates, pairs, families);
+    return { segments, sql: segments.map((s) => s.text).join(""), error: null };
+  } catch (e) {
+    if (e instanceof FillError) return failed(e.message);
+    throw e;
+  }
+}
+
+// ---- where it will run ---------------------------------------------------------------------------------------------------
+
+/** {tables, from, to, bytes, auto, engine, forced} for `sql` with the filters `values`: the tables it names, the days of its own
+ *  From and To (the large tables are read over those only; a question without them reads every day), the bytes the browser would
+ *  download, the engine Auto picks, the engine that will run (`forced`: "browser", "athena" or null, the user's choice) and
+ *  `forced` as far as it differs from Auto. `entry` is the question's line of the index (its engine note). */
+export function engineChoice({ manifest, query, entry, sql, values, forced }) {
+  const tables = namedTables(sql);
+  const dated = (name) => (query.params.some((p) => p.name === name && p.kind === "date") ? values[name] : undefined);
+  const from = dated("from");
+  const to = dated("to");
+  const bytes = estimateBytes(manifest, tables, from, to);
+  const note = entry?.engine_note;
+  const auto = chooseEngine({ bytes, note });
+  const engine = chooseEngine({ bytes, note, forced });
+  return { tables, from, to, bytes, auto, engine, forced: engine === auto ? null : engine };
+}
+
+/** "under 1 MB", "about 6 MB", "about 1.2 GB". */
+export function sizeText(bytes) {
+  if (bytes < 500_000) return "under 1 MB";
+  if (bytes < 999_500_000) return `about ${Math.round(bytes / 1e6)} MB`;
+  const gb = bytes / 1e9;
+  return `about ${gb < 9.95 ? gb.toFixed(1) : Math.round(gb)} GB`;
+}
+
+/** The engine line under the filters, {text, switchTo, switchText}: where it will run and why, and the one switch the user has. */
+export function engineText(choice, entry) {
+  const reads = `reads ${sizeText(choice.bytes)}`;
+  if (choice.engine === "browser") {
+    return { text: `Your browser · ${reads}${choice.forced ? " (your choice)" : ""}`, switchTo: "athena", switchText: "use Athena" };
+  }
+  const why = choice.forced ? "your choice" : entry?.engine_note === "athena" ? "this question is too heavy for the browser" : `${reads}, too much for the browser`;
+  return { text: `Athena · ${why}`, switchTo: "browser", switchText: "use your browser" };
+}
+
+// ---- Open in SQL mode ----------------------------------------------------------------------------------------------------
+
+/** Hands `sql` to SQL mode and goes there: SQL mode's own `ctx.openInSql(sql)` once there is one; until then the SQL is kept in
+ *  `ctx.pendingSql` for it and the address goes to #sql. */
+export function openInSql(ctx, sql) {
+  if (typeof ctx.openInSql === "function") {
+    ctx.openInSql(sql);
+    return;
+  }
+  ctx.pendingSql = sql;
+  ctx.navigate("#sql");
+}
+
+// ---- the screens ---------------------------------------------------------------------------------------------------------
+
+/** The list of questions in `rail`: the All questions link, then each group with its questions (a link and an ⓘ button each). */
+function buildRail(doc, rail, groups, currentId, onAllPage) {
+  const all = el(doc, "a", { className: "all", href: ALL_QUESTIONS_HASH }, el(doc, "span", {}, "☰ "), "All questions");
+  all.firstChild.setAttribute("aria-hidden", "true");
+  if (onAllPage) all.setAttribute("aria-current", "page");
+  const nodes = [all];
+  for (const { group, items } of groups) {
+    nodes.push(el(doc, "div", { className: "grp" }, group));
+    for (const item of items) {
+      const link = el(doc, "a", { className: "ql", href: `#guided/${item.id}` }, railLabel(item));
+      const info = el(doc, "button", { type: "button", className: "i", title: "Details" }, "ⓘ");
+      info.setAttribute("aria-label", `Details of ${questionNumber(item.title)}`);
+      const row = el(doc, "div", { className: item.id === currentId ? "q on" : "q" }, link, info);
+      row.dataset.qid = item.id;
+      if (item.id === currentId) link.setAttribute("aria-current", "page");
+      nodes.push(row);
+    }
+  }
+  rail.replaceChildren(...nodes);
+}
+
+/** A button that opens and closes `content` under it: "Label ▸" closed, "Label ▾" open. */
+function disclosure(doc, label, content) {
+  const button = el(doc, "button", { type: "button", className: "linkbtn" }, `${label} ▸`);
+  button.setAttribute("aria-expanded", "false");
+  const body = el(doc, "div", { className: "more", hidden: true }, content);
+  button.addEventListener("click", () => {
+    const opening = body.hidden;
+    body.hidden = !opening;
+    button.textContent = `${label} ${opening ? "▾" : "▸"}`;
+    button.setAttribute("aria-expanded", String(opening));
+  });
+  return { button, body };
+}
+
+/** The input or select for one field of `fieldSpecs`, holding `value`. */
+function makeControl(doc, spec, value) {
+  const control = spec.options
+    ? el(doc, "select", {}, ...spec.options.map((o) => el(doc, "option", { value: o.value }, o.label)))
+    : el(doc, "input", { type: spec.type === "text" ? "text" : spec.type });      // the type first: it decides what a value may be
+  control.id = `f-${spec.name}`;
+  if (spec.type === "date" || spec.type === "number") {
+    control.min = spec.min;
+    control.max = spec.max;
+  }
+  if (spec.step) control.step = spec.step;
+  control.value = value;
+  return control;
+}
+
+/** How long after the last change the address is brought up to date (Safari allows 100 changes of it in 30 seconds). */
+const ADDRESS_DELAY_MS = 250;
+
+const MEMORY = /memory|out of bounds/i;
+
+/** One question on screen: its title, asks and disclosures; the filters, the engine line and the SQL that will run; Run and the
+ *  results. `parsed` is what `parseHash` made of the address. */
+function mountQuestion(doc, main, ctx, parsed) {
+  const { qid } = parsed;
+  const query = ctx.library.queries.get(qid);
+  const entry = ctx.library.index.queries.find((e) => e.id === qid);
+  const model = cardModel(query, entry);
+  const world = { dates: ctx.dates, pairs: ctx.pairs, families: ctx.families };
+  const defaults = resolveDefaults(query, ctx.dates[1], ctx.dates[0]);
+  const values = { ...defaults, ...parsed.values };
+  let forced = null;                                      // "browser" or "athena" when the user has chosen
+  let current = null;                                     // {live, choice} for the filters as they are now
+  let active = null;                                      // the run in progress: {token, controller}
+  let drawn = false;                                      // results are on screen
+
+  // The question
+  const why = disclosure(doc, "Why it matters", el(doc, "p", {}, model.why));
+  const caveats = disclosure(doc, `Caveats (${model.caveats.length})`, el(doc, "ul", {}, ...model.caveats.map((c) => el(doc, "li", {}, c))));
+  const head = el(doc, "div", { className: "ghead" },
+    el(doc, "h2", { className: "gtitle" }, `${model.number} · ${model.title}`),
+    el(doc, "div", {}, model.asks, " ",
+       el(doc, "span", { className: "muted" }, why.button, " · ", caveats.button, ` · One row = ${model.row}`)),
+    why.body, caveats.body);
+  const notice = parsed.dropped.length === 0 ? [] : [el(doc, "p", { className: "notice", role: "status" },
+    `Some of what this address asked for could not be used, so the defaults are shown: ${parsed.dropped.join("; ")}.`)];
+
+  // The filters
+  const controls = new Map();
+  const fields = fieldSpecs(query, world).flatMap((spec) => {
+    const control = makeControl(doc, spec, values[spec.name]);
+    controls.set(spec.name, control);
+    control.addEventListener("input", () => {
+      values[spec.name] = control.value;
+      changed();
+    });
+    return [el(doc, "label", { htmlFor: control.id }, spec.label), control];
+  });
+  const run = el(doc, "button", { type: "submit", className: "primary" }, "Run");
+  const reset = el(doc, "button", { type: "button" }, "Reset");
+  const cancel = el(doc, "button", { type: "button", hidden: true }, "Cancel");
+  const problem = el(doc, "p", { className: "bad", role: "alert" });
+  const dot = el(doc, "span", { className: "dot" });
+  const engineLabel = el(doc, "span");
+  const engineSwitch = el(doc, "button", { type: "button", className: "linkbtn" });
+  const engine = el(doc, "div", { className: "engine muted" }, dot, engineLabel, " ", engineSwitch);
+  const form = el(doc, "form", { className: "box gfilters" }, el(doc, "div", { className: "fields" }, ...fields),
+                  el(doc, "div", { className: "row" }, run, reset, cancel), problem, engine);
+
+  // The SQL
+  const sqlBox = el(doc, "pre", { className: "sql", tabIndex: 0 });
+  sqlBox.setAttribute("aria-label", "SQL that will run");
+  const copy = el(doc, "button", { type: "button" }, "Copy");
+  const toSql = el(doc, "button", { type: "button" }, "Open in SQL mode");
+  const sqlSection = el(doc, "div", { className: "box gsql" },
+    el(doc, "div", { className: "row" }, el(doc, "b", {}, "SQL that will run"), el(doc, "span", { className: "grow" }), copy, toSql), sqlBox);
+
+  // The run
+  const status = el(doc, "p", { className: "muted gstatus", role: "status" });
+  const results = el(doc, "div", { className: "gresults" });
+  main.replaceChildren(...notice, head, el(doc, "div", { className: "gcols" }, form, sqlSection), status, results);
+
+  const setStatus = (text, bad = false) => {
+    status.textContent = text;
+    status.className = bad ? "bad gstatus" : "muted gstatus";
+  };
+
+  /** Shows the SQL, the engine line and the error for the filters as they are. */
+  function update() {
+    const live = liveSql(query, values, world);
+    problem.textContent = live.error ?? "";
+    run.disabled = live.error !== null;
+    toSql.disabled = copy.disabled = live.error !== null;
+    if (live.error !== null) {
+      current = null;
+      sqlBox.replaceChildren(el(doc, "span", { className: "muted" }, "The SQL appears when every filter can be used."));
+      engineLabel.textContent = "Choose valid filters to see where it will run.";
+      engineSwitch.hidden = true;
+      return;
+    }
+    const choice = engineChoice({ manifest: ctx.manifest, query, entry, sql: live.sql, values, forced });
+    forced = choice.forced;
+    current = { live, choice };
+    const labels = new Map(query.params.map((p) => [p.name, p.label]));
+    sqlBox.replaceChildren(...live.segments.map((s) => (s.param === null ? doc.createTextNode(s.text) : el(doc, "mark", { title: labels.get(s.param) }, s.text))));
+    const info = engineText(choice, entry);
+    engineLabel.textContent = info.text;
+    engineSwitch.textContent = info.switchText;
+    engineSwitch.hidden = false;
+    engineSwitch.onclick = () => {
+      forced = info.switchTo;
+      changed(false);
+    };
+  }
+
+  let addressTimer = null;
+  const hereHash = () => location.hash.replace(/\?.*$/, "");
+  const updateAddress = () => {
+    clearTimeout(addressTimer);
+    addressTimer = null;
+    if (hereHash() === `#guided/${qid}`) ctx.navigate(hashFor(qid, values, defaults), { replace: true });   // not if the page has moved on
+  };
+  function changed(touchedFilters = true) {
+    update();
+    if (drawn) {
+      results.classList.add("stale");
+      if (active === null) setStatus("The filters changed since this result: Run again to update it.");
+    }
+    if (touchedFilters) {
+      clearTimeout(addressTimer);
+      addressTimer = setTimeout(updateAddress, ADDRESS_DELAY_MS);
+    }
+  }
+
+  const showButtons = () => { cancel.hidden = active === null; };
+
+  async function start() {
+    if (current === null) return;
+    updateAddress();
+    active?.controller.abort();                           // a new Run replaces the one still going
+    const { live, choice } = current;
+    const controller = new AbortController();
+    const token = ctx.runner.next();
+    active = { token, controller };
+    const stale = () => !ctx.runner.isCurrent(token);     // the user has moved on: another run, another question, another mode
+    const guard = () => { if (stale()) controller.abort(); };
+    window.addEventListener("hashchange", guard);        // runs after the page's own listener, which has taken a new token
+    results.classList.add("stale");
+    showButtons();
+    try {
+      let result;
+      if (choice.engine === "athena") {
+        setStatus("Starting on Athena…");
+        result = await runAthena(live.sql, {
+          fetch: ctx.fetch, signal: controller.signal,
+          onState: (state) => { guard(); if (!stale()) setStatus(`Athena: ${state.toLowerCase()}…`); },
+        });
+      } else {
+        setStatus("Running in your browser…");
+        await ctx.browser.ensureViews(ctx.manifest, choice.tables, choice.from, choice.to);
+        if (stale()) return;
+        result = await ctx.browser.run(live.sql);
+      }
+      if (stale()) return;
+      setStatus("");
+      results.classList.remove("stale");
+      renderResults(results, result);
+      drawn = true;
+    } catch (e) {
+      if (stale() || controller.signal.aborted) return;
+      results.replaceChildren();
+      drawn = false;
+      const message = String(e?.message ?? e);
+      setStatus(`The query failed: ${message}` + (choice.engine === "browser" && MEMORY.test(message)
+        ? " If your browser ran out of memory, try Athena (use Athena, under the filters)." : ""), true);
+    } finally {
+      window.removeEventListener("hashchange", guard);
+      if (active?.token === token) active = null;
+      showButtons();
+    }
+  }
+
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    start();
+  });
+  cancel.addEventListener("click", () => {
+    if (active === null) return;
+    active.controller.abort();
+    ctx.runner.next();                                    // whatever the browser still gives back is dropped
+    active = null;
+    results.replaceChildren();
+    drawn = false;
+    setStatus("Cancelled.");
+    showButtons();
+  });
+  reset.addEventListener("click", () => {
+    Object.assign(values, defaults);
+    for (const [name, control] of controls) control.value = values[name];
+    forced = null;
+    changed();
+  });
+  copy.addEventListener("click", async () => {
+    if (current === null) return;
+    try {
+      await navigator.clipboard.writeText(current.live.sql);
+      copy.textContent = "Copied";
+    } catch {
+      copy.textContent = "Not copied";
+    }
+    setTimeout(() => { copy.textContent = "Copy"; }, 1500);
+  });
+  toSql.addEventListener("click", () => {
+    if (current !== null) openInSql(ctx, current.live.sql);
+  });
+
+  update();
+  ctx.navigate(hashFor(qid, parsed.values, defaults), { replace: true });             // the address says what the page shows
+}
+
+let mountedBefore = false;
+
+/** Guided mode, mounted by js/app.js into the frame: the list of questions, and the question or All questions page that the
+ *  address names. */
+export function mountGuided(root, ctx) {
+  const doc = root.ownerDocument;
+  const main = root.querySelector("#main");
+  // Opening a question shows the screen again, and the link that had the keyboard focus is gone: the title takes it.
+  const lostFocus = mountedBefore && (doc.activeElement === null || doc.activeElement === doc.body);
+  mountedBefore = true;
+  const parsed = parseHash(location.hash, ctx.library, ctx.dates, ctx.pairs, ctx.families);
+  const onAllPage = parsed.page === "all";
+  buildRail(doc, root.querySelector("#rail"), groupQueries(ctx.library.index), onAllPage ? null : parsed.qid, onAllPage);
+  const details = mountDetails(root, ctx);
+  if (onAllPage) renderAllQuestions(main, ctx, details);
+  else mountQuestion(doc, main, ctx, parsed);
+  const title = main.querySelector("h2");
+  if (lostFocus && title) {
+    title.tabIndex = -1;
+    title.focus({ preventScroll: true });
+  }
+}

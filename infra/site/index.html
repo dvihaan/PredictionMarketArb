@@ -6,10 +6,10 @@
 <title>Prediction Market Research</title>
 <style>
   :root { color-scheme: light dark; --bg: #f6f7f9; --card: #fff; --fg: #1d2330; --muted: #5d6675; --accent: #2b62d9;
-          --line: #d9dde4; --bad: #b42318; --code: #eef1f5; --rail: #f3f5f8; --sel: #dfe8fb; }
+          --line: #d9dde4; --bad: #b42318; --code: #eef1f5; --rail: #f3f5f8; --sel: #dfe8fb; --mark: #ffe9a8; --ok: #2f9e44; }
   @media (prefers-color-scheme: dark) {
     :root { --bg: #14171c; --card: #1d2129; --fg: #e6e9ef; --muted: #9aa3b2; --accent: #7aa2ff; --line: #2e3440;
-            --bad: #ff8a80; --code: #262b35; --rail: #191d24; --sel: #24324f; } }
+            --bad: #ff8a80; --code: #262b35; --rail: #191d24; --sel: #24324f; --mark: #6b5a1e; --ok: #4cc26a; } }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
 
@@ -26,12 +26,13 @@
   #frame { display: grid; grid-template-columns: 220px minmax(0, 1fr) auto; min-height: calc(100vh - 50px); }
   #rail { background: var(--rail); border-right: 1px solid var(--line); padding: 8px 0; min-width: 0; }
   #main { padding: 12px 16px; min-width: 0; }
-  #panel { width: 340px; background: var(--card); border-left: 1px solid var(--line); padding: 12px 16px; min-width: 0; }
-  #panel[hidden] { display: none; }
+  #panel { width: 340px; background: var(--card); border-left: 1px solid var(--line); padding: 12px 16px; min-width: 0;
+           align-self: start; position: sticky; top: 0; max-height: 100vh; overflow: auto; }
+  [hidden] { display: none !important; }
   @media (max-width: 800px) {
     #frame { grid-template-columns: minmax(0, 1fr); }
     #rail { border-right: 0; border-bottom: 1px solid var(--line); }
-    #panel { width: auto; border-left: 0; border-top: 1px solid var(--line); }
+    #panel { width: auto; border-left: 0; border-top: 1px solid var(--line); position: static; max-height: none; }
   }
 
   /* Shared by the modes */
@@ -67,6 +68,59 @@
   .results th.n, .results td.n { text-align: right; }
   .results-more { display: flex; gap: 10px; align-items: center; margin: 8px 0; }
   code { background: var(--code); padding: 1px 5px; border-radius: 4px; font-size: 12.5px; }
+
+  /* Guided mode (js/guided.js): the question list in #rail, the question and its filters, the SQL that will run and the engine
+     line in #main. */
+  .row .grow { flex: 1; }
+  .linkbtn { padding: 0; border: 0; border-radius: 0; background: none; color: var(--accent); }
+  .linkbtn:hover { text-decoration: underline; }
+  #rail a.all { display: block; margin: 4px 12px 6px; color: var(--accent); text-decoration: none; }
+  #rail a.all:hover, #rail a.all[aria-current="page"] { text-decoration: underline; }
+  #rail .grp { font-size: 11px; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); padding: 8px 12px 2px; }
+  #rail .q { display: flex; align-items: center; border-left: 3px solid transparent; }
+  #rail .q:hover, #rail .q:focus-within { background: var(--sel); }
+  #rail .q.on { background: var(--sel); border-left-color: var(--accent); font-weight: 600; }
+  #rail .q a.ql { flex: 1; min-width: 0; padding: 3px 4px 3px 9px; color: inherit; text-decoration: none; white-space: nowrap;
+                  overflow: hidden; text-overflow: ellipsis; }
+  #rail .q button.i { flex: none; width: 20px; height: 20px; margin: 0 8px 0 2px; padding: 0; border: 0; border-radius: 50%;
+                      background: none; color: var(--muted); font-size: 14px; line-height: 1; }
+  #rail .q button.i:hover { color: var(--accent); }
+  .ghead { margin-bottom: 10px; }
+  .gtitle { font-size: 16px; margin: 0 0 2px; }
+  .more { margin: 6px 0; padding: 6px 12px; border-left: 3px solid var(--accent); background: var(--rail); }
+  .more p { margin: 0; }
+  .more ul { margin: 0; padding-left: 18px; }
+  .more li { margin-bottom: 3px; }
+  .notice { margin: 0 0 10px; padding: 6px 12px; border-left: 3px solid var(--accent); background: var(--sel); }
+  .box { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; min-width: 0; }
+  .gcols { display: grid; grid-template-columns: minmax(230px, 290px) minmax(0, 1fr); gap: 10px; align-items: start; }
+  @media (max-width: 800px) { .gcols { grid-template-columns: minmax(0, 1fr); } }
+  .fields { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 8px; align-items: center; margin-bottom: 8px; }
+  .fields input, .fields select { width: 100%; min-width: 0; padding: 3px 6px; }
+  .gfilters p.bad { margin: 6px 0 0; }
+  .engine { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+  .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
+  pre.sql { margin: 6px 0 0; padding: 6px 8px; background: var(--code); border-radius: 4px; overflow: auto; max-height: 320px;
+            font: 12px/1.4 ui-monospace, Menlo, Consolas, monospace; white-space: pre; }
+  pre.sql mark { background: var(--mark); color: inherit; border-radius: 2px; }
+  .gstatus { margin: 10px 0; }
+  .gresults.stale { opacity: .55; }
+
+  /* Question details (js/details.js): the card, the pinned panel and the All questions page */
+  .qhover { position: fixed; z-index: 20; width: 360px; max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); overflow: auto;
+            background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px;
+            box-shadow: 0 6px 22px rgba(20, 30, 50, .22); font-weight: 400; }
+  .qcard h4, .qpanel h4 { margin: 0 0 4px; font-size: 13px; }
+  .qcard .lab, .qpanel .lab { font-size: 11px; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); margin-top: 8px; }
+  .claim { display: inline-block; background: var(--sel); border-radius: 10px; padding: 0 8px; margin-top: 6px; }
+  .acts { display: flex; gap: 8px; margin-top: 10px; }
+  .qpanel .head { display: flex; align-items: flex-start; gap: 8px; }
+  .qpanel .head h4 { flex: 1; }
+  .qpanel button.close { padding: 0 6px; border: 0; color: var(--muted); }
+  .qpanel ul { margin: 2px 0 0; padding-left: 18px; }
+  .qpanel li { margin-bottom: 3px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px; margin-bottom: 14px; }
+  .cards .qcard { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; min-width: 0; }
 </style>
 </head>
 <body>

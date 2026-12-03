@@ -20,6 +20,7 @@
 
 import { dataDates, dataSummary, viewPlan } from "./data.js";
 import { Browser, Runner } from "./engines.js";
+import { mountGuided } from "./guided.js";
 import { loadLibrary } from "./library.js";
 
 const $ = (id) => document.getElementById(id);
@@ -84,9 +85,8 @@ function placeholder(what) {
   };
 }
 
-// Each later step replaces its placeholder with the real mode: guided mode (question list, filters, live SQL, results) and
-// SQL mode (tables panel, editor, results).
-const MODES = { guided: placeholder("Guided mode"), sql: placeholder("SQL mode") };
+// Guided mode is js/guided.js; a later step replaces the SQL placeholder with SQL mode (tables panel, editor, results).
+const MODES = { guided: mountGuided, sql: placeholder("SQL mode") };
 
 /** The mode an address names; Guided when it names none. */
 function modeOf(hash) {
