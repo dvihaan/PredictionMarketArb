@@ -13,8 +13,10 @@ scale, true/false are lower case) and in order, since every query fixes its orde
 
 Prints one line per query, `q01_gap_overview  OK  57 rows  4.1 MB` or `q03_opportunities  DIFF 3 of 57 rows` followed
 by the first three differences (row numbers count from 1), and last the megabytes Athena scanned and what that costs at
-$5 per TB. A query that fails in either engine, or cannot be filled, is an ERROR line and the check goes on. Exit code
-0 when every query matches, 1 when any does not, 2 when the check cannot start.
+$5 per TB. A match with no rows at all reads `OK  0 rows (empty in both)`: it agrees but proves little. A query that
+fails in either engine, or cannot be filled, is an ERROR line and the check goes on. An Athena query still unfinished
+after 10 minutes, or one the run is interrupted (Ctrl-C) during, is stopped so that it stops scanning. Exit code 0 when
+every query matches, 1 when any does not, 2 when the check cannot start (130 when interrupted).
 
 The workgroup, database and (without --source) the data bucket come from the stack's outputs (AthenaWorkGroupName,
 GlueDatabaseName, DataBucketName) with the usual AWS credentials; none of them is ever printed, and error messages
@@ -44,6 +46,8 @@ CELL_WIDTH = 60                             # longest cell written in a differen
 PAGE = 1000                                 # rows per get_query_results call (Athena's limit)
 ACCOUNT_ID = re.compile(r"(?<![0-9])[0-9]{12}(?![0-9])")
 S3_ADDRESS = re.compile(r"s3://\S+")
+SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://([^/]*)")      # a web or s3 address; its group is the host or bucket
+MAX_WAIT_S = 600                            # an Athena query unfinished after this long is stopped
 
 
 class AthenaError(RuntimeError):
@@ -79,18 +83,38 @@ def compare(duck, athena):
 
 # ---- Athena ----------------------------------------------------------------------------------------------------
 
-def athena_rows(client, sql, database, workgroup, poll_s=1.0, sleep=time.sleep):
+def _stop(client, qid):
+    """Ask Athena to stop a query (it keeps scanning, and being billed, otherwise); a failure to do so is ignored so
+    that it cannot hide the reason the query is being stopped."""
+    try:
+        client.stop_query_execution(QueryExecutionId=qid)
+    except Exception:
+        pass
+
+
+def athena_rows(client, sql, database, workgroup, poll_s=1.0, sleep=time.sleep, max_wait_s=MAX_WAIT_S,
+                clock=time.monotonic):
     """(columns, rows, bytes scanned) of `sql` run in Athena through boto3's `client`, rows and columns as text (a
-    NULL is ""). Waits for the query, follows NextToken through the pages and drops the header row of the first one.
-    AthenaError, with Athena's reason, when the query FAILED or was CANCELLED."""
+    NULL is ""). Waits for the query (checking every `poll_s` seconds, `sleep` and `clock` being injectable), follows
+    NextToken through the pages and drops the header row of the first one. AthenaError, with Athena's reason, when
+    the query FAILED or was CANCELLED. A query still unfinished after `max_wait_s` seconds is stopped with
+    stop_query_execution and raises AthenaError; an interruption (Ctrl-C) while waiting also stops the query and is
+    then re-raised."""
     qid = client.start_query_execution(QueryString=sql, QueryExecutionContext={"Database": database},
                                        WorkGroup=workgroup)["QueryExecutionId"]
-    while True:
-        execution = client.get_query_execution(QueryExecutionId=qid)["QueryExecution"]
-        status = execution["Status"]
-        if status["State"] not in ("QUEUED", "RUNNING"):
-            break
-        sleep(poll_s)
+    deadline = clock() + max_wait_s
+    try:
+        while True:
+            execution = client.get_query_execution(QueryExecutionId=qid)["QueryExecution"]
+            status = execution["Status"]
+            if status["State"] not in ("QUEUED", "RUNNING"):
+                break
+            if clock() >= deadline:
+                raise AthenaError("Athena query %s did not finish within %g s and was stopped" % (qid, max_wait_s))
+            sleep(poll_s)
+    except (Exception, KeyboardInterrupt):
+        _stop(client, qid)
+        raise
     if status["State"] != "SUCCEEDED":
         reason = status.get("StateChangeReason")
         raise AthenaError("Athena query %s %s%s" % (qid, status["State"], ": " + reason if reason else ""))
@@ -145,7 +169,7 @@ def scrub(text, secrets):
 
 def _error_text(e, secrets):
     lines = str(e).strip().splitlines() or [""]
-    return scrub(("%s: %s" % (type(e).__name__, lines[0]))[:300], secrets)
+    return scrub("%s: %s" % (type(e).__name__, lines[0]), secrets)[:300]      # scrub first: a cut can split a secret
 
 
 def _rows_text(n):
@@ -190,6 +214,13 @@ def _date(text):
     return text
 
 
+def _source_secrets(source):
+    """What a source address gives away: itself and, for a web or s3 address, its host or bucket (a local path has
+    neither, and stays readable)."""
+    m = SCHEME.match(source)
+    return [source, m.group(1)] if m else []
+
+
 def _check_one(query, args, user_values, data, con, busiest, athena, database, workgroup, sleep):
     """(DuckDB columns, Athena columns, differences, rows in the longer result, bytes Athena scanned) of one query:
     its filled SQL run in DuckDB, then the same text in Athena."""
@@ -210,6 +241,9 @@ def _run(args, queries, user_values, athena, data, outputs, sleep, secrets):
     if outputs is None:
         outputs = stack_outputs(args.region, args.stack)
     secrets.extend(outputs.values())
+    secrets.append(os.environ.get("PMA_PASSWORD"))
+    if args.source:
+        secrets.extend(_source_secrets(args.source))
     needed = ["AthenaWorkGroupName", "GlueDatabaseName"]
     if data is None and not args.source:
         needed.append("DataBucketName")
@@ -217,9 +251,7 @@ def _run(args, queries, user_values, athena, data, outputs, sleep, secrets):
         if key not in outputs:
             raise ValueError("the stack has no output %s" % key)
     if data is None:
-        source = args.source or "s3://" + outputs["DataBucketName"]
-        secrets.extend([source, re.sub(r"^[a-z0-9]+://", "", source).split("/")[0], os.environ.get("PMA_PASSWORD")])
-        data = open_data(source, None, *NO_DAYS, None, args.region)
+        data = open_data(args.source or "s3://" + outputs["DataBucketName"], None, *NO_DAYS, None, args.region)
     if athena is None:
         import boto3
         athena = boto3.client("athena", region_name=args.region)
@@ -254,12 +286,13 @@ def _run(args, queries, user_values, athena, data, outputs, sleep, secrets):
                     print("  " + _describe(diff, columns))
             else:
                 matching += 1
-                print("%s  OK  %s  %s" % (query.id, _rows_text(total), _megabytes(scanned)))
+                print("%s  OK  %s%s  %s" % (query.id, _rows_text(total), " (empty in both)" if total == 0 else "",
+                                             _megabytes(scanned)))
     finally:
         con.close()
     print("%d of %d queries match" % (matching, len(queries)))
-    print("Athena scanned %s, about $%.4f (at $%g per TB)" % (_megabytes(scanned_total), cost_usd(scanned_total),
-                                                             DOLLARS_PER_TB))
+    print("Athena scanned %s, about $%.6f at $%g/TB, before Athena's 10 MB minimum per query"
+          % (_megabytes(scanned_total), cost_usd(scanned_total), DOLLARS_PER_TB))
     return 0 if matching == len(queries) else 1
 
 
@@ -303,6 +336,9 @@ def main(argv=None, athena=None, data=None, folder=library.QUERIES_DIR, outputs=
     secrets = []
     try:
         return _run(args, queries, user_values, athena, data, outputs, sleep, secrets)
+    except KeyboardInterrupt:                   # the running Athena query has been stopped by athena_rows
+        print("interrupted", file=sys.stderr)
+        return 130
     except Exception as e:                      # nothing could be checked; say why without leaking the stack's names
         print("error: %s" % _error_text(e, secrets), file=sys.stderr)
         return 2

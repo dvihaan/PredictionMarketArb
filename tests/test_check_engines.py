@@ -123,6 +123,7 @@ class FakeAthena:
         library.views(self.con, data, *library.data_dates(data))
         self.page_size, self.mutate, self.fail, self.scanned = page_size, mutate, fail, scanned
         self.started = []                      # (sql, database, workgroup) of each start_query_execution
+        self.stopped = []                      # ids given to stop_query_execution
         self.results = {}
         self.polls = {}
 
@@ -140,6 +141,9 @@ class FakeAthena:
                 self.mutate(columns, rows)
             self.results[qid] = (columns, rows)
         return {"QueryExecutionId": qid}
+
+    def stop_query_execution(self, QueryExecutionId):
+        self.stopped.append(QueryExecutionId)
 
     def get_query_execution(self, QueryExecutionId):
         polls = self.polls[QueryExecutionId] = self.polls.get(QueryExecutionId, 0) + 1
@@ -204,8 +208,8 @@ def result_page(rows, header=None, token=None):
 class ScriptedClient:
     """A client whose answers are given up front; calls are recorded."""
 
-    def __init__(self, states, pages, scanned=1234):
-        self.states, self.pages, self.scanned = list(states), list(pages), scanned
+    def __init__(self, states, pages, scanned=1234, stop_error=None):
+        self.states, self.pages, self.scanned, self.stop_error = list(states), list(pages), scanned, stop_error
         self.calls = []
 
     def start_query_execution(self, **kwargs):
@@ -223,6 +227,24 @@ class ScriptedClient:
     def get_query_results(self, **kwargs):
         self.calls.append(("results", kwargs))
         return self.pages.pop(0)
+
+    def stop_query_execution(self, QueryExecutionId):
+        self.calls.append(("stop", QueryExecutionId))
+        if self.stop_error:
+            raise self.stop_error
+
+
+class FakeClock:
+    """A clock that only moves when its sleep is called."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def __call__(self):
+        return self.now
 
 
 class AthenaRowsTest(unittest.TestCase):
@@ -245,6 +267,7 @@ class AthenaRowsTest(unittest.TestCase):
         self.assertNotIn("NextToken", results[0])
         self.assertEqual(results[1]["NextToken"], "t1")
         self.assertTrue(all(kw["QueryExecutionId"] == "qid-1" for kw in results))
+        self.assertFalse(any(name == "stop" for name, _ in client.calls))          # a finished query is not stopped
 
     def test_no_rows_is_just_the_header(self):
         client = ScriptedClient([("SUCCEEDED",)], [result_page([], header=["name", "n"])])
@@ -262,12 +285,57 @@ class AthenaRowsTest(unittest.TestCase):
                 self.assertIn(state, str(ctx.exception))
                 self.assertIn("qid-1", str(ctx.exception))
                 self.assertFalse(any(name == "results" for name, _ in client.calls))
+                self.assertFalse(any(name == "stop" for name, _ in client.calls))
 
     def test_failure_without_a_reason(self):
         client = ScriptedClient([("FAILED",)], [])
         with self.assertRaises(AthenaError) as ctx:
             athena_rows(client, "SELECT x", "db", "wg", sleep=lambda s: None)
         self.assertIn("FAILED", str(ctx.exception))
+
+
+    def test_a_query_that_never_finishes_is_stopped(self):
+        client = ScriptedClient([("RUNNING",)] * 100, [])
+        clock = FakeClock()
+        with self.assertRaises(AthenaError) as ctx:
+            athena_rows(client, "SELECT 1", "db", "wg", poll_s=1.0, sleep=clock.sleep, max_wait_s=5, clock=clock)
+        self.assertIn("qid-1", str(ctx.exception))
+        self.assertIn("5 s", str(ctx.exception))
+        self.assertEqual([call for call in client.calls if call[0] == "stop"], [("stop", "qid-1")])
+        self.assertEqual(clock.now, 5.0)                           # it waited the maximum, not longer
+        self.assertEqual(len([call for call in client.calls if call[0] == "poll"]), 6)
+
+    def test_a_query_that_finishes_within_the_wait_is_not_stopped(self):
+        client = ScriptedClient([("RUNNING",)] * 3 + [("SUCCEEDED",)], [result_page([["1"]], header=["n"])])
+        clock = FakeClock()
+        self.assertEqual(athena_rows(client, "SELECT 1", "db", "wg", poll_s=1.0, sleep=clock.sleep, max_wait_s=5,
+                                     clock=clock)[:2], (["n"], [["1"]]))
+        self.assertFalse(any(name == "stop" for name, _ in client.calls))
+
+    def test_an_interrupted_wait_stops_the_query_and_goes_on_interrupting(self):
+        client = ScriptedClient([("RUNNING",)] * 3, [])
+
+        def interrupted(seconds):
+            raise KeyboardInterrupt
+
+        with self.assertRaises(KeyboardInterrupt):
+            athena_rows(client, "SELECT 1", "db", "wg", sleep=interrupted)
+        self.assertEqual([call for call in client.calls if call[0] == "stop"], [("stop", "qid-1")])
+
+    def test_a_stop_that_fails_does_not_hide_the_timeout(self):
+        client = ScriptedClient([("RUNNING",)] * 100, [], stop_error=RuntimeError("AccessDenied"))
+        clock = FakeClock()
+        with self.assertRaises(AthenaError) as ctx:
+            athena_rows(client, "SELECT 1", "db", "wg", sleep=clock.sleep, max_wait_s=2, clock=clock)
+        self.assertIn("did not finish", str(ctx.exception))
+        self.assertEqual(len([call for call in client.calls if call[0] == "stop"]), 1)
+
+    def test_the_default_maximum_wait_is_ten_minutes(self):
+        client = ScriptedClient([("RUNNING",)] * 1000, [])
+        clock = FakeClock()
+        with self.assertRaises(AthenaError):
+            athena_rows(client, "SELECT 1", "db", "wg", poll_s=1.0, sleep=clock.sleep, clock=clock)
+        self.assertEqual(clock.now, 600.0)
 
 
 class BusiestPairTest(unittest.TestCase):
@@ -329,11 +397,11 @@ class MainTest(unittest.TestCase):
         self.addCleanup(fake.close)
         return fake
 
-    def check(self, *argv, athena=None, outputs=OUTPUTS, data=True):
+    def check(self, *argv, athena=None, outputs=OUTPUTS, data=True, sleep=lambda s: None):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = main(list(argv), athena=athena, data=self.data if data is True else data, folder=self.folder,
-                        outputs=outputs, sleep=lambda s: None)
+                        outputs=outputs, sleep=sleep)
         return code, out.getvalue(), err.getvalue()
 
     def assertNoSecrets(self, *texts):
@@ -347,6 +415,7 @@ class MainTest(unittest.TestCase):
         self.assertEqual((code, err), (0, ""), out)
         self.assertIn("q98_rows  OK  3 rows", out)
         self.assertNotIn("DIFF", out)
+        self.assertNotIn("empty", out)
         self.assertNoSecrets(out, err)
         self.assertEqual(len(fake.started), 1)
         sql, database, workgroup = fake.started[0]
@@ -436,7 +505,15 @@ class MainTest(unittest.TestCase):
         self.assertIn("q98_rows  OK  3 rows  5.0 MB", out)
         self.assertIn("2 of 2 queries match", out)
         self.assertIn("scanned 10.0 MB", out)                      # 2 queries x 5 MB
-        self.assertIn("$0.0001", out)                              # 10 MB at $5 per TB is $0.00005
+        self.assertIn("about $0.000050 at $5/TB, before Athena's 10 MB minimum per query", out)   # 10 MB: $0.00005
+
+    def test_an_empty_result_in_both_engines_is_marked(self):
+        self.write("q96_days.sql", Q96)
+        code, out, _ = self.check("--from", DAY1, "--to", DAY3, "--set", "min_gap_c=100", athena=self.athena())
+        self.assertEqual(code, 0, out)                              # still a match
+        self.assertIn("q98_rows  OK  0 rows (empty in both)  5.0 MB", out)
+        self.assertIn("q96_days  OK  3 rows  5.0 MB", out)
+        self.assertIn("2 of 2 queries match", out)
 
     def test_cost_is_five_dollars_per_terabyte(self):
         self.assertAlmostEqual(check_engines.cost_usd(10 ** 12), 5.0)
@@ -564,6 +641,31 @@ class MainTest(unittest.TestCase):
         self.assertNoSecrets(out, err)
         self.assertNotIn("123456789012", out + err)
 
+    def test_a_secret_across_the_cut_of_a_long_error_is_still_scrubbed(self):
+        # "AthenaError: Athena query id-1 FAILED: " is 39 characters, so the secret starts at 289 and the 300-character
+        # cut falls inside it
+        for secret in ("bucket-secret-name", "db-secret-name", "123456789012", "s3://bucket-secret-name/x/y"):
+            with self.subTest(secret):
+                reason = "x" * 250 + secret + " and more text after it, long enough to be cut " + "y" * 100
+                code, out, err = self.check("--from", DAY1, "--to", DAY3, athena=self.athena(fail=reason))
+                self.assertEqual(code, 1)
+                line = out.splitlines()[0]
+                self.assertTrue(line.startswith("q98_rows  ERROR  AthenaError: "), line)
+                self.assertIn("***", line)
+                self.assertLessEqual(len(line), len("q98_rows  ERROR  ") + 300)
+                for leftover in ("bucket-s", "db-secr", "12345678", "s3://b"):
+                    self.assertNotIn(leftover, out + err)
+
+    def test_interrupt_stops_the_athena_query(self):
+        def interrupted(seconds):
+            raise KeyboardInterrupt
+
+        fake = self.athena()
+        code, out, err = self.check("--from", DAY1, "--to", DAY3, athena=fake, sleep=interrupted)
+        self.assertEqual(code, 130)
+        self.assertEqual(fake.stopped, ["id-1"])
+        self.assertIn("interrupted", err)
+
     def test_duckdb_error_is_reported_and_athena_not_asked(self):
         self.write("q95_bad.sql", Q96.replace("daily_quality d", "no_such_table d").replace("Q96", "Q95"))
         fake = self.athena()
@@ -626,6 +728,43 @@ class MainTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("error", err)
         self.assertNoSecrets(out, err)
+
+    def open_fails(self, source, message, env=None):
+        """main with --source and an open_data that raises OSError(message): (code, stdout, stderr)."""
+        with mock.patch.object(check_engines, "open_data", side_effect=OSError(message)):
+            with mock.patch.dict(os.environ, env or {}):
+                return self.check("--from", DAY1, "--to", DAY3, "--source", source, athena=self.athena(), data=None,
+                                  outputs={k: v for k, v in OUTPUTS.items() if k != "DataBucketName"})
+
+    def test_the_source_its_host_and_the_password_are_scrubbed_from_errors(self):
+        web, bucket = "https://d111secret.cloudfront.example/store", "s3://my-secret-bucket"
+        for source, message, leaked, env in [
+            (web, "GET https://d111secret.cloudfront.example/store/curated/manifest.json failed", "d111secret", None),
+            (web, "name resolution failed for d111secret.cloudfront.example", "d111secret", None),
+            (web, "401 Unauthorized, password was hunter2-secret", "hunter2-secret",
+             {"PMA_PASSWORD": "hunter2-secret"}),
+            (bucket, "no files in /home/x/.cache/pma/my-secret-bucket/curated", "my-secret-bucket", None),
+            (bucket + "/prefix", "cannot list s3://my-secret-bucket/prefix", "my-secret-bucket", None),
+        ]:
+            with self.subTest(source=source, message=message):
+                code, out, err = self.open_fails(source, message, env)
+                self.assertEqual(code, 2)
+                self.assertIn("error: OSError", err)
+                self.assertNotIn(leaked, out + err)
+
+    def test_a_local_source_is_not_scrubbed(self):
+        # a relative path like data/raw-local has no host: "data" stays readable in later errors
+        code, out, err = self.open_fails("data/raw-local", "no data in data/raw-local/curated")
+        self.assertEqual(code, 2)
+        self.assertIn("no data in data/raw-local/curated", err)
+
+    def test_the_password_is_scrubbed_when_the_data_is_given_too(self):
+        athena = self.athena(fail="rejected hunter2-secret")
+        with mock.patch.dict(os.environ, {"PMA_PASSWORD": "hunter2-secret"}):
+            code, out, err = self.check("--from", DAY1, "--to", DAY3, athena=athena)
+        self.assertEqual(code, 1)
+        self.assertIn("q98_rows  ERROR", out)
+        self.assertNotIn("hunter2-secret", out + err)
 
     def test_stack_outputs_are_read_through_cloudformation(self):
         fake_cf = mock.Mock()
