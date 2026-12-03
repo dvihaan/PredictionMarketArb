@@ -29,15 +29,24 @@
 -- param include_incomplete: choice(no, yes) | Include incomplete days | default: no
 WITH p AS (SELECT * FROM (SELECT pr.*, row_number() OVER (PARTITION BY pr.pair_id ORDER BY pr.date DESC) AS rn
                           FROM pairs pr WHERE pr.date BETWEEN {{from}} AND {{to}}) x WHERE x.rn = 1),
--- each average is the sum of value x weight over the sum of the weight where the value is known
+-- each average is the sum of value x weight over the sum of the weight where the value is known. Sums of doubles
+-- depend on the order the engine adds in (it differs between engines and can flip a rounded digit), so every
+-- sum is of exact decimals and the ratio is taken in doubles
 agg AS (
-  SELECT f.pair_id, f.model, f.maker_venue, count(*) AS fills, sum(f.size) AS contracts, sum(f.profit) AS profit_sum,
-         sum(f.quoted_edge_c * f.size)
-           / nullif(sum(CASE WHEN f.quoted_edge_c IS NOT NULL THEN f.size END), 0) AS quoted,
-         sum(f.realized_edge_c * f.size)
-           / nullif(sum(CASE WHEN f.realized_edge_c IS NOT NULL THEN f.size END), 0) AS realized,
-         sum(f.annualized_pct * f.capital)
-           / nullif(sum(CASE WHEN f.annualized_pct IS NOT NULL THEN f.capital END), 0) AS annualized
+  SELECT f.pair_id, f.model, f.maker_venue, count(*) AS fills, sum(CAST(f.size AS DECIMAL(18, 6))) AS contracts,
+         sum(CAST(f.profit AS DECIMAL(18, 6))) AS profit_sum,
+         CAST(sum(CAST(f.quoted_edge_c * f.size AS DECIMAL(18, 6))) AS DOUBLE)
+           / nullif(CAST(sum(CAST(CASE WHEN f.quoted_edge_c IS NOT NULL THEN f.size END
+                                        AS DECIMAL(18, 6))) AS DOUBLE), 0)
+           AS quoted,
+         CAST(sum(CAST(f.realized_edge_c * f.size AS DECIMAL(18, 6))) AS DOUBLE)
+           / nullif(CAST(sum(CAST(CASE WHEN f.realized_edge_c IS NOT NULL THEN f.size END
+                                        AS DECIMAL(18, 6))) AS DOUBLE), 0)
+           AS realized,
+         CAST(sum(CAST(f.annualized_pct * f.capital AS DECIMAL(18, 6))) AS DOUBLE)
+           / nullif(CAST(sum(CAST(CASE WHEN f.annualized_pct IS NOT NULL THEN f.capital END
+                                        AS DECIMAL(18, 6))) AS DOUBLE), 0)
+           AS annualized
   FROM maker_fills_baseline f
   WHERE f.date BETWEEN {{from}} AND {{to}}
     AND ({{pair}} = 'all' OR f.pair_id = {{pair}})

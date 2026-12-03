@@ -44,30 +44,36 @@ f AS (
            bool_or(e.continues) OVER (PARTITION BY e.date, e.pair_id, e.basket, e.opportunity_id) AS part_continues
     FROM episodes e) x
   WHERE x.part_first = 1 AND NOT coalesce(x.part_continues, false))
+-- the profits are summed as exact decimals and the ratio is taken in doubles: a sum of doubles depends on the order the
+-- engine adds in, which differs between engines and can flip a rounded digit (52.01 / 118.88 is exactly 43.75)
 SELECT f.pair_id, p.kalshi_question, p.rule_status, count(*) AS opportunities,
        count(f.profit_50ms) AS known_50ms,
        CAST(round(100.0 * count(CASE WHEN f.profit_50ms > 0 THEN 1 END) / nullif(count(f.profit_50ms), 0), 1)
             AS DECIMAL(18, 1)) AS still_50ms_pct,
-       CAST(round(100.0 * sum(f.profit_50ms)
-                  / nullif(sum(CASE WHEN f.profit_50ms IS NOT NULL THEN f.start_profit END), 0), 1)
+       CAST(round(100.0 * CAST(sum(CAST(f.profit_50ms AS DECIMAL(18, 6))) AS DOUBLE)
+                  / nullif(CAST(sum(CAST(CASE WHEN f.profit_50ms IS NOT NULL THEN f.start_profit END
+                                         AS DECIMAL(18, 6))) AS DOUBLE), 0), 1)
             AS DECIMAL(18, 1)) AS profit_left_50ms_pct,
        count(f.profit_250ms) AS known_250ms,
        CAST(round(100.0 * count(CASE WHEN f.profit_250ms > 0 THEN 1 END) / nullif(count(f.profit_250ms), 0), 1)
             AS DECIMAL(18, 1)) AS still_250ms_pct,
-       CAST(round(100.0 * sum(f.profit_250ms)
-                  / nullif(sum(CASE WHEN f.profit_250ms IS NOT NULL THEN f.start_profit END), 0), 1)
+       CAST(round(100.0 * CAST(sum(CAST(f.profit_250ms AS DECIMAL(18, 6))) AS DOUBLE)
+                  / nullif(CAST(sum(CAST(CASE WHEN f.profit_250ms IS NOT NULL THEN f.start_profit END
+                                         AS DECIMAL(18, 6))) AS DOUBLE), 0), 1)
             AS DECIMAL(18, 1)) AS profit_left_250ms_pct,
        count(f.profit_1000ms) AS known_1s,
        CAST(round(100.0 * count(CASE WHEN f.profit_1000ms > 0 THEN 1 END) / nullif(count(f.profit_1000ms), 0), 1)
             AS DECIMAL(18, 1)) AS still_1s_pct,
-       CAST(round(100.0 * sum(f.profit_1000ms)
-                  / nullif(sum(CASE WHEN f.profit_1000ms IS NOT NULL THEN f.start_profit END), 0), 1)
+       CAST(round(100.0 * CAST(sum(CAST(f.profit_1000ms AS DECIMAL(18, 6))) AS DOUBLE)
+                  / nullif(CAST(sum(CAST(CASE WHEN f.profit_1000ms IS NOT NULL THEN f.start_profit END
+                                         AS DECIMAL(18, 6))) AS DOUBLE), 0), 1)
             AS DECIMAL(18, 1)) AS profit_left_1s_pct,
        count(f.profit_5000ms) AS known_5s,
        CAST(round(100.0 * count(CASE WHEN f.profit_5000ms > 0 THEN 1 END) / nullif(count(f.profit_5000ms), 0), 1)
             AS DECIMAL(18, 1)) AS still_5s_pct,
-       CAST(round(100.0 * sum(f.profit_5000ms)
-                  / nullif(sum(CASE WHEN f.profit_5000ms IS NOT NULL THEN f.start_profit END), 0), 1)
+       CAST(round(100.0 * CAST(sum(CAST(f.profit_5000ms AS DECIMAL(18, 6))) AS DOUBLE)
+                  / nullif(CAST(sum(CAST(CASE WHEN f.profit_5000ms IS NOT NULL THEN f.start_profit END
+                                         AS DECIMAL(18, 6))) AS DOUBLE), 0), 1)
             AS DECIMAL(18, 1)) AS profit_left_5s_pct
 FROM f
 LEFT JOIN p ON p.pair_id = f.pair_id

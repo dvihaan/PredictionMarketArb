@@ -47,6 +47,28 @@ def at(date, start_ms, dur_ms, pair_id="A", **changes):
     return quote(pair_id=pair_id, ts_ms=day_ms(date) + start_ms, dur_ms=dur_ms, **changes)
 
 
+def exact_sum_fills(make, edge_columns):
+    """Two fills each of the pairs T, N and D, built by `make(pair_id, size=..., **columns)`, whose sums doubles get
+    slightly wrong (floating sums depend on the order an engine adds in) so that a value at a rounding tie tips the
+    wrong way. Exact decimal sums give the answers noted here; the edge columns all hold the same values.
+
+    T: contracts 17.319 + 18.576 = 35.895 -> 35.9 (doubles: 35.89); profit 1.846 + 2.889 = 4.735 -> 4.74 (4.73)
+    N: the weights add exactly in doubles, the weighted sums do not: sizes 10 and 30 give the edge average
+       (0.15 x 10 + 2.05 x 30) / 40 = 1.575 -> 1.58 (1.57); capitals 5 and 15 give the return average
+       (1.0 x 5 + 16.4 x 15) / 20 = 12.55 -> 12.6 (12.5)
+    D: the weights do not add exactly (0.1 + 1.1), so a weight sum left in doubles is caught: the edge average is
+       (0.05 x 0.1 + 0.35 x 1.1) / 1.2 = 0.325 -> 0.33 (0.32), the return average (1.0 x 0.1 + 4.0 x 1.1) / 1.2 =
+       3.75 -> 3.8 (3.7)"""
+    def edges(*values):
+        return [{c: v for c in edge_columns} for v in values]
+    t = [make("T", size=17.319, profit=1.846), make("T", size=18.576, profit=2.889)]
+    n = [make("N", size=size, capital=capital, annualized_pct=annualized, **edge)
+         for size, capital, annualized, edge in zip((10.0, 30.0), (5.0, 15.0), (1.0, 16.4), edges(0.15, 2.05))]
+    d = [make("D", size=size, capital=capital, annualized_pct=annualized, **edge)
+         for size, capital, annualized, edge in zip((0.1, 1.1), (0.1, 1.1), (1.0, 4.0), edges(0.05, 0.35))]
+    return t + n + d
+
+
 class MakerCase(unittest.TestCase):
     """A store folder with daily_quality for two complete days (so the dates are known), and `rows()`."""
 
@@ -296,6 +318,17 @@ class MakerFillsTest(MakerCase):
         self.assertEqual(summary[0][5], 16.02)
         self.assertAlmostEqual(summary[0][5], sum(r[9] for r in fills), places=2)
 
+    def test_q07b_sums_are_exact(self):
+        self.fx.add("pairs", D20, [pair(pair_id=p) for p in "TND"])
+        self.fx.add("maker_fills_live", D20, exact_sum_fills(
+            live, ("quoted_edge_c", "realized_edge_c", "markout_0s_c", "markout_1s_c", "markout_10s_c",
+                   "markout_60s_c")))
+        got = {r[0]: r[4:] for r in self.q07b(**self.DAY)}
+        # fills, contracts, quoted, realized, profit, annualized, markouts at 0, 1, 10 and 60 s
+        self.assertEqual(got["T"], (2, 35.9, None, None, 4.74, None, None, None, None, None))
+        self.assertEqual(got["N"], (2, 40.0, 1.58, 1.58, None, 12.6, 1.58, 1.58, 1.58, 1.58))
+        self.assertEqual(got["D"], (2, 1.2, 0.33, 0.33, None, 3.8, 0.33, 0.33, 0.33, 0.33))
+
     def test_q07b_no_pairs_row_keeps_the_pair_with_empty_names(self):
         self.fx.add("pairs", D20, [pair(pair_id="A", kalshi_question="Will A?")])
         self.fx.add("maker_fills_live", D20, [live("Z", size=1.0, profit=0.1), live("A", size=1.0, profit=0.2)])
@@ -359,6 +392,16 @@ class MakerFillsTest(MakerCase):
         self.fx.add("maker_fills_baseline", D20, [fill_baseline(pair_id="A", size=0.4),
                                                   fill_baseline(pair_id="A", size=12.37)])
         self.assertEqual([r[5:7] for r in self.q07c(**self.DAY)], [(2, 12.77)])
+
+    def test_q07c_sums_are_exact(self):
+        self.fx.add("pairs", D20, [pair(pair_id=p) for p in "TND"])
+        self.fx.add("maker_fills_baseline", D20, exact_sum_fills(
+            lambda pair_id, **columns: fill_baseline(pair_id=pair_id, **columns), ("quoted_edge_c", "realized_edge_c")))
+        got = {r[0]: r[5:] for r in self.q07c(**self.DAY)}
+        # fills, contracts, quoted, realized, profit, annualized
+        self.assertEqual(got["T"], (2, 35.9, None, None, 4.74, None))
+        self.assertEqual(got["N"], (2, 40.0, 1.58, 1.58, None, 12.6))
+        self.assertEqual(got["D"], (2, 1.2, 0.33, 0.33, None, 3.8))
 
     def test_q07c_incomplete_days(self):
         self.incomplete_day(D21)
@@ -447,6 +490,15 @@ class ActivityTest(MakerCase):
                     venue="kalshi")
         # 4 * 0.25 + 4 * 0.75
         self.assertEqual([r[4:7] for r in self.q08(venue="kalshi", **self.DAY)], [(2, 8.0, 4.0)])
+
+    def test_q08_sums_are_exact(self):
+        self.fx.add("pairs", D20, [pair(pair_id="A", kalshi_ticker="KA")])
+        self.fx.add("trades", D20, [trade("KA", "buy_yes", 0.12, 17.319, "t1"),
+                                    trade("KA", "sell_yes", 0.78, 18.576, "t2")], venue="kalshi")
+        # floating sums depend on the order an engine adds in; each of these is a tie that doubles tip the wrong way:
+        # 17.319 + 18.576 = 35.895 -> 35.9 (doubles: 35.89); 17.319 x 0.12 + 18.576 x (1 - 0.78) = 2.07828 + 4.08672 =
+        # 6.165 -> 6.17 (6.16)
+        self.assertEqual([r[4:7] for r in self.q08(venue="kalshi", **self.DAY)], [(2, 35.9, 6.17)])
 
     def test_q08_trades_match_that_days_ticker_and_token(self):
         self.fx.add("pairs", D19, [pair(pair_id="A", kalshi_question="Old?", kalshi_ticker="K1", poly_yes_token="Y1")])

@@ -387,6 +387,13 @@ class Q03Test(EpisodeCase):
         got = self.both_orders(rows, lambda: {r[2]: r[17] for r in self.q3()})
         self.assertEqual(got, {"B": "closed", "C": "edge_gone"})
 
+    def test_the_duration_is_an_exact_sum(self):
+        # floating sums depend on the order an engine adds in: 1.3 + 4.85 is 6.1499999999999995 in doubles, which
+        # rounds down to 6.1, but the durations total exactly 6.15 s, which is 6.2
+        self.put(ep("2026-11-20 10:00:00", 1.3), ep("2026-11-20 10:00:00", 4.85))
+        row, = self.q3()
+        self.assertEqual((row[6], row[7]), (6.2, 2))
+
     def test_lint_clean(self):
         self.assertEqual(lint(load("q03")), [])
 
@@ -478,6 +485,23 @@ class Q04Test(EpisodeCase):
         self.assertEqual(got["A3"][13:16], (1, 100.0, 30.0))
         self.assertEqual(got["A4"][4:7], (1, 100.0, 20.0))
         self.assertEqual(got["A5"][10:13], (1, 100.0, 80.0))
+
+    def test_profit_left_is_a_ratio_of_exact_sums(self):
+        # profit left = 100 x (sum of the profits at the delay) / (sum of the start profits), each rounded to 0.1 at a
+        # tie, such as 100 x 1.55 / 4.0 = 38.75 -> 38.8. Doubles add some of these sums slightly wrong (floating sums
+        # depend on the order an engine adds in), which tips the tie down (38.7). Each pair has two opportunities: in N
+        # the start profits add exactly in doubles and the profits at the delay do not, in D the other way round, so a
+        # sum left in doubles is caught whichever of the two it is. Each delay has its own profits.
+        def pair_of(pair_id, starts, delayed):
+            return [ep("2026-11-20 %02d:00:00" % (10 + i), 30, pair_id=pair_id, start_profit=starts[i],
+                       profit_50ms=delayed[0][i], profit_250ms=delayed[1][i], profit_1000ms=delayed[2][i],
+                       profit_5000ms=delayed[3][i]) for i in range(2)]
+        self.put(pair_of("N", (0.25, 3.75), [(0.15, 1.4), (0.05, 2.3), (0.3, 2.15), (0.55, 2.8)]),
+                 pair_of("D", (0.2, 2.2), [(0.2, 0.25), (0.15, 0.6), (0.1, 0.95), (0.05, 1.3)]))
+        by_pair = {r[0]: r for r in self.q4()}
+        left = lambda pair_id: [by_pair[pair_id][i] for i in (6, 9, 12, 15)]       # noqa: E731
+        self.assertEqual(left("N"), [38.8, 58.8, 61.3, 83.8])        # 1.55, 2.35, 2.45, 3.35 of 4.0
+        self.assertEqual(left("D"), [18.8, 31.3, 43.8, 56.3])        # 0.45, 0.75, 1.05, 1.35 of 2.4
 
     def test_lint_clean(self):
         self.assertEqual(lint(load("q04")), [])

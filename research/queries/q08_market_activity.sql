@@ -35,10 +35,12 @@ tm AS (
   FROM trades t
   JOIN pairs pr ON pr.date = t.date AND pr.date BETWEEN {{from}} AND {{to}} AND pr.poly_yes_token = t.market
   WHERE t.date BETWEEN {{from}} AND {{to}} AND t.venue = 'poly'),
+-- contracts and dollars are summed as exact decimals: a sum of doubles depends on the order the engine adds in, which
+-- differs between engines and can flip a rounded digit
 tr AS (
-  SELECT m.date, m.pair_id, m.venue, count(*) AS trades, sum(m.size) AS contracts,
-         sum(m.size * CASE WHEN m.taker = 'buy_yes' THEN m.yes_price
-                           WHEN m.taker = 'sell_yes' THEN 1 - m.yes_price END) AS dollars
+  SELECT m.date, m.pair_id, m.venue, count(*) AS trades, sum(CAST(m.size AS DECIMAL(18, 6))) AS contracts,
+         sum(CAST(m.size * CASE WHEN m.taker = 'buy_yes' THEN m.yes_price
+                                WHEN m.taker = 'sell_yes' THEN 1 - m.yes_price END AS DECIMAL(18, 6))) AS dollars
   FROM tm m
   WHERE ({{pair}} = 'all' OR m.pair_id = {{pair}})
     AND ({{venue}} = 'all' OR m.venue = {{venue}})
