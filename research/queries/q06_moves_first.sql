@@ -56,19 +56,21 @@ mv AS (
                     WHEN m.changed_venue = 'poly' THEN m.p_mid - m.p_prev END AS d
         FROM m) c),
 -- for each row: the first move of each venue and direction strictly after it (rows of the same millisecond are not
--- after it), the first row not covered strictly after it, and where the pair's data ends
+-- after it), the first row not covered strictly after it, and where the pair's data ends. Each "first strictly after"
+-- looks back along the time-reversed order (ORDER BY ... DESC, frame up to 1 PRECEDING) rather than forward from
+-- 1 FOLLOWING: the same rows, but Athena recomputes a frame whose start moves with each row, which is quadratic per partition.
 f AS (
   SELECT mv.pair_id, mv.ts_ms, mv.venue, mv.dir,
          min(CASE WHEN mv.venue = 'kalshi' AND mv.dir = 1 THEN mv.ts_ms END)
-           OVER (PARTITION BY mv.pair_id ORDER BY mv.ts_ms RANGE BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING) AS k_up,
+           OVER (PARTITION BY mv.pair_id ORDER BY mv.ts_ms DESC RANGE BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS k_up,
          min(CASE WHEN mv.venue = 'kalshi' AND mv.dir = -1 THEN mv.ts_ms END)
-           OVER (PARTITION BY mv.pair_id ORDER BY mv.ts_ms RANGE BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING) AS k_down,
+           OVER (PARTITION BY mv.pair_id ORDER BY mv.ts_ms DESC RANGE BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS k_down,
          min(CASE WHEN mv.venue = 'poly' AND mv.dir = 1 THEN mv.ts_ms END)
-           OVER (PARTITION BY mv.pair_id ORDER BY mv.ts_ms RANGE BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING) AS p_up,
+           OVER (PARTITION BY mv.pair_id ORDER BY mv.ts_ms DESC RANGE BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS p_up,
          min(CASE WHEN mv.venue = 'poly' AND mv.dir = -1 THEN mv.ts_ms END)
-           OVER (PARTITION BY mv.pair_id ORDER BY mv.ts_ms RANGE BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING) AS p_down,
+           OVER (PARTITION BY mv.pair_id ORDER BY mv.ts_ms DESC RANGE BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS p_down,
          min(CASE WHEN NOT mv.covered THEN mv.ts_ms END)
-           OVER (PARTITION BY mv.pair_id ORDER BY mv.ts_ms RANGE BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING) AS next_hole,
+           OVER (PARTITION BY mv.pair_id ORDER BY mv.ts_ms DESC RANGE BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS next_hole,
          max(mv.ts_ms + mv.dur_ms) OVER (PARTITION BY mv.pair_id) AS data_end
   FROM mv),
 -- the moves, each with the other venue's first move the same way after it (empty for none)

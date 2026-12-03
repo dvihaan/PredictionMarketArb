@@ -543,6 +543,31 @@ class ViewsLintTest(unittest.TestCase):
             with self.subTest(word):
                 self.assertOneProblem(self.lint_variant(old, new), word)
 
+    def test_lint_window_frames_start_at_unbounded_preceding(self):
+        # Athena recomputes a frame whose start moves with each row (quadratic per partition), so every frame must
+        # start at UNBOUNDED PRECEDING; the "first later row" is written with ORDER BY ... DESC and a frame that ends
+        # at 1 PRECEDING instead
+        select = "count(*) AS n"
+        over = "min(q.ts_ms) OVER (PARTITION BY q.pair_id ORDER BY q.ts_ms %s) AS m"
+        for frame in ("RANGE BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING", "ROWS BETWEEN CURRENT ROW AND 2 FOLLOWING",
+                      "ROWS BETWEEN 3 PRECEDING AND CURRENT ROW", "range  between\n  1 following and unbounded following",
+                      "ROWS BETWEEN UNBOUNDED FOLLOWING AND UNBOUNDED FOLLOWING"):
+            with self.subTest(frame):
+                problems = self.lint_variant(select, select + ", " + over % frame)
+                self.assertOneProblem(problems, "UNBOUNDED PRECEDING")
+        for frame in ("ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW",
+                      "RANGE BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING", "rows between unbounded preceding and current row",
+                      "ROWS BETWEEN\n  UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING"):
+            with self.subTest(frame):
+                self.assertEqual(self.lint_variant(select, select + ", " + over % frame), [])
+        # one problem however many frames are wrong; a frame in a comment or a string does not count
+        two = select + ", " + over % "ROWS BETWEEN 1 PRECEDING AND CURRENT ROW" + ", " + over % "RANGE BETWEEN CURRENT ROW AND 1 FOLLOWING"
+        self.assertOneProblem(self.lint_variant(select, two), "UNBOUNDED PRECEDING")
+        hidden = select + ", 'ROWS BETWEEN 1 PRECEDING AND CURRENT ROW' AS label"
+        self.assertEqual(self.lint_variant(select, hidden), [])
+        commented = "-- ROWS BETWEEN 1 PRECEDING AND CURRENT ROW\nSELECT q.date AS date"
+        self.assertEqual(self.lint_variant("SELECT q.date AS date", commented), [])
+
     def test_lint_unused_param(self):
         problems = self.lint_variant("AND ({{pair}} = 'all' OR q.pair_id = {{pair}})", "")
         self.assertOneProblem(problems, "pair")
