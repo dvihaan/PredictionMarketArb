@@ -141,8 +141,9 @@ def moves(rows, min_move_c=1.0):
     venue and whose midpoint for it and the one on the previous row (whatever that row is: after a hole the first row
     has nothing to differ from) are both present and differ by at least min_move_c cents; the sign is its direction.
     A move at time t is followed within W seconds when the other venue's first move the same way strictly after t is
-    at most t + W later. Otherwise the window is known (not followed) when it ends before the first uncovered row
-    strictly after t and before the data ends (the last ts_ms + dur_ms), else unknown and counted in neither."""
+    at most t + W later. Otherwise the window is known (not followed) when it ends before the first hole strictly
+    after t (a row not covered, or marked suspect: it has no midpoint, so the other venue's move there is invisible)
+    and before the data ends (the last ts_ms + dur_ms), else unknown and counted in neither."""
     if len({r["pair_id"] for r in rows}) > 1:
         raise ValueError("moves() takes the rows of one pair")
     ordered = sorted(rows, key=lambda r: (r["ts_ms"], r["dur_ms"], r["changed_venue"] is None,
@@ -159,7 +160,7 @@ def moves(rows, min_move_c=1.0):
             found.append((row["ts_ms"], venue, 1 if now > was else -1))
     when = {(venue, sign): sorted(ts for ts, v, s in found if (v, s) == (venue, sign))
             for venue in VENUES for sign in (1, -1)}
-    holes = sorted(r["ts_ms"] for r in ordered if not r["covered"])
+    holes = sorted(r["ts_ms"] for r in ordered if not r["covered"] or r.get("suspect"))
     data_end = max((r["ts_ms"] + r["dur_ms"] for r in ordered), default=None)
 
     result = {}

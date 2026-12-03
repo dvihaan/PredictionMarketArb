@@ -56,6 +56,23 @@ def six_moves(pair_id="P"):
             mid_row(200 * SEC, 20 * SEC, 0.52, 0.49, "kalshi", pair_id=pair_id)]
 
 
+def suspect_stretch(pair_id, start_ms):
+    """Kalshi moves up at 1 s; a suspect stretch of 10 minutes starts start_ms later and hides Polymarket's follow."""
+    return [mid_row(0, SEC, 0.50, 0.50, pair_id=pair_id),
+            mid_row(SEC, start_ms, 0.52, 0.50, "kalshi", pair_id=pair_id),
+            mid_row(SEC + start_ms, 10 * MIN, 0.52, 0.52, "poly", pair_id=pair_id, suspect=True)]
+
+
+def follow_after_a_suspect_stretch(pair_id="P"):
+    """Kalshi moves up at 1 s; a suspect stretch runs from 6 s to 15 s; Polymarket's first visible move up is at 20 s
+    (the data ends at 80 s)."""
+    return [mid_row(0, SEC, 0.50, 0.50, pair_id=pair_id),
+            mid_row(SEC, 5 * SEC, 0.52, 0.50, "kalshi", pair_id=pair_id),
+            mid_row(6 * SEC, 9 * SEC, 0.52, 0.52, "poly", pair_id=pair_id, suspect=True),
+            mid_row(15 * SEC, 5 * SEC, 0.52, 0.52, pair_id=pair_id),
+            mid_row(20 * SEC, 60 * SEC, 0.52, 0.54, "poly", pair_id=pair_id)]
+
+
 def counts(result, leader):
     """A leader's counts of moves() in the order moves, known_60s, followed_1s, followed_10s, followed_60s."""
     r = result[leader]
@@ -180,6 +197,23 @@ class MovesTest(unittest.TestCase):
             known = (got["known_1s"], got["known_10s"], got["known_60s"])
             self.assertEqual(known, {"A": (0, 0, 0), "B": (1, 0, 0), "C": (1, 1, 0), "D": (1, 1, 0)}[pid], pid)
             self.assertEqual((got["moves"], got["followed_60s"]), (1, 0))
+
+    def test_a_suspect_stretch_is_a_hole_too(self):
+        for pid, start_ms in (("A", 500), ("B", 5 * SEC), ("C", 10 * SEC), ("D", 12 * SEC)):
+            # as above, but the stretch is suspect rows (with a Polymarket move hidden in it), not rows not covered
+            rows = suspect_stretch(pid, start_ms)
+            got = crosscheck.moves(rows)["kalshi"]
+            known = (got["known_1s"], got["known_10s"], got["known_60s"])
+            self.assertEqual(known, {"A": (0, 0, 0), "B": (1, 0, 0), "C": (1, 1, 0), "D": (1, 1, 0)}[pid], pid)
+            self.assertEqual((got["moves"], got["followed_60s"]), (1, 0))
+        # a follow seen after the stretch counts as followed at the time it was seen
+        got = crosscheck.moves(follow_after_a_suspect_stretch())
+        self.assertEqual([got["kalshi"][k] for k in ("moves", "known_1s", "known_10s", "known_60s", "followed_1s",
+                                                     "followed_10s", "followed_60s")], [1, 1, 0, 1, 0, 0, 1])
+
+    def test_a_suspect_flag_of_none_is_not_suspect(self):
+        rows = [dict(r, suspect=None) for r in six_moves()]
+        self.assertEqual(crosscheck.moves(rows, min_move_c=1.0), crosscheck.moves(six_moves(), min_move_c=1.0))
 
     def test_the_window_edges(self):
         # Polymarket follows Kalshi after exactly 1 s: within 1 s. The data ends at 62 s, exactly 60 s after
@@ -341,6 +375,19 @@ class CommandTest(unittest.TestCase):
         self.assertEqual({k: got[k][1] for k in got if k.startswith("q6.poly.")},
                          {"q6.poly.moves": "2", "q6.poly.known_60s": "2", "q6.poly.followed_1s_pct": "0.0",
                           "q6.poly.followed_10s_pct": "50.0", "q6.poly.followed_60s_pct": "100.0"})
+
+    def test_a_suspect_stretch_is_a_hole_in_sql_and_python_alike(self):
+        self.fx.add("pairs", D20, [pair(pair_id="S")])
+        self.fx.add("pair_quotes", D20, follow_after_a_suspect_stretch("S"))
+        self.fx.finish()
+        code, out, err = self.run_main("--date", D20, "--pair", "S")
+        got = self.measures(out)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual({k: got[k] for k in got if k.startswith("q6.kalshi.")},
+                         {"q6.kalshi.moves": ("1", "1", False), "q6.kalshi.known_60s": ("1", "1", False),
+                          "q6.kalshi.followed_1s_pct": ("0.0", "0.0", False),
+                          "q6.kalshi.followed_10s_pct": ("-", "-", False),         # the 10 s window runs into the stretch
+                          "q6.kalshi.followed_60s_pct": ("100.0", "100.0", False)})
 
     def test_the_minimum_move_goes_to_both_sides(self):
         code, out, _ = self.run_main("--date", D20, "--pair", "P", "--min-move-c", "1")

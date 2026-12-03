@@ -13,12 +13,13 @@
 --   row by at least the minimum (a 1 cent tick on one side of a book moves the midpoint by half a cent); small moves
 --   that add up are not moves. Followed within W means the other venue's first move in the same direction strictly
 --   after the move comes within W, so a move in the same millisecond is not a follow, and the other direction is not
---   either. The shares are of the moves whose window is known: a window that runs into a coverage hole or past the
---   end of the data before a follow is unknown and left out of that window's share (the count of known 60 s windows is
---   shown). The typical delay is the median (the lower one when even) over the moves followed within 60 s, each
---   counting once. All times are our receive times (the recorder is in Ohio, Polymarket's servers in London), which
---   favors Kalshi by a few tens of milliseconds. Days flagged incomplete are left out unless included (Q9 shows them).
---   Names come from the pair's latest row in the chosen dates.
+--   either. The shares are of the moves whose window is known: a window that runs into a coverage hole, a row marked
+--   suspect, or past the end of the data before a follow is unknown and left out of that window's share (the count of
+--   known 60 s windows is shown). A follow first seen after a hole or a suspect stretch counts as followed at the time it
+--   was seen, so its delay can be longer than the real one. The typical delay is the median (the lower one when even)
+--   over the moves followed within 60 s, each counting once. All times are our receive times (the recorder is in Ohio,
+--   Polymarket's servers in London), which favors Kalshi by a few tens of milliseconds. Days flagged incomplete are left
+--   out unless included (Q9 shows them). Names come from the pair's latest row in the chosen dates.
 -- engines: both
 -- param from: date | From | default: last - 6
 -- param to: date | To | default: last
@@ -30,7 +31,7 @@ WITH p AS (SELECT * FROM (SELECT pr.*, row_number() OVER (PARTITION BY pr.pair_i
 -- every row of the chosen pairs with each venue's YES midpoint, empty unless the row is covered, not suspect and has
 -- both bids of that venue
 r AS (
-  SELECT q.pair_id, q.ts_ms, q.dur_ms, q.covered, q.changed_venue,
+  SELECT q.pair_id, q.ts_ms, q.dur_ms, q.covered, q.suspect, q.changed_venue,
          CASE WHEN q.covered AND NOT q.suspect AND q.k_yes_bid IS NOT NULL AND q.k_no_bid IS NOT NULL
               THEN (q.k_yes_bid + 1 - q.k_no_bid) / 2.0 END AS k_mid,
          CASE WHEN q.covered AND NOT q.suspect AND q.p_yes_bid IS NOT NULL AND q.p_no_bid IS NOT NULL
@@ -48,15 +49,16 @@ m AS (
 -- the change of the midpoint of the venue that changed (empty when either midpoint is), and from it the move: its
 -- venue (empty for a row that is no move) and direction (1 up, -1 down). 1e-9 absorbs rounding in the prices
 mv AS (
-  SELECT c.pair_id, c.ts_ms, c.dur_ms, c.covered,
+  SELECT c.pair_id, c.ts_ms, c.dur_ms, c.covered, c.suspect,
          CASE WHEN abs(c.d) >= {{min_move_c}} / 100.0 - 1e-9 THEN c.changed_venue END AS venue,
          CASE WHEN c.d > 0 THEN 1 ELSE -1 END AS dir
-  FROM (SELECT m.pair_id, m.ts_ms, m.dur_ms, m.covered, m.changed_venue,
+  FROM (SELECT m.pair_id, m.ts_ms, m.dur_ms, m.covered, m.suspect, m.changed_venue,
                CASE WHEN m.changed_venue = 'kalshi' THEN m.k_mid - m.k_prev
                     WHEN m.changed_venue = 'poly' THEN m.p_mid - m.p_prev END AS d
         FROM m) c),
 -- for each row: the first move of each venue and direction strictly after it (rows of the same millisecond are not
--- after it), the first row not covered strictly after it, and where the pair's data ends. Each "first strictly after"
+-- after it), the first row strictly after it that is not covered or is suspect (a suspect row has no midpoint, so what
+-- the other venue does there cannot be seen: like a hole), and where the pair's data ends. Each "first strictly after"
 -- looks back along the time-reversed order (ORDER BY ... DESC, frame up to 1 PRECEDING) rather than forward from
 -- 1 FOLLOWING: the same rows, but Athena recomputes a frame whose start moves with each row, which is quadratic per partition.
 f AS (
@@ -69,7 +71,7 @@ f AS (
            OVER (PARTITION BY mv.pair_id ORDER BY mv.ts_ms DESC RANGE BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS p_up,
          min(CASE WHEN mv.venue = 'poly' AND mv.dir = -1 THEN mv.ts_ms END)
            OVER (PARTITION BY mv.pair_id ORDER BY mv.ts_ms DESC RANGE BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS p_down,
-         min(CASE WHEN NOT mv.covered THEN mv.ts_ms END)
+         min(CASE WHEN NOT mv.covered OR mv.suspect THEN mv.ts_ms END)
            OVER (PARTITION BY mv.pair_id ORDER BY mv.ts_ms DESC RANGE BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS next_hole,
          max(mv.ts_ms + mv.dur_ms) OVER (PARTITION BY mv.pair_id) AS data_end
   FROM mv),

@@ -546,6 +546,37 @@ class MovesTest(QuoteCase):
         self.assertEqual(got["D"], ("kalshi", 1, 0, 0.0, 0.0, None, None, None))
         self.assertEqual(sorted(got), ["A", "B", "C", "D"])
 
+    def test_q06_suspect_stretch_is_a_hole(self):
+        # suspect rows have no midpoint, so a move of the other venue inside a suspect stretch cannot be seen: like a
+        # hole, the stretch ends what a window knows. As in the hole test, Kalshi moves up at 1 s and the stretch
+        # starts start_ms after it and lasts to 10 minutes; its row carries Polymarket's follow, which is hidden
+        rows = []
+        for pid, start_ms in (("A", 500), ("B", 5 * SEC), ("C", 10 * SEC), ("D", 12 * SEC)):
+            rows += [mid_row(0, SEC, 0.50, 0.50, pair_id=pid),
+                     mid_row(SEC, start_ms, 0.52, 0.50, "kalshi", pair_id=pid),
+                     mid_row(SEC + start_ms, 10 * MIN, 0.52, 0.52, "poly", pair_id=pid, suspect=True)]
+        self.fx.add("pairs", D20, [pair(pair_id=pid) for pid in "ABCD"])
+        self.fx.add("pair_quotes", D20, rows)
+        got = {r[0]: r[2:] for r in self.q06(**self.DAY)}
+        # a stretch after 0.5 s: no window is known (the share of nothing is empty, not 0)
+        self.assertEqual(got["A"], ("kalshi", 1, 0, None, None, None, None, None))
+        # a stretch after 5 s: 1 s is known (not followed), 10 s and 60 s run into the stretch
+        self.assertEqual(got["B"], ("kalshi", 1, 0, 0.0, None, None, None, None))
+        # a stretch exactly 10 s after, or 12 s after: the 10 s window fits before it, 60 s does not
+        self.assertEqual(got["C"], ("kalshi", 1, 0, 0.0, 0.0, None, None, None))
+        self.assertEqual(got["D"], ("kalshi", 1, 0, 0.0, 0.0, None, None, None))
+        self.assertEqual(sorted(got), ["A", "B", "C", "D"])           # the suspect rows are no moves
+
+    def test_q06_follow_after_a_suspect_stretch_counts_when_seen(self):
+        # Kalshi moves up at 1 s; a suspect stretch runs from 6 s to 15 s; Polymarket's first visible move up is at
+        # 20 s. The window is known as far as the stretch (1 s: not followed), but a follow seen after it counts as
+        # followed at the time it was seen (19 s after), so 10 s is unknown and 60 s is followed
+        rows = [mid_row(0, SEC, 0.50, 0.50), mid_row(SEC, 5 * SEC, 0.52, 0.50, "kalshi"),
+                mid_row(6 * SEC, 9 * SEC, 0.52, 0.52, "poly", suspect=True), mid_row(15 * SEC, 5 * SEC, 0.52, 0.52),
+                mid_row(20 * SEC, 60 * SEC, 0.52, 0.54, "poly")]
+        self.assertEqual(self.only(rows), [("kalshi", 1, 1, 0.0, None, 100.0, 19_000.0, 0.0),
+                                           ("poly", 1, 1, 0.0, 0.0, 0.0, None, 100.0)])
+
     def test_q06_window_edges(self):
         # a follow exactly W after is within W. Polymarket follows Kalshi after exactly 1 s; the data ends at 62 s,
         # exactly 60 s after Polymarket's move, so its 60 s window is known
