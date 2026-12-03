@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -706,6 +707,17 @@ class ViewsLintTest(unittest.TestCase):
         code, out, _ = self.run_command("--lint", "q99")
         self.assertEqual(code, 0)
         self.assertNotIn("q98_bad", out)
+
+
+class LibraryFilesTest(unittest.TestCase):
+    def test_a_data_line_lists_every_table_the_query_reads(self):
+        # the incomplete-day filter reads daily_quality in most queries: it belongs in their `data:` line too
+        tables = library.SMALL_TABLES + library.LARGE_TABLES
+        for q in load_all():
+            with self.subTest(q.id):
+                code = library._code(q.body, True)
+                read = {t for t in tables if re.search(r"\b(?:FROM|JOIN)\s+%s\b" % t, code, re.I)}
+                self.assertEqual({t.strip() for t in q.meta["data"].split(",")}, read)
 
 
 if __name__ == "__main__":

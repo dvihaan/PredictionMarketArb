@@ -5,7 +5,7 @@
 -- why: Research says most gaps close within seconds to minutes. This tests it on our data and shows how fast a trader
 --   would need to be.
 -- row: one pair
--- data: episodes, pairs
+-- data: episodes, pairs, daily_quality
 -- caveats: Delays are measured from when our recorder saw the change. The recorder runs in Ohio, near Kalshi's
 --   servers; Polymarket's servers are in London; placing real orders would add time. The profit at a delay is the
 --   hedge walked again on the books as they stood then, over the first episode of the opportunity. Opportunities are

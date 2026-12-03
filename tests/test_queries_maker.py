@@ -137,8 +137,8 @@ class MakerFillsTest(MakerCase):
         self.assertEqual(q.title, "Q7a. Maker fills")
         self.assertEqual(load("q07b").title, "Q7b. Maker results per pair and resting venue")
         self.assertEqual(load("q07c").title, "Q7c. Vihaan's baseline maker models")
-        self.assertEqual(load("q07a").meta["data"], "maker_fills_live, pairs")
-        self.assertEqual(load("q07c").meta["data"], "maker_fills_baseline, pairs")
+        self.assertEqual(load("q07a").meta["data"], "maker_fills_live, pairs, daily_quality")
+        self.assertEqual(load("q07c").meta["data"], "maker_fills_baseline, pairs, daily_quality")
 
     # ---- Q7a ---------------------------------------------------------------------------------------------------
 
@@ -484,7 +484,7 @@ class ActivityTest(MakerCase):
         self.assertEqual(q.params[3].choices, ("all", "kalshi", "poly"))
         for key in ("asks", "why", "row", "data", "caveats", "engines"):
             self.assertTrue(q.meta.get(key), key)
-        self.assertEqual(q.meta["data"], "trades, pair_quotes, pairs")
+        self.assertEqual(q.meta["data"], "trades, pair_quotes, pairs, daily_quality")
         self.assertEqual(q.meta["engines"], "both")
 
     def test_q08_activity(self):

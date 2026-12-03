@@ -4,7 +4,7 @@
 -- why: How much money a pair could absorb. Maker fills come from other people's trades; a market that trades $50 a day
 --   can't fill $1,000 of bids.
 -- row: one pair, day and venue
--- data: trades, pair_quotes, pairs
+-- data: trades, pair_quotes, pairs, daily_quality
 -- caveats: A trade belongs to the pair whose Kalshi ticker (Kalshi trades) or Polymarket YES token (Polymarket trades)
 --   on the same day is the trade's market; trades of any other market are not shown. Dollar volume is the contracts
 --   times the price the taker paid: the YES price for a taker buying YES, one minus it for one selling YES. The spread

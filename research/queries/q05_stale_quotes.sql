@@ -2,10 +2,11 @@
 -- asks: For each pair, of the time a positive gap after fees existed, what share of it was Kalshi's best price older
 --   than N seconds while Polymarket's was not, what share the reverse, what share one or the other, and what share of
 --   the pair's covered time was marked suspect?
--- why: A gap against an old quote may be one nobody would still honor, or one venue simply not reacting yet. Many
---   apparent gaps look like this, so it separates the convincing gaps from the questionable ones.
+-- why: A gap against an old quote may be one nobody would still honor, or one venue simply not reacting yet. It
+--   separates the convincing gaps from the questionable ones, and shows how many of the apparent gaps are
+--   questionable.
 -- row: one pair
--- data: pair_quotes, pairs
+-- data: pair_quotes, pairs, daily_quality
 -- caveats: A quote that has not changed may still be good in a quiet market, and the data cannot tell whether it
 --   would have filled; only an order would. The time is Q1's counted time with a positive gap: time when the recorder
 --   was not covering a market is left out, so are rows marked suspect (a best level may be wrong) unless included, and
@@ -48,6 +49,7 @@ r AS (
 agg AS (
   SELECT r.pair_id,
          sum(CASE WHEN r.counted AND r.gap > {{min_gap_c}} THEN r.dur_ms ELSE 0 END) AS positive_ms,
+         -- no coalesce: ages are never empty on covered rows (wrap arguments that can be empty, design 5.4 rule 3)
          sum(CASE WHEN r.counted AND r.gap > {{min_gap_c}}
                   THEN greatest(0, least(r.dur_ms, 1000 * {{n_s}} - r.p_age_ms) - greatest(0, 1000 * {{n_s}} - r.k_age_ms))
                   ELSE 0 END) AS kalshi_stale_ms,

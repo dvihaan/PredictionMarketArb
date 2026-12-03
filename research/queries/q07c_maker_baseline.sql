@@ -5,7 +5,7 @@
 -- why: A baseline to compare the live maker model (Q7a, Q7b) with: the same quoting policy under his two simpler fill
 --   models, without our queue tracking and latency.
 -- row: one pair, fill model and resting venue
--- data: maker_fills_baseline, pairs
+-- data: maker_fills_baseline, pairs, daily_quality
 -- caveats: His simulation (maker.py's QuoteSim) replays four standing quotes per pair (bid YES or NO, on either venue)
 --   under two fill models: queue (a trade at the order's price fills it after the queue ahead of it, a trade below
 --   its price fills it fully) and through (only a trade below its price fills it). It keeps his rules: a 10 second

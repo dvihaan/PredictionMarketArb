@@ -7,11 +7,12 @@
 -- row: one pair
 -- data: pairs
 -- caveats: Names, family, rule status, note, fees, minimum order and resolution date come from the pair's latest row in
---   the chosen dates. The fee rates are those the analyses used: the venues' published rates from 2026-12-02; earlier
---   days used the rates in the pairs file, which could be out of date. First and last day cover every day the pair
---   was recorded, not only the chosen ones; still recorded means present on the latest day with results. The search
---   matches the pair id and both questions, in any case; a % or _ in it stands for any text or any one character.
---   The minimum order is Polymarket's, in contracts.
+--   the chosen dates. The fee rates are those the analyses used for that day: the venue's published rate, or the pairs
+--   file's where the venue publishes none. Results from 2026-11-21 on were rebuilt with the published rates on
+--   2026-12-02; earlier days used the pairs file's rates, which equal the published ones on those days. First and last
+--   day cover every day the pair was recorded, not only the chosen ones; still recorded means present on the latest
+--   day with results. The search matches the pair id and both questions, in any case; a % or _ in it stands for any
+--   text or any one character. The minimum order is Polymarket's, in contracts.
 -- engines: both
 -- param from: date | From | default: last - 6
 -- param to: date | To | default: last

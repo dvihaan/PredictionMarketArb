@@ -5,7 +5,7 @@
 -- why: Shows when gaps open: news, time of day, or right after one venue moved. Patterns here suggest explanations to
 --   test. It is also the data the later chart will draw.
 -- row: one minute (UTC) with recorded time
--- data: pair_quotes
+-- data: pair_quotes, daily_quality
 -- caveats: Best prices only. A state that lasts several minutes counts in each minute it covers, for the seconds it
 --   covers there; a minute with no recorded time (a coverage hole, or only suspect rows) is left out, not shown as "no
 --   gap". Rows marked suspect (a best level may be wrong) are left out unless included, and so are days flagged

@@ -6,7 +6,7 @@
 --   maker's bid resting on the slower venue gets hit by traders reacting to the leader's move, which is the "price
 --   moved against us after the fill" seen in the maker results.
 -- row: one pair and leading venue
--- data: pair_quotes, pairs
+-- data: pair_quotes, pairs, daily_quality
 -- caveats: A venue's price is its YES midpoint: its best YES bid plus its YES offer (1 minus its best NO bid), halved.
 --   It is empty if either side is missing, outside covered time, or on a row marked suspect (a best level may be
 --   wrong). A move is a row where that venue changed and its midpoint differs from its midpoint on the pair's previous
@@ -15,11 +15,11 @@
 --   after the move comes within W, so a move in the same millisecond is not a follow, and the other direction is not
 --   either. The shares are of the moves whose window is known: a window that runs into a coverage hole, a row marked
 --   suspect, or past the end of the data before a follow is unknown and left out of that window's share (the count of
---   known 60 s windows is shown). A follow first seen after a hole or a suspect stretch counts as followed at the time it
---   was seen, so its delay can be longer than the real one. The typical delay is the median (the lower one when even)
---   over the moves followed within 60 s, each counting once. All times are our receive times (the recorder is in Ohio,
---   Polymarket's servers in London), which favors Kalshi by a few tens of milliseconds. Days flagged incomplete are left
---   out unless included (Q9 shows them). Names come from the pair's latest row in the chosen dates.
+--   known 60 s windows is shown). A follow first seen after a hole or a suspect stretch counts as followed at the time
+--   it was seen, so its delay can be longer than the real one. The typical delay is the median (the lower one when
+--   even) over the moves followed within 60 s, each counting once. All times are our receive times (the recorder is in
+--   Ohio, Polymarket's servers in London), which favors Kalshi by a few tens of milliseconds. Days flagged incomplete
+--   are left out unless included (Q9 shows them). Names come from the pair's latest row in the chosen dates.
 -- engines: both
 -- param from: date | From | default: last - 6
 -- param to: date | To | default: last

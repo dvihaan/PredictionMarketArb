@@ -6,7 +6,7 @@
 --   which pairs and which resting venue the profit comes from, and how much of it is held up by fills that went
 --   against us.
 -- row: one pair and resting venue
--- data: maker_fills_live, pairs
+-- data: maker_fills_live, pairs, daily_quality
 -- caveats: The sums and averages of Q7a's fills (the same simulation, filters and caveats: one cancel model and
 --   latency per run, no rebates or liquidity rewards, Polymarket fills lean low). The edges and the markouts are in
 --   cents per contract, averaged with the contracts filled as weights; the return per year is averaged with the

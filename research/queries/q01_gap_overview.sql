@@ -6,7 +6,7 @@
 -- why: The base rate for claim 1 (gaps exist), and a ranking of which pairs deserve attention. (The fee change can be
 --   seen by running it for Nov 16-20 and for Nov 21 on.)
 -- row: one pair
--- data: pair_quotes, pairs
+-- data: pair_quotes, pairs, daily_quality
 -- caveats: Best prices only; the size there can be small (Q3 walks the full books). Time when the recorder was not
 --   covering a market is left out, not counted as "no gap"; so are rows marked suspect (a best level may be wrong)
 --   unless included, and days flagged incomplete unless included (Q9 shows them). The shares are of that counted time;

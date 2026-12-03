@@ -7,7 +7,7 @@
 --   and its main risk: being filled just before the price moves against you. This is the fill-by-fill view that the
 --   summary (Q7b) averages.
 -- row: one fill
--- data: maker_fills_live, pairs
+-- data: maker_fills_live, pairs, daily_quality
 -- caveats: A simulation on the live books and trades, not real orders. The order joins the back of the queue at its
 --   price on the resting venue. The cancel model says who moves up when the displayed size drops without a trade
 --   (pessimistic: every such drop is behind us, so we move up only when the displayed size falls below our place;

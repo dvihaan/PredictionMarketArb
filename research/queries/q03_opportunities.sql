@@ -5,24 +5,24 @@
 --   was actionable?
 -- why: What a trader could actually have bought, not just the top price.
 -- row: one opportunity (one pair and direction)
--- data: episodes, pairs
+-- data: episodes, pairs, daily_quality
 -- caveats: An opportunity is built as the episodes summary counts them. A piece is the episodes of one pair and
 --   direction on one day with the same opportunity id. An id is shared by episodes split only by a recorder gap under
 --   120 s, and by episodes that start in the same second (most merges are such flickers). A piece that holds an
---   episode continuing from the previous midnight joins the previous day's opportunity if an episode of that piece
---   ended at midnight on the day before. A piece that continues from a day with no such end starts an opportunity of
---   its own, at midnight (its start is a day boundary, not a moment a trader reacted to). The start, profit, size,
---   capital and returns are those of the opportunity's first episode, what a trader acting then would get. Profit and
---   size are at the chosen budget; the capital and returns are for the full books whatever the budget. Duration and
---   the counts are over all its episodes (the time between them is not counted), the peak profit is the largest of
---   any, and the end reason is that of the episode that ended last (the latest start, the longest of equal starts).
---   Actionable means any episode of its first piece, its true start, was (read-close rules, at least $1 at a $1k
---   budget, a total return above the T-bill, still profitable 1 s later); it is empty when none could be assessed.
---   The dates and the other filters apply to the day the opportunity starts: one that starts in the range keeps all
---   its episodes, also those after the last date; one that began before the range is not shown, nor are its later
---   pieces. Days flagged incomplete are left out unless included (Q9 shows them); on such a day an opportunity across
---   midnight can show twice. The minimum profit is at the chosen budget, an empty profit counting as 0. Names and rule
---   status come from the pair's latest row in the chosen dates.
+--   episode continuing from the previous midnight joins the previous day's opportunity if the pair and direction's
+--   last piece on the day before has an episode that ended at midnight. A piece that continues from a day with no such
+--   piece starts an opportunity of its own, at midnight (its start is a day boundary, not a moment a trader reacted
+--   to). The start, profit, size, capital and returns are those of the opportunity's first episode, what a trader
+--   acting then would get. Profit and size are at the chosen budget; the capital and returns are for the full books
+--   whatever the budget. Duration and the counts are over all its episodes (the time between them is not counted), the
+--   peak profit is the largest of any, and the end reason is that of the episode that ended last (the latest start,
+--   the longest of equal starts). Actionable means any episode of its first piece, its true start, was (read-close
+--   rules, at least $1 at a $1k budget, a total return above the T-bill, still profitable 1 s later); it is empty when
+--   none could be assessed. The dates and the other filters apply to the day the opportunity starts: one that starts
+--   in the range keeps all its episodes, also those after the last date; one that began before the range is not shown,
+--   nor are its later pieces. Days flagged incomplete are left out unless included (Q9 shows them); on such a day an
+--   opportunity across midnight can show twice. The minimum profit is at the chosen budget, an empty profit counting
+--   as 0. Names and rule status come from the pair's latest row in the chosen dates.
 -- engines: both
 -- param from: date | From | default: last - 6
 -- param to: date | To | default: last
