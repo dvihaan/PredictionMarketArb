@@ -19,7 +19,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 from analysis.data import open_data  # noqa: E402
-from analysis.episodes import LEGACY_FIELDS, run_episodes  # noqa: E402
+from analysis.episodes import LEGACY_FIELDS, _summary_groups, run_episodes, summary  # noqa: E402
 from recorder.compact import BOOKS_SCHEMA, COVERAGE_SCHEMA, write_manifest  # noqa: E402
 from recorder.store import LocalStore  # noqa: E402
 
@@ -356,6 +356,86 @@ class CutEpisodesTest(unittest.TestCase):
         self.assertEqual([(r["start_utc"], r["duration_s"]) for r in written],
                          [(r["start_utc"], r["duration_s"]) for r in rows])
         self.assertEqual(len(written), 1)                                  # one episode across midnight
+
+
+class SummaryGroupsTest(unittest.TestCase):
+    """_summary_groups counts opportunities by the rule of the query library's Q3 (design 5.5): a part is one day's
+    episodes of one pair, basket and opportunity id; a part that holds a `continues` episode joins the previous part of
+    its pair and basket if that holds a `midnight` episode and its day is the day before. The chain's first part is its
+    true start."""
+
+    def row(self, start_utc, duration_s=60, opp=None, pair_id="P", basket="P_YES+K_NO", **changes):
+        return {"pair_id": pair_id, "basket": basket, "start_utc": start_utc, "duration_s": duration_s,
+                "opportunity_id": "%s|%s|%s" % (pair_id, basket, opp or start_utc), "end_reason": "edge_gone",
+                "continues": False, "actionable": None, "rule_status": "read-close", "start_excess_pct": 1.0,
+                "profit_1k": 2.0, "uncertain": False, "est_resolution_passed": False, "start_profit": 3.0,
+                "start_total_annualized_pct": 5.0, "start_top_edge_c": 1.0, "kalshi_question": "Will X?",
+                **changes}
+
+    def chains(self, rows):
+        """The rows' start times grouped by opportunity, as lists in time order, and the starts of the true parts."""
+        group, joined = _summary_groups(rows)
+        by_group = {}
+        for r in rows:
+            by_group.setdefault(group[id(r)], []).append(r)
+        return sorted(sorted(r["start_utc"] for r in rs) for rs in by_group.values()), \
+            sorted(r["start_utc"] for r in rows if id(r) in joined)
+
+    def split_shape(self, **first):
+        """11-20 23:00 to midnight; 11-21 a continues piece 00:00-00:05, a recorder gap under 120 s, then another
+        episode with the same id that runs to midnight; 11-22 a continues piece. One opportunity of four episodes."""
+        return [self.row("2026-11-20 23:00:00", 3600, end_reason="midnight", **first),
+                self.row("2026-11-21 00:00:00", 300, continues=True, end_reason="coverage_gap"),
+                self.row("2026-11-21 00:06:00", 86040, opp="2026-11-21 00:00:00", end_reason="midnight"),
+                self.row("2026-11-22 00:00:00", 100, continues=True)]
+
+    def test_a_continues_pieces_same_id_siblings_stay_with_it(self):
+        chains, joined = self.chains(self.split_shape())
+        self.assertEqual(chains, [["2026-11-20 23:00:00", "2026-11-21 00:00:00", "2026-11-21 00:06:00",
+                                   "2026-11-22 00:00:00"]])
+        self.assertEqual(joined, ["2026-11-21 00:00:00", "2026-11-21 00:06:00", "2026-11-22 00:00:00"])
+
+    def test_a_midnight_episode_among_same_id_siblings_ends_the_part(self):
+        # the part's episodes in any order: the one that ends at midnight is not the last by time or by profit
+        rows = [self.row("2026-11-20 10:00:00", 30, end_reason="midnight", start_profit=5),
+                self.row("2026-11-20 10:00:00", 1, start_profit=3),
+                self.row("2026-11-21 00:00:00", 100, continues=True),
+                self.row("2026-11-21 00:00:00", 1, opp="2026-11-21 00:00:00", start_profit=9)]
+        self.assertEqual(self.chains(rows)[0], [["2026-11-20 10:00:00"] * 2 + ["2026-11-21 00:00:00"] * 2])
+
+    def test_a_part_joins_only_a_midnight_end_of_the_day_before(self):
+        rows = [self.row("2026-11-20 23:00:00", 3600, end_reason="midnight", pair_id="C"),
+                self.row("2026-11-22 00:00:00", 100, continues=True, pair_id="C"),           # a day is missing
+                self.row("2026-11-20 23:00:00", 3600, end_reason="midnight", pair_id="D"),
+                self.row("2026-11-21 00:00:00", 100, pair_id="D"),                           # does not continue
+                self.row("2026-11-20 23:00:00", 3600, pair_id="E"),
+                self.row("2026-11-21 00:00:00", 100, continues=True, pair_id="E"),           # no midnight end
+                self.row("2026-11-20 23:00:00", 3600, end_reason="midnight", pair_id="F"),
+                self.row("2026-11-21 00:00:00", 100, continues=True, pair_id="F", basket="P_NO+K_YES")]   # other basket
+        chains, joined = self.chains(rows)
+        self.assertEqual(len(chains), 8)
+        self.assertEqual(joined, [])
+
+    def test_an_id_that_spans_midnight_in_one_run_is_one_opportunity(self):
+        # an uncut run has no continues pieces; a recorder gap under 120 s across midnight keeps one id
+        rows = [self.row("2026-11-20 23:59:00", 30, end_reason="coverage_gap"),
+                self.row("2026-11-21 00:00:10", 30, opp="2026-11-20 23:59:00")]
+        self.assertEqual(self.chains(rows)[0], [["2026-11-20 23:59:00", "2026-11-21 00:00:10"]])
+
+    def run_stub(self):
+        import types
+        return types.SimpleNamespace(first_ms=0, last_ms=1000, gaps=[], latencies_seen=[],
+                                     stats={"cycles": 0, "partial": 0, "ticks": 0, "book_rows": 0})
+
+    def test_summary_judges_an_opportunity_by_its_first_part(self):
+        # the actionable episode is in the continuation (a sibling that appeared after the recorder gap)
+        rows = self.split_shape(actionable=False)
+        rows[2]["actionable"] = True
+        text = "\n".join(summary(rows, self.run_stub()))
+        self.assertIn("forming 1 opportunities", text)
+        self.assertIn("ACTIONABLE opportunities: 0", text)
+        rows[0]["actionable"] = True
+        self.assertIn("ACTIONABLE opportunities: 1", "\n".join(summary(rows, self.run_stub())))
 
 
 class LegacyReproductionTest(unittest.TestCase):

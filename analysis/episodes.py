@@ -33,7 +33,7 @@ On live days "cycles" counts book updates evaluated during the episode, not 5 s 
 import collections
 import heapq
 import statistics
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from analysis import economics, replay  # also puts Vihaan's modules on the import path
 from edge import baskets, walk  # noqa: E402  (Vihaan's unchanged depth-walk and fee math)
@@ -538,22 +538,32 @@ def run_episodes(data, from_date=None, to_date=None, max_gap=30, latencies=LATEN
 
 
 def _summary_groups(rows):
-    """({id(row): opportunity key}, ids of joined pieces) for counting in summary(): in per-day runs a "continues"
-    piece joins the previous day's piece of the same pair and basket that ended at midnight, so an opportunity
-    across midnight counts once and is judged by its true start (the published rows are unchanged)."""
-    group, joined, ends = {}, set(), {}
-    for r in sorted(rows, key=lambda r: r["start_utc"]):
-        g = r["opportunity_id"]
-        if r.get("continues"):
-            prev = ends.get((r["pair_id"], r["basket"], r["start_utc"]))
-            if prev is not None:
-                g = prev
-                joined.add(id(r))
-        group[id(r)] = g
-        if r["end_reason"] == "midnight":
-            start = datetime.strptime(r["start_utc"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
-            end = utc(int(start.timestamp() * 1000 + r["duration_s"] * 1000))
-            ends[(r["pair_id"], r["basket"], end)] = g
+    """({id(row): opportunity key}, ids of rows in joined parts) for counting in summary(): the rule of the query
+    library's Q3 (docs/RESEARCH_PAGE_DESIGN.md 5.5). A part is the episodes of one pair, basket and opportunity id (one
+    day's in published results, where an id never spans days; a run that is not cut by day can keep one id across
+    midnight, and the part keeps it whole). Parts of a pair and basket in time order form a chain: a part that holds a
+    "continues" episode joins the previous part if that holds a "midnight" episode and began on the day before, so an
+    opportunity across midnight counts once whatever else shares the ids of its pieces, and is judged by its true
+    start, the chain's first part (the published rows are unchanged)."""
+    parts = collections.defaultdict(list)
+    for r in rows:
+        parts[(r["pair_id"], r["basket"], r["opportunity_id"])].append(r)
+    chains = collections.defaultdict(list)
+    for (pair_id, basket, opp_id), rs in parts.items():
+        chains[(pair_id, basket)].append((min(r["start_utc"] for r in rs), opp_id, rs))
+    group, joined = {}, set()
+    for chain in chains.values():
+        chain.sort(key=lambda part: part[:2])
+        key, prev_day, prev_midnight = None, None, False
+        for start, opp_id, rs in chain:
+            day = start[:10]
+            before = (datetime.strptime(day, "%Y-%m-%d") - timedelta(days=1)).strftime("%Y-%m-%d")
+            if any(r.get("continues") for r in rs) and prev_midnight and prev_day == before:
+                joined.update(id(r) for r in rs)
+            else:
+                key = opp_id
+            group.update((id(r), key) for r in rs)
+            prev_day, prev_midnight = day, any(r["end_reason"] == "midnight" for r in rs)
     return group, joined
 
 
