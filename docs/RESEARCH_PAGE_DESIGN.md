@@ -654,7 +654,7 @@ for when the page sends a query to Athena: Q8's memory is the one to watch in th
 **Encoded length** of the unfilled bodies: Q3 11,151 and Q6 10,595 characters, over today's 8 KB URL limit; Q4 7,265;
 the rest under 6,700. Q3 and Q6 can run on Athena from the page only after 3.I moves the request to a body.
 
-**Learned in execution** (each a ruling in the plan's ledger; the rules are in §5.4):
+**Learned in execution** (the rules are in §5.4; the rulings behind them are listed below):
 - Athena reads a decimal literal such as `3600000.0` as a DOUBLE, so dividing by one keeps full precision in both
   engines.
 - Trino recomputes a window frame whose start moves with each row: `min(...) OVER (... RANGE BETWEEN 1 FOLLOWING AND
@@ -679,3 +679,38 @@ the rest under 6,700. Q3 and Q6 can run on Athena from the page only after 3.I m
 
 **Left for later:** TASKS.md's 3.H follow-ups (from the final review). The page (3.I) should simply not offer `all`
 for a required pair filter (Q2): `fill()` rejects it.
+
+**Rulings made in execution** (Claude's calls where the plan was silent, wrong or in conflict, each with what it
+costs if wrong; R15 and R16 confirmed by Binoy). **→** marks the ones later stages must keep.
+
+| # | Ruling | Cost if wrong |
+|---|---|---|
+| R1 | Hours round to 2 decimals (the plan said 1) | one more decimal on hour columns |
+| R2 | The plan's Q5 expected values for N = 10 s were arithmetic errors; corrected | none |
+| R3 | Test rows default to no venue changed and ages of 1 s, so they never count as price changes by accident | tests set them explicitly |
+| R4 → | Date defaults never reach before the first day with results | none visible |
+| R5 → | An empty `text` default means "match everything", not "required" (Q10 search) | none |
+| R6 | Task 1 review minors fixed inside Task 2 | a few lines |
+| R7 → | Numbers below 0.0001 print differently in Python (`5e-05`) and JS (`0.00005`); both engines parse either; for 3.I's port (TASKS.md follow-ups) | one shared fill case in 3.I |
+| R8 | Coverage is read as the recorder lays it out (`curated/coverage/date=D/`, venue a column), not as the brief said | none |
+| R9 → | A query builds a view of a large table only when its SQL names that table (no book downloads otherwise) | an extra download at worst |
+| R10 | Task 4 minors fixed inside Task 5 | a few lines |
+| R11 | Q5 shows the suspect share (§5.4 asks for it; the plan left it out) | one extra column |
+| R12 → | A Q6 move is measured against the pair's previous row, so the first row after a hole is never a move | a few moves after holes not counted |
+| R13 | A day's piece of an opportunity continues from, or ends at, midnight if any of its episodes does | none (same on real data) |
+| R14 | Q3's "how it ended" comes from the last episode to end | the reason shown among same-second flickers |
+| R15 | The episodes summary chains opportunities by piece, as §5.5 defines (Binoy, 2026-12-02) | 5,644 → 5,525 opportunities on Nov 21–Dec 1 |
+| R16 | Actionable is judged on the opportunity's first piece, its true start (Binoy, 2026-12-02) | 35 vs 36 actionable |
+| R17 | `check_engines --set name=value` runs non-default filter values in both engines | a few lines |
+| R18 → | Fill and trade quantities show 2 decimals; book sizes stay whole numbers (§5.4 rule 7) | two more decimals |
+| R19 | Task 8 minors fixed in its fix round | a few lines |
+| R20 | The controller ran the AWS checks; implementers had no AWS access | none |
+| R21 | Task 9 minors fixed in its fix round | a few lines |
+| R22 → | "First X strictly after t" is looked up backwards (`ORDER BY ts_ms DESC RANGE BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING`); the lint requires every frame to start at `UNBOUNDED PRECEDING` (Athena is quadratic otherwise) | none (same rows) |
+| R23 → | Picking one row among same-second ties breaks the tie on every column shown, with explicit `NULLS LAST` | none (ties were arbitrary) |
+| R25 → | Sums of floating-point columns are exact decimals; scale 12 since the final review (§5.4 rule 7) | none |
+| F1 → | Q6 treats a suspect row as a hole (§5.4's convention; final review) | more unknown windows; one condition to revert |
+| F2 → | `fill()` rejects `all` for a pair or family filter with no default; the JS port must too (shared fill cases) | one more check in 3.I |
+| F3 | Not fixed: a failed download in `research.query` prints a traceback (exit 1) | an ugly message on the user's own terminal |
+
+There is no R24.
