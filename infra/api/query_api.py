@@ -195,14 +195,15 @@ def reserve(table, month, max_micros, limit):
 
 
 def expire(clients, id, now):
-    """Give up on a question that never finished: release its reservation with nothing charged, and, if this
-    caller won the release and the record is still pending, mark the record an error by a conditional put over the
-    version it read (the worker may be writing its answer right now; it then wins, and charges its own cost).
-    Returns the record as it stands (None if there is none). Lost release: another caller finished it, and the
-    record is left alone."""
-    won = common.release(clients["dynamodb"], id, 0, now)
+    """Give up on a question that never finished: release its reservation with nothing charged and, if the record
+    is still pending, mark it an error by a conditional put over the version it read (the worker may be writing its
+    answer right now; it then wins, and charges its own cost). Whether the release was won does not matter for the
+    record: a lost release only says another caller settled the money (a worker whose record write failed releases
+    with its cost and leaves the record pending), and a record that is still pending needs its error either way.
+    Returns the record as it stands (None if there is none); a record that is not pending is left alone."""
+    common.release(clients["dynamodb"], id, 0, now)
     record, etag = common.read_record(clients["s3"], os.environ["BUCKET"], id)
-    if won and record is not None and record["state"] == "pending":
+    if record is not None and record["state"] == "pending":
         failed = {**record, "state": "error", "error": TIMEOUT_MESSAGE}
         if put_record(clients["s3"], failed, if_match=etag):
             return failed
@@ -288,7 +289,11 @@ def ask(clients, data):
                 table.update_item(
                     Key={"pk": month}, UpdateExpression="ADD committed_micros :minus_max, inflight :minus_one",
                     ExpressionAttributeValues={":minus_max": -max_micros, ":minus_one": -1})
-            put_record(clients["s3"], {**record, "state": "error", "error": "The assistant could not be started."})
+            # the worker may have started after all (an invoke that timed out): only a record still pending is replaced
+            current, etag = common.read_record(clients["s3"], os.environ["BUCKET"], id)
+            if current is not None and current["state"] == "pending":
+                put_record(clients["s3"], {**current, "state": "error", "error": "The assistant could not be started."},
+                           if_match=etag)
         except Exception:
             logging.exception("could not clean up after %s", id)
         return reply(500, {"error": "The assistant could not be started; try again."})

@@ -240,6 +240,12 @@ class BuildRequestTest(unittest.TestCase):
         self.assertIn('"athena"', athena)
         self.assertIn('"both"', both)
 
+    def test_the_browser_dialect_names_no_duckdb_version(self):
+        text = system_text(self.build(engine="browser"))
+        self.assertIn("the DuckDB-WASM version the page pins", text)
+        self.assertNotIn("1.29", text)
+        self.assertNotRegex(text, r"DuckDB-WASM\s+v?[0-9]")
+
     def test_the_question_names_the_engine_and_the_editors_sql(self):
         text = question_text(self.build(engine="athena", editor_sql="SELECT pair_id FROM pairs"))
         self.assertIn("athena", text)
@@ -343,6 +349,29 @@ class ParseAnswerTest(unittest.TestCase):
     def test_an_engine_outside_the_three_is_refused(self):
         with self.assertRaisesRegex(ValueError, "expected form"):
             assistant_worker.parse_answer(tool_reply(engine="postgres"))
+
+    def test_one_trailing_semicolon_and_the_whitespace_around_it_are_dropped(self):
+        for sql, expected in (("SELECT 1;", "SELECT 1"), ("SELECT 1 ;", "SELECT 1"), ("  SELECT 1\n;\n", "SELECT 1"),
+                              ("SELECT 1\nORDER BY 1 ; ", "SELECT 1\nORDER BY 1"), ("SELECT 1", "SELECT 1"),
+                              ("SELECT 1;;", "SELECT 1;"),  # only one: the rest is for the API's one-statement check
+                              ("SELECT ';' AS x", "SELECT ';' AS x"), ("SELECT 1; SELECT 2", "SELECT 1; SELECT 2")):
+            with self.subTest(sql=sql):
+                self.assertEqual(assistant_worker.parse_answer(tool_reply(sql=sql))["sql"], expected)
+
+    def test_a_semicolon_alone_is_no_sql(self):
+        with self.assertRaisesRegex(ValueError, "^The assistant gave no SQL$"):
+            assistant_worker.parse_answer(tool_reply(sql=" ; "))
+
+    def test_a_reply_that_ran_out_of_tokens_is_a_cut_off_answer_even_with_a_tool_call_in_it(self):
+        reply = tool_reply()
+        reply["stopReason"] = "max_tokens"
+        with self.assertRaises(ValueError) as caught:
+            assistant_worker.parse_answer(reply)
+        self.assertEqual(str(caught.exception), assistant_worker.CUT_OFF)
+        self.assertEqual(assistant_worker.CUT_OFF, "The assistant's answer was cut off (it ran out of room); "
+                                                    "try a narrower question")
+        reply["stopReason"] = "end_turn"
+        self.assertEqual(assistant_worker.parse_answer(reply)["sql"], SQL)
 
     def test_a_missing_explanation_is_empty(self):
         reply = tool_reply()
@@ -463,6 +492,18 @@ class HandlerTest(WorkerCase):
         self.assertEqual((record["state"], record["error"], record["answer"]), ("error", "The assistant gave no SQL",
                                                                                 None))
         # Bedrock answered, so the call is charged: its tokens are in the record and the month
+        self.assertEqual((record["usage"]["output"], record["cost_usd"]), (500, COST))
+        self.assertEqual(self.month(), {"committed_micros": 29400, "spent_micros": 29400, "inflight": 0})
+        self.assertTrue(self.no_ask_items())
+
+    def test_an_answer_cut_off_by_the_token_limit_is_an_error_and_is_charged(self):
+        id = self.ask()
+        self.bedrock.response = {**tool_reply(sql="SELECT 1 FROM"), "stopReason": "max_tokens"}
+        self.run_worker(id)
+        record = self.record(id)
+        self.assertEqual((record["state"], record["error"], record["answer"]),
+                         ("error", assistant_worker.CUT_OFF, None))
+        # the call's tokens are charged as for any answer: they are in the record and the month
         self.assertEqual((record["usage"]["output"], record["cost_usd"]), (500, COST))
         self.assertEqual(self.month(), {"committed_micros": 29400, "spent_micros": 29400, "inflight": 0})
         self.assertTrue(self.no_ask_items())

@@ -121,9 +121,11 @@ def release(table, id, actual_micros, now=None):
         time the reservation is given back. If the put finds the record no longer pending, or release comes back
         False (the API gave up in between), the cost is still owed: charge() it.
       - a caller that only gives up (the API's answer timeout and its sweep of stale asks) calls release(0) FIRST
-        and writes its "did not answer in time" error only if it won AND the record is still pending, by a
-        conditional put over the version it read.
-      - False means another caller already released: never write or overwrite the record afterwards (re-read it).
+        and writes its "did not answer in time" error if the record is still pending, by a conditional put over the
+        version it read, whether or not it won the release (a worker whose record write failed releases with its
+        cost and leaves the record pending; nothing else would ever finish it).
+      - False means another caller already released: the money is settled, so release is not repeated and nothing
+        is charged again; a record that is no longer pending is never overwritten (re-read it).
     False also comes back for an id that never had an ask# item; the API reverses the month itself in that case
     (query_api.ask, when writing the ask# item failed).
     """

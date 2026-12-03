@@ -600,6 +600,43 @@ class AskTest(ApiCase):
         self.assertEqual(self.ask()[0], 200)  # not locked out at "2 in flight"
         self.assertEqual((self.month()["committed_micros"], self.month()["inflight"]), (380000, 1))
 
+    def test_the_could_not_be_started_error_is_written_only_over_the_pending_record(self):
+        versions = []
+
+        def invoke(**kw):
+            [key] = self.s3.objects
+            versions.append(self.s3.etag(key))  # the pending record as the ask wrote it
+            raise RuntimeError("throttled")
+        self.lam.invoke = invoke
+        with self.assertLogs(level="ERROR"):
+            self.assertEqual(self.ask()[0], 500)
+        self.assertEqual(self.s3.if_match, [None, versions[0]])  # the ask's own write, then the conditional error
+        [record] = self.s3.objects.values()
+        self.assertEqual((json.loads(record)["state"], json.loads(record)["error"]),
+                         ("error", "The assistant could not be started."))
+
+    def test_a_worker_that_finishes_first_keeps_its_record_when_the_start_is_reported_failed(self):
+        # the invoke call failed on our side but the worker did start: its write lands right after our read
+        answer = {"sql": "SELECT 1", "explanation": "One.", "engine": "both"}
+        self.lam.error = RuntimeError("the invoke call timed out")
+        real_get, reads = self.s3.get_object, []
+
+        def get_object(**kw):
+            response = real_get(**kw)
+            body = response["Body"].read()
+            if not reads:
+                reads.append(1)
+                done = {**json.loads(body), "state": "done", "answer": answer, "cost_usd": 0.01}
+                self.s3.put_object(Bucket="bucket-under-test", Key=kw["Key"], Body=json.dumps(done).encode(),
+                                   ContentType="application/json")
+            return {"Body": io.BytesIO(body), "ETag": response["ETag"]}  # the version read: still pending
+        self.s3.get_object = get_object
+        with self.assertLogs(level="ERROR"):
+            self.assertEqual(self.ask()[0], 500)
+        [raw] = self.s3.objects.values()
+        self.assertEqual((json.loads(raw)["state"], json.loads(raw)["answer"]), ("done", answer))
+        self.assertEqual(len(self.s3.puts), 2)  # the ask's and the worker's; our error write was refused
+
 
 # ----------------------------------------------------------------------------------------------- sweep
 
@@ -844,6 +881,36 @@ class AnswerTest(ApiCase):
         self.assertEqual(self.record(id), done)  # the worker's record stands
         self.assertEqual(len(self.s3.puts), 2)  # the ask's and the worker's; the API's error write was refused
         self.assertEqual((self.month()["inflight"], self.month()["committed_micros"]), (0, 0))  # released with 0
+
+    def test_a_timeout_still_marks_a_pending_record_when_someone_else_released_the_reservation(self):
+        # e.g. the worker could not write its record and released with its cost: the record would stay pending forever
+        id = self.ask()[1]["id"]
+        common.release(self.table, id, 10_000, self.now)
+        spent = self.month()["spent_micros"]
+        self.now += timedelta(minutes=5, seconds=1)
+        code, body = self.call("GET", "/api/answer", {"id": id})
+        self.assertEqual((code, body["state"], body["error"]), (200, "error", "The assistant did not answer in time"))
+        self.assertEqual((self.record(id)["state"], self.record(id)["error"]),
+                         ("error", "The assistant did not answer in time"))
+        self.assertEqual((self.month()["spent_micros"], self.month()["inflight"]), (spent, 0))  # nothing twice
+
+    def test_an_expire_that_lost_the_release_writes_over_the_pending_version_only(self):
+        id = self.ask()[1]["id"]
+        common.release(self.table, id, 0, self.now)
+        pending_etag = self.s3.etag(common.record_key(id))
+        query_api.expire(self.clients, id, self.now + timedelta(minutes=6))
+        self.assertEqual(self.s3.if_match, [None, pending_etag])
+        self.assertEqual(self.record(id)["state"], "error")
+
+    def test_an_expire_that_lost_the_release_leaves_a_finished_record_alone(self):
+        id = self.ask()[1]["id"]
+        answer = {"sql": "SELECT 1", "explanation": "One.", "engine": "both"}
+        done = {**self.record(id), "state": "done", "answer": answer, "ms": 1, "cost_usd": 0.01}
+        self.s3.objects[common.record_key(id)] = json.dumps(done).encode()
+        common.release(self.table, id, 10_000, self.now)  # the worker: record first, then the release
+        self.assertEqual(query_api.expire(self.clients, id, self.now + timedelta(minutes=6)), done)
+        self.assertEqual(self.record(id), done)
+        self.assertEqual(len(self.s3.puts), 1)  # only the ask's own write
 
     def test_answer_unknown_id(self):
         code, body = self.call("GET", "/api/answer", {"id": "20261203-" + "c" * 32})

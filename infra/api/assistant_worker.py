@@ -7,7 +7,8 @@ the question's most expensive cost in the spend table, written a "pending" recor
     handler(event, context, clients=None)   builds the prompt from the published library, calls Bedrock (Converse API,
                                             the tool `answer` forced), finishes the record, gives the reservation back
     build_request(...)                      the Converse request: the prompt as text constants and the library
-    parse_answer(response)                  {"sql", "explanation", "engine"} out of the tool call
+    parse_answer(response)                  {"sql", "explanation", "engine"} out of the tool call (a reply cut off at
+                                            the token limit is an error: CUT_OFF; the call is still charged)
 
 The library the prompt is made from is the site's published copy in the same bucket: library/index.json,
 library/<file>.sql, library/tables.json and library/lint_rules.json, read once per container.
@@ -52,6 +53,7 @@ PROFILE_ENV = {"opus-5-5": "OPUS_PROFILE_ARN", "sonnet-5-5": "SONNET_PROFILE_ARN
 
 NO_SQL = "The assistant gave no SQL"
 BAD_ANSWER = "The assistant's answer was not in the expected form"
+CUT_OFF = "The assistant's answer was cut off (it ran out of room); try a narrower question"
 TIMEOUT = "The assistant did not answer in time"
 TOO_LARGE = "The question needs more context than the assistant can read (the prompt is too large)"
 UNEXPECTED = "The assistant failed unexpectedly; try again"
@@ -115,9 +117,9 @@ nullif(x, 0). Build times shown as text from the date and the minute of the day 
 of floating-point columns are taken as exact decimals, sum(CAST(x AS DECIMAL(38, 12))), and each shown number is \
 rounded and then cast to DECIMAL so both engines print it the same way. Answer with engine "both".""",
     "browser": """\
-Engine: browser. The query runs in DuckDB (DuckDB-WASM 1.29) only, over the Parquet files of the days the page loads. \
-Standard SQL and DuckDB's own functions are allowed as long as that version runs them; the table, column and date \
-rules above still apply. Answer with engine "duckdb".""",
+Engine: browser. The query runs in DuckDB (the DuckDB-WASM version the page pins) only, over the Parquet files of the \
+days the page loads. Standard SQL and DuckDB's own functions are allowed as long as that version runs them; the \
+table, column and date rules above still apply. Answer with engine "duckdb".""",
     "athena": """\
 Engine: athena. The query runs in Amazon Athena (engine version 3, Trino SQL) only, which is billed by the bytes it \
 scans, so the date filter on the large tables matters most. Trino functions are allowed (for example \
@@ -215,8 +217,13 @@ def request_size(request):
 
 
 def parse_answer(response):
-    """{"sql", "explanation", "engine"} from the `answer` tool call of a Converse response. A ValueError carrying
-    the message for the user when there is no such call or no SQL in it, or the engine is not one of the three."""
+    """{"sql", "explanation", "engine"} from the `answer` tool call of a Converse response. The SQL has its
+    surrounding whitespace and one trailing ';' (with the whitespace before it) taken off: the page and the API accept
+    one statement, and a final ';' is how models end one. A ValueError carrying the message for the user when the
+    reply ran out of tokens (CUT_OFF: its tool call is incomplete or unreliable), when there is no such call or no
+    SQL in it, or the engine is not one of the three."""
+    if response.get("stopReason") == "max_tokens":
+        raise ValueError(CUT_OFF)
     content = ((response.get("output") or {}).get("message") or {}).get("content") or []
     for block in content:
         use = block.get("toolUse")
@@ -224,12 +231,17 @@ def parse_answer(response):
             continue
         args = use.get("input") or {}
         sql = args.get("sql")
-        if not isinstance(sql, str) or not sql.strip():
+        if not isinstance(sql, str):
+            continue
+        sql = sql.strip()
+        if sql.endswith(";"):
+            sql = sql[:-1].rstrip()
+        if not sql:
             continue
         if args.get("engine") not in ANSWER_ENGINES:
             raise ValueError(BAD_ANSWER)
         explanation = args.get("explanation")
-        return {"sql": sql.strip(), "explanation": explanation if isinstance(explanation, str) else "",
+        return {"sql": sql, "explanation": explanation if isinstance(explanation, str) else "",
                 "engine": args["engine"]}
     raise ValueError(NO_SQL)
 
