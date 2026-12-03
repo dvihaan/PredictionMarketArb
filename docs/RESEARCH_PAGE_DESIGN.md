@@ -630,7 +630,7 @@ browser, a small daily summary table is a later option.
 Built subagent-driven from [the plan](superpowers/plans/2026-12-02-query-library.md): `research/library.py` (header
 parser, blank filling, DuckDB views, `run`, `lint`), `research/query.py` (the laptop command), 12 query files in
 `research/queries/`, `research/check_engines.py` (DuckDB vs Athena) and `research/crosscheck.py` (plain-Python
-recomputations); 593 tests.
+recomputations); 594 tests.
 
 **Checks on real data** (published results after the Nov 21 fee rebuild):
 
@@ -643,6 +643,9 @@ recomputations); 593 tests.
 | Q9 vs `daily_quality`, Nov 16–Dec 2 | 34 rows, 0 differ |
 | Q7b vs the sums over Q7a, Nov 26–Dec 2 | 50 rows (1,381 fills), 0 differ |
 | Q1, Q5, Q6 vs plain Python, Nov 25, the busiest pair (KXOSCARACTO-27-AND), at 0.5¢ and 1¢ | all 18 measures agree |
+
+All of these were rerun after the final review's fixes (2026-12-03) with the same results: 12 of 12 identical in both
+engines, Q3, Q4, Q6, Q7b, Q7c and Q8 twice.
 
 **Speed on the laptop** (DuckDB, defaults = 7 days; Q2 one pair-day; cache warm; one process each): every query
 0.9–1.2 s and 94–242 MB except Q6 (7.8 s, 420 MB) and Q8 (1.9 s, about 1 GB). These are the first input to 3.I's rule
@@ -661,13 +664,18 @@ the rest under 6,700. Q3 and Q6 can run on Athena from the page only after 3.I m
 - Same-second episodes often tie on every ordering key (1,185 pieces on Nov 21–Dec 1), and each engine then picked a
   different row: Q3 and Q4 now break ties by every column they read from the chosen episode.
 - Floating-point sums depend on the engine's addition order and flipped a rounded digit between engines and between
-  Athena runs (43.75 → 43.7 or 43.8): sums of floating-point columns are now exact decimals.
+  Athena runs (43.75 → 43.7 or 43.8): sums of floating-point columns are now exact decimals, at 12 decimal places so
+  neither engine rounds a value before adding (final review).
 - The episodes summary split a midnight `continues` piece from its same-id siblings, counting 119 more opportunities
   than the design's rule on Nov 21–Dec 1; it now chains whole pieces, and an opportunity is actionable when its first
   piece is (Binoy, 2026-12-02; TASKS.md decisions).
 - Live maker fill sizes are fractional (capital clipping, Polymarket), so fill and trade quantities show 2 decimals.
 - Q5 shows the suspect share as §5.4 says (the plan had left it out); a Q6 move is measured against the previous row,
   so the first row after a hole is never a move (§5.5).
+- Q6 now treats a suspect row like a hole (§5.4; final review): a follow hidden in a suspect stretch is unknown rather
+  than "not followed". Over Nov 16–Dec 2 the known 60 s windows fell from 318,176 to 316,476 (0.5%) and the share not
+  followed within 60 s barely moved (85.7% → 85.7% of Kalshi-led moves, 86.5% → 86.4% of Polymarket-led); the largest
+  change was New Taipei mayor with Polymarket leading, 58.6% → 54.3%.
 
 **Left for later:** TASKS.md's 3.H follow-ups (from the final review). The page (3.I) should simply not offer `all`
 for a required pair filter (Q2): `fill()` rejects it.
