@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Progress:** plan approved 2026-12-02 (Binoy: subagent-driven; Q6 default 0.5¢); Tasks 4 of 10 done (1 parser and fill, 2 views/run/lint, 3 Q9 Q10, 4 Q1 Q2); Task 5 in review.
+**Progress:** plan approved 2026-12-02 (Binoy: subagent-driven; Q6 default 0.5¢); Tasks 7 of 10 done (1 parser and fill, 2 views/run/lint, 3 Q9 Q10, 4 Q1 Q2, 5 Q5, 6 Q6, 7 Q3 Q4); Task 8 in progress.
 
 **Goal:** The ten research questions as a library of readable `.sql` files with headers and `{{blank}}` filters,
 giving identical answers in DuckDB (browser, laptop) and Athena, with tests, a lint, an engine check and a laptop command.
