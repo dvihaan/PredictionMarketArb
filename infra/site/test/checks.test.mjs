@@ -21,6 +21,14 @@ const oneWarn = (sql, rule, line, options) => {
   return found[0];
 };
 const clean = (sql, options) => assert.deepEqual(warns(check(sql, options)), []);
+const hints = (results, rule) => results.filter((r) => r.level === "hint" && (!rule || r.rule === rule));
+const oneHint = (sql, rule, line, options) => {
+  const found = hints(check(sql, options), rule);
+  assert.equal(found.length, 1, JSON.stringify(found));
+  if (line !== undefined) assert.equal(found[0].line, line);
+  return found[0];
+};
+const noHint = (sql, options) => assert.deepEqual(hints(check(sql, options)), []);
 
 // the SQL of the page's SQL-mode mockup (the last line typed so far is complete here)
 const MOCKUP = `SELECT pair_id,
@@ -34,7 +42,7 @@ GROUP BY pair_id
 HAVING tradable_hours > 1
 ORDER BY tradable_hours DESC`;
 
-test("the mockup's SQL: a date filter with its size, the alias in HAVING on line 9, greatest on line 5", () => {
+test("the mockup's SQL: a date filter with its size, the alias in HAVING on line 9, a hint on greatest on line 5", () => {
   const results = check(MOCKUP, { estimate: { bytes: 24_600_000, days: 7 }, engine: "browser" });
   assert.deepEqual(
     results.map((r) => [r.level, r.line, r.rule]),
@@ -42,18 +50,17 @@ test("the mockup's SQL: a date filter with its size, the alias in HAVING on line
       ["ok", null, "date_filter"],
       ["ok", null, "engine"],
       ["warn", 9, "athena_only_fails"],
-      ["warn", 5, "greatest_least"],
+      ["hint", 5, "greatest_least"],
     ],
   );
   assert.equal(results[0].message, "Date filter on pair_quotes · reads about 25 MB (7 days)");
   assert.match(results[2].message, /Athena can't use the name tradable_hours in HAVING \(your browser can\)/);
   assert.match(results[2].message, /repeat the expression/);
-  assert.match(results[3].message, /greatest\(\)/);
-  assert.match(results[3].message, /gap_pyes_kno_c and gap_pno_kyes_c/);
+  assert.match(results[3].message, /^If an argument of greatest\(\) can be empty \(gap_pyes_kno_c and gap_pno_kyes_c\)/);
   assert.match(results[3].message, /coalesce\(\.\.\., -1e9\)/);
 });
 
-test("the mockup's SQL with both warnings fixed has nothing to warn about", () => {
+test("the mockup's SQL with the warning and the hint fixed has nothing left", () => {
   const fixed = MOCKUP.replace("HAVING tradable_hours > 1", "HAVING sum(CASE WHEN covered THEN dur_ms ELSE 0 END) / 3600000.0 > 1").replace(
     "greatest(gap_pyes_kno_c, gap_pno_kyes_c)",
     "greatest(coalesce(gap_pyes_kno_c, -1e9), coalesce(gap_pno_kyes_c, -1e9))",
@@ -356,7 +363,7 @@ test("a division needs a number or nullif( for its denominator", () => {
   ]) {
     clean(select(denominator));
   }
-  // every division is looked at; '//' is its own rule; strings, comments and '/*' are not divisions
+  // every division is looked at; '//' is its own rule; strings and comments are not divisions
   oneWarn("SELECT 100.0 * sum(profit) / nullif(count(*), 0) / sum(cycles) AS r FROM episodes", "nullif", 1);
   assert.deepEqual(lines(check("SELECT a /\n b AS r,\n c / d AS s\nFROM episodes"), "nullif"), [1, 3]);
   const intDiv = check("SELECT cycles // 2 AS t FROM episodes");
@@ -365,35 +372,101 @@ test("a division needs a number or nullif( for its denominator", () => {
   clean("SELECT 'a / b' AS label, 1 /* a */ AS one FROM episodes -- x / y");
 });
 
+// ---- block comments (the same inputs and results as tests.test_library's block comment tests) ---------------------
+
+test("a block comment is blanked: what is in it is not looked at, and a quote in it opens no string", () => {
+  const select = "count(*) AS n";
+  const tail = "\nFROM episodes";
+  // a division, a median, a cast and a frame inside one
+  clean(`SELECT 1 AS one /* a / b */${tail}`);
+  clean(`SELECT ${select}, 1 /* a / b */ AS one${tail}`);
+  clean(`SELECT ${select}, 1 AS one /* median(x) ::INT\n ILIKE QUALIFY */${tail}`);
+  clean(`SELECT ${select}${tail}\n/* ROWS BETWEEN 1 PRECEDING AND CURRENT ROW */`);
+  clean(`SELECT greatest(x, y) /* ; x / y */ AS g${tail}`);
+  assert.deepEqual(check(`SELECT 1 /* greatest(x, y) */ AS one${tail}`), []);
+  // a quote in a comment does not hide the SQL after it; `--` in one is not a line comment
+  oneWarn(`/* it's */ SELECT ${select}, median(x) AS m${tail}, pairs p WHERE p.pair_id = 'all'`, "athena_only_fails", 1);
+  oneWarn(`SELECT ${select}, median(x) /* -- */ AS m${tail}`, "athena_only_fails", 1);
+  // the division after the comment is still looked at
+  oneWarn(`SELECT ${select}, 1 /* a */ / x AS r${tail}`, "nullif", 1);
+  // line numbers stay right across a comment of several lines
+  oneWarn(`SELECT 1 AS one,\n  /* a\n     b ' c\n  */ x::INT AS t${tail}`, "athena_only_fails", 4);
+  // a block comment inside a line comment, a string or a longer comment is not one
+  oneWarn(`SELECT 1 -- /* see below\n, x::INT AS t${tail}\n*/`, "athena_only_fails", 2);
+  oneWarn(`SELECT '/* x */', y::INT AS t${tail}`, "athena_only_fails", 1);
+  // a comment with no end (the user is still typing it) swallows the rest, and nothing throws
+  clean(`SELECT 1 AS one /* x::INT${tail}`);
+  clean("SELECT 1 /*/ ::");
+  // `a /* c */ / b` has a division, and a comment between the words of a frame keeps it a frame
+  oneWarn("SELECT sum(x) OVER (ORDER BY y ROWS /* c */ 1 PRECEDING) AS m FROM episodes", "frame", 1);
+});
+
+// ---- semicolon ---------------------------------------------------------------------------------------------------
+
+test("a ; followed by more SQL warns that only one statement runs; a trailing ; does not", () => {
+  const found = oneWarn("SELECT 1 AS one FROM episodes; SELECT 2 AS two", "semicolon", 1);
+  assert.equal(found.message, "Only one statement can run; remove the ; and what follows it");
+  oneWarn("SELECT 1 AS one\nFROM episodes;\nSELECT 2 AS two", "semicolon", 2);
+  oneWarn("SELECT 1 AS one FROM episodes; -- next\nSELECT 2 AS two", "semicolon", 1);
+  oneWarn("SELECT 1 AS one FROM episodes;\n/* next */\n\n  SELECT 2 AS two", "semicolon", 1);
+  // one warning however many statements follow, on the line of the first ;
+  oneWarn("SELECT 1 FROM episodes\n;SELECT 2;\nSELECT 3", "semicolon", 2);
+  // a ; that ends the SQL is fine: nothing after it, or only space, comments and more ;
+  for (const sql of [
+    "SELECT 1 AS one FROM episodes;",
+    "SELECT 1 AS one FROM episodes;\n",
+    "SELECT 1 AS one FROM episodes;   \n\n  ",
+    "SELECT 1 AS one FROM episodes; -- done",
+    "SELECT 1 AS one FROM episodes; /* done */",
+    "SELECT 1 AS one FROM episodes;\n-- one\n/* two */\n-- three",
+    "SELECT 1 AS one FROM episodes;;",
+    "SELECT 1 AS one FROM episodes; ;",
+  ]) {
+    assert.deepEqual(check(sql), [], JSON.stringify(sql));
+  }
+  // not a ; of the SQL: in a string or a comment
+  for (const sql of [
+    "SELECT ';' AS s, 1 AS one FROM episodes",
+    "SELECT 'a; SELECT 2' AS s FROM episodes",
+    "SELECT 1 AS one -- a; b\nFROM episodes",
+    "SELECT 1 AS one /* a; b */ FROM episodes",
+    "SELECT 1 AS one FROM episodes -- ; SELECT 2",
+  ]) {
+    assert.deepEqual(warns(check(sql), "semicolon"), [], JSON.stringify(sql));
+  }
+});
+
 // ---- greatest_least ----------------------------------------------------------------------------------------------
 
-test("greatest and least warn about each argument that is not wrapped in coalesce", () => {
-  const found = oneWarn("SELECT a,\n  greatest(x, y) AS g\nFROM episodes", "greatest_least", 2);
+test("greatest and least hint at each argument that is not wrapped in coalesce, and never warn", () => {
+  const found = oneHint("SELECT a,\n  greatest(x, y) AS g\nFROM episodes", "greatest_least", 2);
+  assert.equal(found.level, "hint");
   assert.equal(
     found.message,
-    "greatest() gives an empty value on Athena when any argument is empty (your browser skips empty ones); " +
-      "wrap x and y in coalesce(..., -1e9), as the library does",
+    "If an argument of greatest() can be empty (x and y): Athena returns empty where DuckDB skips it; " +
+      "wrap such arguments in coalesce(..., -1e9), as the library does",
   );
+  assert.deepEqual(warns(check("SELECT greatest(x, y) FROM episodes")), []);
   // least takes the other end of the range
-  assert.match(oneWarn("SELECT least(x, coalesce(y, 1e9), z) FROM episodes", "greatest_least", 1).message,
-    /^least\(\) gives an empty value on Athena .*; wrap x and z in coalesce\(\.\.\., 1e9\)/);
+  assert.match(oneHint("SELECT least(x, coalesce(y, 1e9), z) FROM episodes", "greatest_least", 1).message,
+    /^If an argument of least\(\) can be empty \(x and z\): .*coalesce\(\.\.\., 1e9\)/);
   // wrapped, numbers and blanks cannot be empty
-  clean("SELECT greatest(coalesce(x, -1e9), coalesce(y, -1e9)) FROM episodes");
-  clean("SELECT least(COALESCE (x, 1e9), 0) FROM episodes");
-  clean("SELECT greatest(0, -1.5, .5, 1e3, {{n}}) FROM episodes");
-  clean("SELECT greatest(coalesce(x, 0), coalesce(\n  y, 0)) FROM episodes");
+  noHint("SELECT greatest(coalesce(x, -1e9), coalesce(y, -1e9)) FROM episodes");
+  noHint("SELECT least(COALESCE (x, 1e9), 0) FROM episodes");
+  noHint("SELECT greatest(0, -1.5, .5, 1e3, {{n}}) FROM episodes");
+  noHint("SELECT greatest(coalesce(x, 0), coalesce(\n  y, 0)) FROM episodes");
   // an argument that only starts with coalesce( is not wrapped; commas inside brackets do not split arguments
-  oneWarn("SELECT greatest(coalesce(x, 0) + 1, coalesce(y, 0)) FROM episodes", "greatest_least", 1);
-  assert.match(oneWarn("SELECT greatest(round(x, 2), coalesce(y, 0)) FROM episodes", "greatest_least", 1).message, /wrap round\(x, 2\) in coalesce/);
-  assert.match(oneWarn("SELECT greatest(CASE WHEN a THEN b ELSE c END, 0) FROM episodes", "greatest_least", 1).message, /wrap CASE WHEN a THEN b ELSE c END in/);
+  oneHint("SELECT greatest(coalesce(x, 0) + 1, coalesce(y, 0)) FROM episodes", "greatest_least", 1);
+  assert.match(oneHint("SELECT greatest(round(x, 2), coalesce(y, 0)) FROM episodes", "greatest_least", 1).message, /\(round\(x, 2\)\): /);
+  assert.match(oneHint("SELECT greatest(CASE WHEN a THEN b ELSE c END, 0) FROM episodes", "greatest_least", 1).message, /\(CASE WHEN a THEN b ELSE c END\): /);
   // each line is looked at, once, for its first call: nested calls, several lines; a longer name, a comment and a string do not count
   const nested = "SELECT greatest(0,\n  least(r.dur_ms, 1000 - r.age_ms) - greatest(0, r.age_ms)) AS x\nFROM episodes r";
-  assert.deepEqual(lines(check(nested), "greatest_least"), [1, 2]);
-  clean("SELECT my_greatest(x, y), 'greatest(x, y)' AS s FROM episodes -- least(x, y)");
-  clean("SELECT greatest(coalesce(x, 0)) FROM episodes");
+  assert.deepEqual(hints(check(nested), "greatest_least").map((r) => r.line), [1, 2]);
+  noHint("SELECT my_greatest(x, y), 'greatest(x, y)' AS s FROM episodes -- least(x, y)");
+  noHint("SELECT greatest(coalesce(x, 0)) FROM episodes");
   // long arguments are shortened in the message
   const long = "a_very_long_name_that_goes_on_and_on_and_on_and_on.column_name + another_long_name_for_the_sum";
-  assert.ok(oneWarn(`SELECT greatest(${long}, 0) FROM episodes`, "greatest_least", 1).message.includes(`wrap ${long.slice(0, 40)}... in`));
+  assert.ok(oneHint(`SELECT greatest(${long}, 0) FROM episodes`, "greatest_least", 1).message.includes(`(${long.slice(0, 40)}...): `));
 });
 
 // ---- the library and the rules file ----------------------------------------------------------------------------
@@ -407,7 +480,7 @@ test("the library's own queries trip no rule the Python lint has (and their date
   for (const name of files) {
     const text = readFileSync(new URL(name, folder), "utf8");
     const results = check(text);
-    assert.deepEqual(results.filter((r) => r.level === "warn" && r.rule !== "greatest_least"), [], name);
+    assert.deepEqual(warns(results), [], name);          // correct library SQL gets no warning from any rule
     const reads = text.match(/^-- data: (.*)$/m)[1].split(",").map((t) => t.trim());
     const wants = reads.some((t) => large.includes(t));
     assert.equal(results.some((r) => r.rule === "date_filter" && r.level === "ok"), wants, name);
@@ -416,10 +489,14 @@ test("the library's own queries trip no rule the Python lint has (and their date
   assert.ok(filtered >= 6, `${filtered} queries read a large table`);
 });
 
-test("the library's Q1 wraps its greatest() arguments in coalesce and Q5 has its reasoned exception", () => {
+test("the library's Q1 wraps its greatest() arguments in coalesce; Q2 and Q5 get a hint, never a warning", () => {
   const sql = (name) => readFileSync(new URL(`../../../research/queries/${name}`, import.meta.url), "utf8");
-  assert.deepEqual(warns(check(sql("q01_gap_overview.sql")), "greatest_least"), []);
-  assert.ok(warns(check(sql("q05_stale_quotes.sql")), "greatest_least").length > 0);
+  assert.deepEqual(hints(check(sql("q01_gap_overview.sql"))), []);
+  for (const name of ["q02_gap_by_minute.sql", "q05_stale_quotes.sql"]) {
+    const results = check(sql(name));
+    assert.ok(hints(results, "greatest_least").length > 0, name);
+    assert.deepEqual(warns(results), [], name);
+  }
 });
 
 test("the rules file is what the page reads: patterns JavaScript compiles, flags it knows", () => {

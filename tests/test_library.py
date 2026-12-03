@@ -644,6 +644,36 @@ class ViewsLintTest(unittest.TestCase):
         self.assertEqual(self.lint_variant(select, select + ", 'median(x) ILIKE ::' AS label"), [])
         self.assertOneProblem(self.lint_variant(select, select + ", '--' AS dashes, median(q.ts_ms) AS m"), "median")
 
+    def test_code_blanks_block_comments_and_strings(self):
+        # a block comment is blanked (newlines kept, so line numbers stay): `--` and quotes inside it mean nothing, and
+        # one without its end swallows the rest. The page's checks.js blanks the same way (see checks.test.mjs).
+        sql = "a/*c ' d\n e*/b -- f\n'g'"
+        self.assertEqual(library._code(sql, True), "a" + " " * 7 + "\n" + " " * 4 + "b " + "\n" + "' '")
+        self.assertEqual(library._code(sql, False), "a" + " " * 7 + "\n" + " " * 4 + "b " + "\n" + "'g'")
+        self.assertEqual(library._code("SELECT 1 /* x -- y */ AS one", True), "SELECT 1 " + " " * 12 + " AS one")
+        self.assertEqual(library._code("SELECT 1 /* x\n'", True), "SELECT 1 " + " " * 4 + "\n ")
+        self.assertEqual(library._code("'/* not a comment */' AS s -- /* nor this\n/* nor\n*/", True),
+                         "'" + " " * 19 + "' AS s \n" + " " * 6 + "\n" + " " * 2)
+        self.assertEqual(library._code("a /*/ b", True), "a " + " " * 5)      # '/*/' does not close itself
+
+    def test_lint_ignores_block_comments(self):
+        select = "count(*) AS n"
+        # a division, a median and a frame inside a block comment are not looked at
+        self.assertEqual(self.lint_variant(select, select + ", 1 /* a / b */ AS one"), [])
+        self.assertEqual(self.lint_variant(select, select + ", 1 AS one /* median(x) ::INT\n ILIKE QUALIFY */"), [])
+        self.assertEqual(self.lint_variant(select, select + "\n/* ROWS BETWEEN 1 PRECEDING AND CURRENT ROW */"), [])
+        # a quote inside one does not open a string that would hide the SQL after it
+        self.assertOneProblem(self.lint_variant(select, "/* it's */ " + select + ", median(q.ts_ms) AS m"), "median")
+        self.assertEqual(self.lint_variant("SELECT q.date AS date", "/* it's */\nSELECT q.date AS date"), [])
+        # `--` inside one is not a line comment, and a comment that holds the filter does not count as the filter
+        self.assertOneProblem(self.lint_variant(select, select + ", median(q.ts_ms) /* -- */ AS m"), "median")
+        block = "/* q.date BETWEEN {{from}} AND {{to}} */\n  AND q.date >= {{from}} AND q.date <= {{to}}"
+        self.assertOneProblem(self.lint_variant("q.date BETWEEN {{from}} AND {{to}}", block), "BETWEEN")
+        # the division after the comment is still looked at, on the same line count
+        self.assertOneProblem(self.lint_variant(select, select + ", 1 /* a */ / q.ts_ms AS r"), "nullif")
+        # a ';' in a block comment still counts (the Athena endpoint rejects any ';')
+        self.assertOneProblem(self.lint_variant("GROUP BY q.date", "GROUP BY q.date /* a; b */"), ";")
+
     def test_lint_semicolon_in_a_comment_still_counts(self):
         self.assertOneProblem(self.lint_variant("GROUP BY q.date", "GROUP BY q.date -- a; b"), ";")
 

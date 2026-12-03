@@ -1,7 +1,10 @@
 // The checks under the SQL editor: what is wrong or worth knowing about the SQL being typed. Checks warn; they never
 // block Run. Pure functions of the text, so they run in the browser and in node (infra/site/test/checks.test.mjs).
 //
-//   checkSql(sql, {tables, estimate, engine, rules}) -> [{level: "ok" | "warn", line: number | null, rule, message}]
+//   checkSql(sql, {tables, estimate, engine, rules}) -> [{level: "ok" | "hint" | "warn", line: number | null, rule, message}]
+//
+// "warn" is something that will not run (or not run as meant) on one of the engines, so it is shown as a problem; a
+// "hint" is a condition the checks cannot decide ("if an argument here can be empty"), so it may be right SQL.
 //
 //   tables    the parsed library/tables.json (research/site_data/tables.json): which tables are large (a `date`
 //             condition matters) and every table's column names. Its `tables` list is accepted too.
@@ -18,11 +21,13 @@
 //                       used in HAVING: your browser runs them, Athena does not
 //   frame               a window frame that does not start at UNBOUNDED PRECEDING
 //   nullif              a division whose denominator is neither a number nor wrapped in nullif(
-//   greatest_least      an argument of greatest() / least() that is not wrapped in coalesce (Athena returns empty if any
-//                       argument is empty, DuckDB skips it)
-// Everything is looked for in the code only (without `--` comments, the text of string literals blanked), as library.py
+//   semicolon           a ; with more SQL after it (a trailing ; is fine): only one statement runs
+//   greatest_least      (hint) an argument of greatest() / least() that is not wrapped in coalesce (Athena returns empty
+//                       if any argument is empty, DuckDB skips it); the library leaves out the coalesce where an
+//                       argument is never empty, so this can only be a hint
+// Everything is looked for in the code only (without comments, the text of string literals blanked), as library.py
 // does. The tables a query reads are the names after FROM and JOIN that tables.json knows, so a column called like a
-// table (daily_quality.trades) is not one. The heuristics are meant for the SQL people type, and a warning is a hint.
+// table (daily_quality.trades) is not one. The heuristics are meant for the SQL people type.
 
 let loadedRules = null;
 
@@ -45,8 +50,9 @@ export function formatBytes(bytes) {
   return `${Math.round(bytes)} bytes`;
 }
 
-// the SQL without `--` comments (a `--` inside a string literal is not one) and with the text of every string literal
-// blanked, both as spaces, so every index (and line) is the original's: library._code, which drops the comments instead
+// the SQL without comments (`--` to the end of the line, `/* ... */`, a quote or `--` inside a block comment means
+// nothing, and one with no end runs to the end of the text) and with the text of every string literal blanked, all as
+// spaces, so every index (and line) is the original's: library._code, which drops the `--` comments instead
 function sqlCode(sql) {
   let out = "";
   let i = 0;
@@ -62,6 +68,11 @@ function sqlCode(sql) {
     } else if (sql.startsWith("--", i)) {
       let j = sql.indexOf("\n", i);
       if (j < 0) j = n;
+      out += blank(sql.slice(i, j));
+      i = j;
+    } else if (sql.startsWith("/*", i)) {
+      let j = sql.indexOf("*/", i + 2);
+      j = j < 0 ? n : j + 2;
       out += blank(sql.slice(i, j));
       i = j;
     } else {
@@ -109,6 +120,7 @@ const lineOf = (code, index) => {
 
 const global = (spec) => new RegExp(spec.pattern, spec.flags.includes("g") ? spec.flags : spec.flags + "g");
 const warn = (line, rule, message) => ({ level: "warn", line, rule, message });
+const hint = (line, rule, message) => ({ level: "hint", line, rule, message });
 const ok = (rule, message) => ({ level: "ok", line: null, rule, message });
 const list = (items) => (items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`);
 
@@ -290,6 +302,15 @@ function divisions(code, spec) {
   return results;
 }
 
+// ---- semicolon ---------------------------------------------------------------------------------------------------
+
+// a ; (in the code: not in a comment or a string) with SQL after it; one warning, on the line of the first such ;
+function semicolon(code) {
+  const m = /;[\s;]*[^\s;]/.exec(code);
+  if (!m) return [];
+  return [warn(lineOf(code, m.index), "semicolon", "Only one statement can run; remove the ; and what follows it")];
+}
+
 // ---- greatest_least ----------------------------------------------------------------------------------------------
 
 const NUMBER = /^[-+]?\s*(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:e[-+]?[0-9]+)?$/i;
@@ -326,7 +347,7 @@ function cannotBeEmpty(argument) {
 
 function greatestLeast(sql, code) {
   const results = [];
-  const lines = new Set(); // one warning per line, for the first call on it (nested calls are shown once that is fixed)
+  const lines = new Set(); // one hint per line, for the first call on it (nested calls are shown once that is fixed)
   for (const m of code.matchAll(/\b(greatest|least)\s*\(/gi)) {
     const line = lineOf(code, m.index);
     const ranges = argumentsOf(code, m.index + m[0].length - 1);
@@ -340,11 +361,11 @@ function greatestLeast(sql, code) {
     const fn = m[1].toLowerCase();
     lines.add(line);
     results.push(
-      warn(
+      hint(
         line,
         "greatest_least",
-        `${fn}() gives an empty value on Athena when any argument is empty (your browser skips empty ones); ` +
-          `wrap ${list(shown)} in coalesce(..., ${fn === "greatest" ? "-1e9" : "1e9"}), as the library does`,
+        `If an argument of ${fn}() can be empty (${list(shown)}): Athena returns empty where DuckDB skips it; ` +
+          `wrap such arguments in coalesce(..., ${fn === "greatest" ? "-1e9" : "1e9"}), as the library does`,
       ),
     );
   }
@@ -370,6 +391,7 @@ export function checkSql(sql, { tables, estimate, engine, rules = loadedRules } 
     ...athenaOnlyFails(code, rules, blocks, words, knownColumns, engine),
     ...frames(code, rules.moving_frame),
     ...divisions(code, rules.no_nullif),
+    ...semicolon(code),
     ...greatestLeast(sql, code),
   ];
 }

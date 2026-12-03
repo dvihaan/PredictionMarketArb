@@ -387,8 +387,9 @@ def encoded_length(sql):
 
 
 def _code(sql, blank_strings):
-    """The SQL without `--` comments (a `--` inside a string literal is not one) and, when `blank_strings`, with the
-    text of every string literal replaced by spaces."""
+    """The SQL without `--` comments (a `--` inside a string literal is not one), with `/* ... */` comments blanked
+    (spaces; the newlines stay, so line numbers do; a comment with no end runs to the end) and, when `blank_strings`,
+    with the text of every string literal replaced by spaces. A quote or `--` inside a block comment means nothing."""
     out, i, n = [], 0, len(sql)
     while i < n:
         if sql[i] == "'":
@@ -401,6 +402,11 @@ def _code(sql, blank_strings):
         elif sql.startswith("--", i):
             j = sql.find("\n", i)
             i = n if j < 0 else j                          # keep the newline
+        elif sql.startswith("/*", i):
+            j = sql.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            out.append(re.sub(r"[^\n]", " ", sql[i:j]))
+            i = j
         else:
             out.append(sql[i])
             i += 1
