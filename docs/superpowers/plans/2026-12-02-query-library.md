@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Progress:** plan approved 2026-12-02 (Binoy: subagent-driven; Q6 default 0.5¢); Tasks 10 of 10 done (1 parser and fill, 2 views/run/lint, 3 Q9 Q10, 4 Q1 Q2, 5 Q5, 6 Q6, 7 Q3 Q4, 8 Q7 Q8, 9 engine check, 10 cross-checks and real-data checks: 12 of 12 queries identical in both engines, design §5.10); whole-branch review next.
+**Progress:** plan approved 2026-12-02 (Binoy: subagent-driven; Q6 default 0.5¢); Tasks 10 of 10 done (1 parser and fill, 2 views/run/lint, 3 Q9 Q10, 4 Q1 Q2, 5 Q5, 6 Q6, 7 Q3 Q4, 8 Q7 Q8, 9 engine check, 10 cross-checks and real-data checks: 12 of 12 queries identical in both engines, design §5.10); final review fixes in (2026-12-03).
 
 **Goal:** The ten research questions as a library of readable `.sql` files with headers and `{{blank}}` filters,
 giving identical answers in DuckDB (browser, laptop) and Athena, with tests, a lint, an engine check and a laptop command.
@@ -37,7 +37,8 @@ pyarrow, `unittest` (`.venv/bin/python -m unittest discover -s tests`).
 - Output numbers: `CAST(round(x, n) AS DECIMAL(18, n))` with n = 2 for cents, dollars and hours, 1 for percent and
   seconds, 0 for book sizes and milliseconds, 2 for fill and trade quantities (fractional on Polymarket), 3 for prices
   and fee rates; counts stay integers.
-- Sums of DOUBLE columns (and of their products) are exact: `sum(CAST(x AS DECIMAL(18, 6)))`; a ratio of such sums
+- Sums of DOUBLE columns (and of their products) are exact: `sum(CAST(x AS DECIMAL(38, 12)))` (scale 12 is far below
+  any input's real decimals, so neither engine rounds a value before adding it); a ratio of such sums
   casts them back, `100.0 * CAST(sum(...) AS DOUBLE) / nullif(CAST(sum(...) AS DOUBLE), 0)`. Floating sums depend on
   the order the engine adds them in, which differs between engines and between Athena runs, and can flip a rounded
   digit (Q4 on real data: 43.75 exact came out 43.7 in DuckDB and 43.8 in Athena).

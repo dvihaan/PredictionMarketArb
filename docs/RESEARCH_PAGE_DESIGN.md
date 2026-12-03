@@ -503,9 +503,10 @@ over the manifest (local folder, S3, or the web address with the password); 3.I 
 7. Rounding: cents 2 decimals, dollars 2, percent 1, seconds 1, book sizes 0, fill and trade quantities 2 (they are
    fractional on Polymarket; a ruling in execution, 2026-12-02); each shown number is rounded and then
    cast to `DECIMAL`, so both engines print it the same way (Athena prints large and small doubles in E-notation).
-   Sums of floating-point columns are taken as exact decimals (`sum(CAST(x AS DECIMAL(18, 6)))`): a floating sum
-   depends on the order the engine adds in and can flip a rounded digit between engines or runs (found in
-   execution, 2026-12-02).
+   Sums of floating-point columns are taken as exact decimals (`sum(CAST(x AS DECIMAL(38, 12)))`; scale 12 is far
+   below any input's real decimals, so neither engine rounds a value before adding it): a floating sum depends on
+   the order the engine adds in and can flip a rounded digit between engines or runs (found in execution,
+   2026-12-02).
 8. Standard SQL that the page's DuckDB-WASM (1.29) also runs: the browser runs the library against the Python results
    in 3.I's checks.
 
@@ -553,8 +554,10 @@ Filters are as in RESEARCH_QUESTIONS.md unless stated; defaults: the last 7 days
   inside the hole is unknown (a ruling in execution, 2026-12-02). *Followed within W* = the other venue's first move in the same
   direction strictly after it comes within W. One row per pair and leading venue: moves, share followed within 1, 10
   and 60 s, typical delay of those followed within 60 s (median), share not followed within 60 s. A window that runs
-  into a coverage hole or past the end of the data before a follow is unknown and left out of that window's share
-  (the count of known ones is shown), as in Q4. Filters: dates, pair, minimum move.
+  into a coverage hole, a suspect row (suspect rows count as holes, §5.4) or past the end of the data before a follow
+  is unknown and left out of that window's share (the count of known ones is shown), as in Q4. A follow first seen
+  after a hole or a suspect stretch counts as followed at the time it was seen, so its delay can be longer than the
+  real one. Filters: dates, pair, minimum move.
 - **Q7 Maker results** (three files, Claude's call): **Q7a fills** (`maker_fills_live`, one row per fill), **Q7b summary**
   (`maker_fills_live`, one row per pair and resting venue: fills, contracts, quoted and realized edge per contract
   weighted by size, profit, return per year weighted by capital, markouts at 0, 1, 10 and 60 s weighted by size;
@@ -569,9 +572,10 @@ Filters are as in RESEARCH_QUESTIONS.md unless stated; defaults: the last 7 days
   repairs, trades and the untimed share, and whether the day's results are complete (with the reason). Reads no books
   (the table was built for this, §3.3).
 - **Q10 Pairs reference** (`pairs`). One row per pair from its latest row in the range: both questions, family, rule
-  status and note, the fee rates the analyses used (the venues' published rates since 2026-12-02), minimum order,
-  expected resolution, first and last day recorded, and whether it is still recorded (present on the latest day).
-  Filters: rule status, family, search by name.
+  status and note, the fee rates the analyses used for that day (the venue's published rate, or the pairs file's where
+  the venue publishes none; results from 2026-11-21 on were rebuilt with the published rates on 2026-12-02), minimum
+  order, expected resolution, first and last day recorded, and whether it is still recorded (present on the latest
+  day). Filters: rule status, family, search by name.
 
 ### 5.6 Checks
 
@@ -626,14 +630,14 @@ browser, a small daily summary table is a later option.
 Built subagent-driven from [the plan](superpowers/plans/2026-12-02-query-library.md): `research/library.py` (header
 parser, blank filling, DuckDB views, `run`, `lint`), `research/query.py` (the laptop command), 12 query files in
 `research/queries/`, `research/check_engines.py` (DuckDB vs Athena) and `research/crosscheck.py` (plain-Python
-recomputations); 579 tests.
+recomputations); 593 tests.
 
 **Checks on real data** (published results after the Nov 21 fee rebuild):
 
 | Check | Result |
 |---|---|
 | Lint | 12 files, 0 problems |
-| Engine check, Nov 24–26, every query with its defaults (Q2, Q6 on the busiest pair) | 12 of 12 identical in DuckDB and Athena, twice; Athena scanned 32 MB (about $0.0002, plus the 10 MB minimum per query) |
+| Engine check, Nov 24–26, every query with its defaults (Q2 on the busiest pair) | 12 of 12 identical in DuckDB and Athena, twice; Athena scanned 32 MB (about $0.0002, plus the 10 MB minimum per query) |
 | Engine check with a fractional `n_s` (Q5, 1.5 s) | identical |
 | Q3 vs the episodes summary, Nov 16–Dec 2 | 7,480 opportunities and 72 actionable in both |
 | Q9 vs `daily_quality`, Nov 16–Dec 2 | 34 rows, 0 differ |
@@ -644,7 +648,7 @@ recomputations); 579 tests.
 0.9–1.2 s and 94–242 MB except Q6 (7.8 s, 420 MB) and Q8 (1.9 s, about 1 GB). These are the first input to 3.I's rule
 for when the page sends a query to Athena: Q8's memory is the one to watch in the browser.
 
-**Encoded length** of the unfilled bodies: Q3 11,150 and Q6 10,357 characters, over today's 8 KB URL limit; Q4 7,257;
+**Encoded length** of the unfilled bodies: Q3 11,151 and Q6 10,595 characters, over today's 8 KB URL limit; Q4 7,265;
 the rest under 6,700. Q3 and Q6 can run on Athena from the page only after 3.I moves the request to a body.
 
 **Learned in execution** (each a ruling in the plan's ledger; the rules are in §5.4):
@@ -665,5 +669,5 @@ the rest under 6,700. Q3 and Q6 can run on Athena from the page only after 3.I m
 - Q5 shows the suspect share as §5.4 says (the plan had left it out); a Q6 move is measured against the previous row,
   so the first row after a hole is never a move (§5.5).
 
-**Left for later:** the minor findings parked during the task reviews are triaged in the branch's final review (the
-ones kept go to TASKS.md); the page (3.I) must not offer `all` for a required pair filter (Q2).
+**Left for later:** TASKS.md's 3.H follow-ups (from the final review). The page (3.I) should simply not offer `all`
+for a required pair filter (Q2): `fill()` rejects it.
