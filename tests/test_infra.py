@@ -83,7 +83,13 @@ const cases = [
    r => r.uri === '/curated/results/pairs/date=2026-12-03/a.parquet'],
   ['a page whose name starts like the folder is not blocked', req('/assistants.html', {}, {pma_auth: {value: H}}),
    r => r.uri === '/assistants.html'],
-  ['a malformed encoding does not crash the check', req('/%E0%A4%A', {}, {pma_auth: {value: H}}), r => r.uri === '/%E0%A4%A'],
+  ['a path that cannot be decoded is 403, even with the cookie', req('/%E0%A4%A', {}, {pma_auth: {value: H}}),
+   r => r.statusCode === 403],
+  ['an undecodable path to assistant records is 403', req('/assistant/%E0%A4%A/x.json', {authorization: {value: 'Bearer s3cret:pw'}}),
+   r => r.statusCode === 403],
+  ['an encoded path with a bad escape after it is 403', req('/%61ssistant/2026/%zz.json', {}, {pma_auth: {value: H}}),
+   r => r.statusCode === 403],
+  ['a lone % is 403 without a password too', req('/curated/100%.parquet'), r => r.statusCode === 403],
   ['a path through /../ to assistant records is 403', req('/x/../assistant/2026/12/03/x.json', {authorization: {value: 'Bearer s3cret:pw'}}),
    r => r.statusCode === 403],
   ['an encoded /../ to assistant records is 403', req('/x/%2e%2e/assistant/2026/12/03/x.json', {authorization: {value: 'Bearer s3cret:pw'}}),
@@ -212,6 +218,12 @@ class ChangeSetGuardTest(unittest.TestCase):
         self.assertTrue(self.guard.blocked_changes({"Changes": [change("DataBucket", replacement="Conditional")]}))
         self.assertTrue(self.guard.blocked_changes({"Changes": [change("DataBucket", replacement="True")]}))
         self.assertEqual(self.guard.blocked_changes({"Changes": [change("DataBucket")]}), [])
+
+    def test_a_change_to_the_data_buckets_policy_is_not_a_change_to_the_bucket(self):
+        # the policy is its own resource (DataBucketPolicy): modifying it, as the assistant/ deny does, passes
+        self.assertEqual(self.guard.blocked_changes({"Changes": [change("DataBucketPolicy")]}), [])
+        self.assertEqual(self.guard.blocked_changes({"Changes": [change("DataBucketPolicy", replacement="True")]}), [])
+        self.assertEqual(resources()["DataBucketPolicy"]["Type"], "AWS::S3::BucketPolicy")
 
     def test_other_resources_pass(self):
         self.assertEqual(self.guard.blocked_changes({"Changes": [change("NightlySchedule", action="Add"),
@@ -855,6 +867,16 @@ class AssistantStackTest(unittest.TestCase):
         self.assertNotIn("s3:DeleteObject", {a for a, _ in allow})
         self.assertEqual({a for a, _ in allow if a.startswith("bedrock:")}, set())
         self.assertEqual({r for a, r in allow if a == "lambda:InvokeFunction"}, {"AssistantWorker.Arn"})
+
+    def test_cloudfront_may_read_the_data_bucket_but_never_the_assistant_records(self):
+        statements = {st["Sid"]: st for st in self.res["DataBucketPolicy"]["Properties"]["PolicyDocument"]["Statement"]}
+        allow, deny = statements["CloudFrontReadOnly"], statements["CloudFrontNeverReadsAssistantRecords"]
+        self.assertEqual((allow["Effect"], allow["Action"], allow["Resource"]), ("Allow", "s3:GetObject",
+                                                                                "${DataBucket.Arn}/*"))
+        self.assertEqual((deny["Effect"], deny["Principal"], deny["Action"], deny["Resource"]),
+                         ("Deny", {"Service": "cloudfront.amazonaws.com"}, "s3:GetObject",
+                          "${DataBucket.Arn}/assistant/*"))
+        self.assertNotIn("Condition", deny)                   # every distribution, not only this stack's
 
     def test_the_worker_is_never_retried(self):
         """A retried asynchronous invocation would call Bedrock, and bill, again (assistant_worker's docstring)."""

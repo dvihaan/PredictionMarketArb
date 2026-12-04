@@ -216,6 +216,13 @@ Resources:
             Condition:
               StringEquals:
                 AWS:SourceArn: !Sub "arn:aws:cloudfront::${AWS::AccountId}:distribution/${Distribution}"
+          # The assistant's records are read by the API function only (its role), never through CloudFront: an
+          # explicit deny, so the AuthFunction's path check is not the only guard of that folder.
+          - Sid: CloudFrontNeverReadsAssistantRecords
+            Effect: Deny
+            Principal: {Service: cloudfront.amazonaws.com}
+            Action: s3:GetObject
+            Resource: !Sub "${DataBucket.Arn}/assistant/*"
 
   # ---------------------------------------------------------------- recorder instance
   RecorderRole:
@@ -1470,10 +1477,11 @@ Resources:
           var req = event.request;
           var uri = req.uri;
           // The assistant's records (assistant/ in the bucket) are read only by the API function, never through this
-          // address, whatever the password. The path is decoded first, so an encoded spelling does not get past, and a
-          // path with a dot segment (/../ /./ or one at the end) is refused, so it cannot lead there either.
-          var path = uri;
-          try { path = decodeURIComponent(uri); } catch (e) { }
+          // address, whatever the password. The path is decoded first, so an encoded spelling does not get past (a
+          // path that cannot be decoded is refused), and a path with a dot segment (/../ /./ or one at the end) is
+          // refused, so it cannot lead there either. The data bucket's policy denies CloudFront that folder as well.
+          var path;
+          try { path = decodeURIComponent(uri); } catch (e) { return {statusCode: 403, statusDescription: 'Forbidden'}; }
           if (path.indexOf('/assistant/') === 0 || path.indexOf('/../') !== -1 || path.indexOf('/./') !== -1 ||
               path.slice(-3) === '/..' || path.slice(-2) === '/.') {
             return {statusCode: 403, statusDescription: 'Forbidden'};
