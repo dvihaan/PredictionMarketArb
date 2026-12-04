@@ -5,17 +5,28 @@
 #
 # Optional environment: BRANCH (default arch-redesign), REGION (default us-east-2), STACK (default
 # prediction-market-arb), INSTANCE_TYPE (default t4g.micro). Needs the AWS CLI with credentials.
-#   PLAN_ONLY=1               show what the deploy would change, then stop (nothing deployed, pages not uploaded)
+#   PLAN_ONLY=1               show what the deploy would change, then stop (nothing deployed, pages not uploaded; the
+#                             functions' code is still uploaded to code/lambda/, which nothing uses until a deploy)
 #   ALLOW_RECORDER_CHANGE=1   execute even a change set that changes the recorder machine or the data bucket
 #   SCHEDULES_STATE=ENABLED|DISABLED   turn the job machines' nightly and refresh schedules on or off; when unset, the
 #                             stack keeps their current state (a routine deploy never flips them)
 #   NIGHTLY_INSTANCE_TYPE, REFRESH_INSTANCE_TYPE   job machine sizes; when unset, the stack keeps its current ones
+#   BUDGET_AMOUNT             the monthly budget in USD (default 70, the template's default; always passed, see below)
+#   ASSISTANT_CAP_USD, ASSISTANT_MODEL   the assistant's monthly spend cap in USD and its model (opus-5-5 or
+#                             sonnet-5-5); when unset, the stack keeps its current ones (first deploy: 50, opus-5-5)
 #   DEPLOY_BUCKET=<bucket>    first deploy only: an existing bucket to stage the template in (later deploys use the
 #                             project's data bucket, under deploy/; the template is over CloudFormation's 51,200-byte
 #                             limit for templates sent inline)
 #
 # Note: `cloudformation deploy` keeps the STORED value of any stack parameter not passed below, even if the
-# template's default has changed. Pass every parameter whose value should follow this script.
+# template's default has changed. Pass every parameter whose value should follow this script (BudgetAmount does).
+#
+# The API functions' code is infra/api/ (the query API and the assistant worker, one package). The template says
+# `Code: api/`; `aws cloudformation package` zips that folder, uploads it to the data bucket under code/lambda/ and
+# writes a copy of the template that points at the upload, which is the template deployed. The zip is made from a clean
+# copy of the folder's .py files with a fixed modification time and mode (the zip stores both, and the upload's name is
+# its hash), so the upload's name, and so the functions' version, changes only with the code: an unchanged deploy ends
+# at "No changes to deploy".
 #
 # The recorder's machine image is pinned. The stack's AmiId parameter is an SSM-parameter type that CloudFormation
 # looks up again on every update; left at "latest Amazon Linux 2023", a newer image would change the recorder's
@@ -28,6 +39,8 @@
 # never printed or stored in the repository; only its SHA-256 goes to CloudFormation. To read it:
 #   aws ssm get-parameter --region us-east-2 --name /prediction-market-arb/web/password --with-decryption \
 #     --query Parameter.Value --output text
+#
+# The pages are uploaded by `infra/update.sh site` (which can also be run alone, for a change to the pages only).
 set -euo pipefail
 
 REGION="${REGION:-us-east-2}"
@@ -76,10 +89,13 @@ else
   exit 1
 fi
 AMI_OVERRIDE=()
-JOB_OVERRIDES=()
-[ -n "${SCHEDULES_STATE:-}" ] && JOB_OVERRIDES+=("SchedulesState=$SCHEDULES_STATE")
-[ -n "${NIGHTLY_INSTANCE_TYPE:-}" ] && JOB_OVERRIDES+=("NightlyInstanceType=$NIGHTLY_INSTANCE_TYPE")
-[ -n "${REFRESH_INSTANCE_TYPE:-}" ] && JOB_OVERRIDES+=("RefreshInstanceType=$REFRESH_INSTANCE_TYPE")
+PARAM_OVERRIDES=()
+[ -n "${SCHEDULES_STATE:-}" ] && PARAM_OVERRIDES+=("SchedulesState=$SCHEDULES_STATE")
+[ -n "${NIGHTLY_INSTANCE_TYPE:-}" ] && PARAM_OVERRIDES+=("NightlyInstanceType=$NIGHTLY_INSTANCE_TYPE")
+[ -n "${REFRESH_INSTANCE_TYPE:-}" ] && PARAM_OVERRIDES+=("RefreshInstanceType=$REFRESH_INSTANCE_TYPE")
+PARAM_OVERRIDES+=("BudgetAmount=${BUDGET_AMOUNT:-70}")
+[ -n "${ASSISTANT_CAP_USD:-}" ] && PARAM_OVERRIDES+=("AssistantCapUsd=$ASSISTANT_CAP_USD")
+[ -n "${ASSISTANT_MODEL:-}" ] && PARAM_OVERRIDES+=("AssistantModel=$ASSISTANT_MODEL")
 if [ "$STACK_EXISTS" = 1 ]; then
   echo "== Pinning the recorder's machine image"
   RECORDER_IMAGE="$(aws ec2 describe-instances --region "$REGION" --instance-ids "$(out RecorderInstanceId)" \
@@ -109,16 +125,27 @@ else
   fi
 fi
 
+echo "== Packaging the functions' code (infra/api/)"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+mkdir "$WORK/api"
+cp "$HERE/stack.yaml" "$WORK/stack.yaml"
+cp "$HERE"/api/*.py "$WORK/api/"
+chmod 644 "$WORK"/api/*.py
+touch -t 202001010000 "$WORK"/api/*.py
+aws cloudformation package --region "$REGION" --template-file "$WORK/stack.yaml" \
+  --s3-bucket "$TEMPLATE_BUCKET" --s3-prefix code/lambda --output-template-file "$WORK/packaged.yaml" >/dev/null
+
 echo "== Preparing the change set for $STACK in $REGION (branch $BRANCH, instance $INSTANCE_TYPE)"
 DEPLOY_OUT="$(aws cloudformation deploy --region "$REGION" --stack-name "$STACK" \
-  --template-file "$HERE/stack.yaml" \
+  --template-file "$WORK/packaged.yaml" \
   --s3-bucket "$TEMPLATE_BUCKET" --s3-prefix deploy \
   --capabilities CAPABILITY_IAM \
   --no-execute-changeset \
   --no-fail-on-empty-changeset \
   --tags "${TAGS[@]}" \
   --parameter-overrides "AlertEmail1=$EMAIL1" "AlertEmail2=${EMAIL2:-}" "WebPasswordHash=$HASH" "RepoBranch=$BRANCH" \
-    "InstanceType=$INSTANCE_TYPE" ${AMI_OVERRIDE[@]+"${AMI_OVERRIDE[@]}"} ${JOB_OVERRIDES[@]+"${JOB_OVERRIDES[@]}"} \
+    "InstanceType=$INSTANCE_TYPE" ${AMI_OVERRIDE[@]+"${AMI_OVERRIDE[@]}"} ${PARAM_OVERRIDES[@]+"${PARAM_OVERRIDES[@]}"} \
     2>&1)" || { echo "$DEPLOY_OUT"; exit 1; }
 
 if grep -q "No changes to deploy" <<< "$DEPLOY_OUT"; then
@@ -157,11 +184,8 @@ fi
 BUCKET="$(out DataBucketName)"
 URL="$(out WebUrl)"
 
-echo "== Uploading web pages to s3://$BUCKET/"
-for f in index.html login.html; do
-  aws s3 cp --region "$REGION" "$HERE/site/$f" "s3://$BUCKET/$f" --content-type "text/html; charset=utf-8" \
-    --cache-control "no-cache" >/dev/null
-done
+echo "== Uploading the web pages"
+REGION="$REGION" STACK="$STACK" "$HERE/update.sh" site
 
 echo
 echo "Done."

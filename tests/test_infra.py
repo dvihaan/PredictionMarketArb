@@ -1,17 +1,22 @@
-"""Tests for the code embedded in infra/stack.yaml: the CloudFront password function (run in Node,
-skipped if Node isn't installed) and the Athena query Lambda (run with a fake Athena client).
+"""Tests for infra/stack.yaml and the scripts that deploy it: the CloudFront password function (run in Node, skipped
+if Node isn't installed), the assistant's stack resources and permissions, deploy.sh, update.sh and ops.sh (each run
+against a fake AWS command), and the change-set guard. The API functions' own code is tested in test_api.py and
+test_worker.py.
 
     .venv/bin/python -m unittest discover -s tests
 """
 import hashlib
+import importlib.util
 import json
 import os
+import re
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
-import types
 import unittest
+from datetime import datetime
 
 import yaml
 
@@ -34,9 +39,13 @@ def _any_tag(loader, tag_suffix, node):
 CfnLoader.add_multi_constructor("!", _any_tag)
 
 
-def resources():
+def template():
     with open(TEMPLATE, encoding="utf-8") as f:
-        return yaml.load(f, Loader=CfnLoader)["Resources"]
+        return yaml.load(f, Loader=CfnLoader)
+
+
+def resources():
+    return template()["Resources"]
 
 
 PASSWORD = "s3cret:pw"            # contains a colon on purpose
@@ -61,6 +70,31 @@ const cases = [
    req('/curated/a.parquet', {authorization: {value: 'Basic ' + b64('vihaan:s3cret:pw')}}), r => r.uri === '/curated/a.parquet'],
   ['Basic wrong password fails', req('/curated/a.parquet', {authorization: {value: 'Basic ' + b64('vihaan:wrong')}}),
    r => r.statusCode === 401],
+  ['assistant records are 403 with the right password', req('/assistant/2026/12/03/x.json', {authorization: {value: 'Bearer s3cret:pw'}}),
+   r => r.statusCode === 403],
+  ['assistant records are 403 with the cookie', req('/assistant/2026/12/03/x.json', {}, {pma_auth: {value: H}}),
+   r => r.statusCode === 403],
+  ['assistant records are 403 without a password too', req('/assistant/2026/12/03/x.json'), r => r.statusCode === 403],
+  ['an encoded path to assistant records is 403', req('/%61ssistant/2026/12/03/x.json', {authorization: {value: 'Bearer s3cret:pw'}}),
+   r => r.statusCode === 403],
+  ['curated data still passes with the right password', req('/curated/results/pairs/date=2026-12-03/a.parquet', {authorization: {value: 'Bearer s3cret:pw'}}),
+   r => r.uri === '/curated/results/pairs/date=2026-12-03/a.parquet'],
+  ['a page whose name starts like the folder is not blocked', req('/assistants.html', {}, {pma_auth: {value: H}}),
+   r => r.uri === '/assistants.html'],
+  ['a malformed encoding does not crash the check', req('/%E0%A4%A', {}, {pma_auth: {value: H}}), r => r.uri === '/%E0%A4%A'],
+  ['a path through /../ to assistant records is 403', req('/x/../assistant/2026/12/03/x.json', {authorization: {value: 'Bearer s3cret:pw'}}),
+   r => r.statusCode === 403],
+  ['an encoded /../ to assistant records is 403', req('/x/%2e%2e/assistant/2026/12/03/x.json', {authorization: {value: 'Bearer s3cret:pw'}}),
+   r => r.statusCode === 403],
+  ['an encoded slash and dots to assistant records is 403', req('/x%2F..%2Fassistant/2026/12/03/x.json', {authorization: {value: 'Bearer s3cret:pw'}}),
+   r => r.statusCode === 403],
+  ['a /./ segment is 403', req('/curated/./a.parquet', {authorization: {value: 'Bearer s3cret:pw'}}), r => r.statusCode === 403],
+  ['a path ending in /.. is 403', req('/curated/..', {authorization: {value: 'Bearer s3cret:pw'}}), r => r.statusCode === 403],
+  ['a path ending in /. is 403', req('/curated/.', {authorization: {value: 'Bearer s3cret:pw'}}), r => r.statusCode === 403],
+  ['dots inside a name are not a dot segment', req('/curated/a..b.parquet', {authorization: {value: 'Bearer s3cret:pw'}}),
+   r => r.uri === '/curated/a..b.parquet'],
+  ['a name that starts with dots is not a dot segment', req('/curated/..hidden', {authorization: {value: 'Bearer s3cret:pw'}}),
+   r => r.uri === '/curated/..hidden'],
 ];
 let failed = [];
 for (const [name, ev, check] of cases) { if (!check(handler(ev))) failed.push(name); }
@@ -139,81 +173,6 @@ class AlarmDesignTest(unittest.TestCase):
         self.check("NightlyJobAlarm", 3600, 26)
 
 
-class FakeAthena:
-    class exceptions:
-        class InvalidRequestException(Exception):
-            pass
-
-    def __init__(self, running_states=()):
-        self.running_states = list(running_states)
-        self.started = []
-
-    def list_query_executions(self, **kw):
-        return {"QueryExecutionIds": [f"id-{i}" for i in range(len(self.running_states))]}
-
-    def batch_get_query_execution(self, QueryExecutionIds):
-        return {"QueryExecutions": [{"Status": {"State": s}} for s in self.running_states]}
-
-    def start_query_execution(self, **kw):
-        self.started.append(kw)
-        return {"QueryExecutionId": "11111111-2222-3333-4444-555555555555"}
-
-    def get_query_execution(self, QueryExecutionId):
-        return {"QueryExecution": {"WorkGroup": "wg", "Status": {"State": "SUCCEEDED"},
-                                   "Statistics": {"DataScannedInBytes": 123, "TotalExecutionTimeInMillis": 456}}}
-
-    def get_query_results(self, QueryExecutionId, MaxResults):
-        return {"ResultSet": {"ResultSetMetadata": {"ColumnInfo": [{"Name": "n"}]},
-                              "Rows": [{"Data": [{"VarCharValue": "n"}]}, {"Data": [{"VarCharValue": "7"}]}]}}
-
-
-class QueryFunctionTest(unittest.TestCase):
-    def load(self, athena):
-        code = resources()["QueryFunction"]["Properties"]["Code"]["ZipFile"]
-        fake_boto3 = types.SimpleNamespace(client=lambda name: athena)
-        saved = sys.modules.get("boto3")
-        sys.modules["boto3"] = fake_boto3
-        os.environ.update(WORKGROUP="wg", DATABASE="db", MAX_RUNNING="2")
-        try:
-            mod = types.ModuleType("query_lambda")
-            exec(compile(code, "query_lambda", "exec"), mod.__dict__)
-        finally:
-            if saved is None:
-                sys.modules.pop("boto3", None)
-            else:
-                sys.modules["boto3"] = saved
-        return mod
-
-    def call(self, mod, path, **q):
-        r = mod.handler({"rawPath": path, "queryStringParameters": q}, None)
-        return r["statusCode"], json.loads(r["body"])
-
-    def test_starts_read_only_query(self):
-        athena = FakeAthena()
-        code, body = self.call(self.load(athena), "/api/query", sql="SELECT count(*) FROM books;")
-        self.assertEqual(code, 200)
-        self.assertEqual(athena.started[0]["QueryString"], "SELECT count(*) FROM books")
-        self.assertEqual(athena.started[0]["WorkGroup"], "wg")
-
-    def test_rejects_writes_and_multiple_statements(self):
-        mod = self.load(FakeAthena())
-        for sql in ("DROP TABLE books", "CREATE TABLE x AS SELECT 1", "SELECT 1; DROP TABLE books", ""):
-            self.assertEqual(self.call(mod, "/api/query", sql=sql)[0], 400, sql)
-
-    def test_limits_concurrent_queries(self):
-        code, _ = self.call(self.load(FakeAthena(["RUNNING", "QUEUED"])), "/api/query", sql="SELECT 1")
-        self.assertEqual(code, 429)
-
-    def test_status_and_results(self):
-        mod = self.load(FakeAthena())
-        qid = "11111111-2222-3333-4444-555555555555"
-        code, body = self.call(mod, "/api/status", id=qid)
-        self.assertEqual((code, body["state"], body["csv"]), (200, "SUCCEEDED", f"/athena-results/{qid}.csv"))
-        code, body = self.call(mod, "/api/results", id=qid)
-        self.assertEqual(body, {"columns": ["n"], "rows": [["7"]], "truncated": False})
-        self.assertEqual(self.call(mod, "/api/status", id="../etc")[0], 400)
-
-
 GUARD = os.path.join(ROOT, "infra", "changeset_guard.py")
 
 
@@ -275,12 +234,16 @@ class ChangeSetGuardTest(unittest.TestCase):
 
 
 FAKE_AWS = r'''#!/usr/bin/env python3
-"""A stand-in for the AWS CLI: answers from the scenario in $FAKE_AWS_SCENARIO and logs each call to $FAKE_AWS_LOG."""
-import json, os, sys
+"""A stand-in for the AWS CLI: answers from the scenario in $FAKE_AWS_SCENARIO and logs each call to $FAKE_AWS_LOG
+(one shell-quoted line per call; a line starting "# " is a note about the call before it)."""
+import json, os, shlex, shutil, sys
 args = sys.argv[1:]
 sc = json.loads(os.environ["FAKE_AWS_SCENARIO"])
 with open(os.environ["FAKE_AWS_LOG"], "a") as f:
-    f.write(" ".join(args) + "\n")
+    f.write(shlex.join(args) + "\n")
+def note(**what):
+    with open(os.environ["FAKE_AWS_LOG"], "a") as f:
+        f.write("# " + json.dumps(what) + "\n")
 def arg(name):
     return args[args.index(name) + 1] if name in args else ""
 svc, op = args[0], args[1]
@@ -306,9 +269,22 @@ elif (svc, op) == ("cloudformation", "describe-stacks"):
     elif "RecorderInstanceId" in q:
         print("i-0abc")
     else:
-        print("x")
+        print(sc.get("bucket", "x") if "DataBucketName" in q else "x")
 elif (svc, op) == ("ec2", "describe-instances"):
     print("ami-0abc")
+elif (svc, op) == ("cloudformation", "package"):
+    if sc.get("package_fails"):
+        sys.stderr.write("Unable to upload artifact api/ referenced by Code parameter\n")
+        sys.exit(1)
+    template = arg("--template-file")
+    api = os.path.join(os.path.dirname(template), "api")
+    if not os.path.isdir(api):
+        sys.stderr.write("Parameter Code of resource QueryFunction refers to a file or folder that does not exist\n")
+        sys.exit(1)
+    note(api=sorted(os.listdir(api)),
+         files={n: [os.stat(os.path.join(api, n)).st_mtime_ns, os.stat(os.path.join(api, n)).st_mode & 0o777]
+                for n in sorted(os.listdir(api))})
+    shutil.copyfile(template, arg("--output-template-file"))
 elif (svc, op) == ("cloudformation", "deploy"):
     if sc.get("changes") is None:
         print("\nNo changes to deploy. Stack s is up to date")
@@ -319,30 +295,63 @@ elif (svc, op) == ("cloudformation", "deploy"):
 elif (svc, op) == ("cloudformation", "describe-change-set"):
     changes = [{"Type": "Resource", "ResourceChange": c} for c in sc["changes"]]
     print(len(changes) if "length" in arg("--query") else json.dumps({"Status": "CREATE_COMPLETE", "Changes": changes}))
+elif (svc, op) == ("s3", "sync"):
+    source = args[[a.startswith("s3://") for a in args].index(True) - 1]
+    note(synced=sorted(os.listdir(source)) if os.path.isdir(source) else None)
+elif (svc, op) == ("s3", "ls"):
+    if sc.get("s3_ls_error"):
+        sys.stderr.write("An error occurred (AccessDenied) when calling the ListObjectsV2 operation: Access Denied\n")
+        sys.exit(255)
+    if not sc.get("s3_ls"):
+        sys.exit(1)                 # the real command: nothing under the prefix is exit status 1 and no output
+    print("\n".join(sc["s3_ls"]))
+elif (svc, op) == ("s3", "cp") and args[-1] == "-":
+    key = [a for a in args if a.startswith("s3://")][0].split("/", 3)[3]
+    sys.stdout.write(json.dumps(sc["records"][key]))
 '''
 
 
-class DeployScriptTest(unittest.TestCase):
-    """infra/deploy.sh against a fake AWS CLI: which calls it makes in each situation (no real AWS)."""
+class FakeAwsMixin:
+    """Runs one of the infra/ scripts with a fake `aws` (and a `git` that is only logged, and fails) first in the PATH;
+    calls_of(log) turns the log into one argument list per call."""
 
-    def run_deploy(self, stack, changes=None, ami_param=True, **env):
+    def run_script(self, script, args=(), scenario=None, bundler_fails=False, **env):
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp)
-        fake = os.path.join(tmp, "aws")
-        with open(fake, "w") as f:
-            f.write(FAKE_AWS.replace("/usr/bin/env python3", sys.executable, 1))
-        os.chmod(fake, 0o755)
+        shims = {"aws": FAKE_AWS.replace("/usr/bin/env python3", sys.executable, 1),
+                 "git": '#!/bin/sh\necho "git $*" >> "$FAKE_AWS_LOG"\nexit 1\n'}
+        if bundler_fails:
+            shims["python3"] = '#!/bin/sh\necho "the bundler failed" >&2\nexit 1\n'
+        for name, body in shims.items():
+            with open(os.path.join(tmp, name), "w") as f:
+                f.write(body)
+            os.chmod(os.path.join(tmp, name), 0o755)
         log = os.path.join(tmp, "calls.log")
         open(log, "w").close()
-        full_env = {**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "ALERT_EMAILS": "a@example.invalid",
-                    "FAKE_AWS_LOG": log,
-                    "FAKE_AWS_SCENARIO": json.dumps({"stack": stack, "changes": changes, "ami_param": ami_param}),
-                    **env}
-        p = subprocess.run(["bash", os.path.join(ROOT, "infra", "deploy.sh")], env=full_env, capture_output=True,
+        full_env = {**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "FAKE_AWS_LOG": log,
+                    "FAKE_AWS_SCENARIO": json.dumps({"stack": "UPDATE_COMPLETE", **(scenario or {})}), **env}
+        p = subprocess.run(["bash", os.path.join(ROOT, "infra", script), *args], env=full_env, capture_output=True,
                            text=True, timeout=60)
         with open(log) as f:
             calls = f.read()
         return p, calls
+
+    @staticmethod
+    def calls_of(log):
+        return [shlex.split(line) for line in log.splitlines() if line and not line.startswith("# ")]
+
+    @staticmethod
+    def notes_of(log):
+        return [json.loads(line[2:]) for line in log.splitlines() if line.startswith("# ")]
+
+
+class DeployScriptTest(FakeAwsMixin, unittest.TestCase):
+    """infra/deploy.sh against a fake AWS CLI: which calls it makes in each situation (no real AWS)."""
+
+    def run_deploy(self, stack, changes=None, ami_param=True, package_fails=False, **env):
+        return self.run_script("deploy.sh", scenario={"stack": stack, "changes": changes, "ami_param": ami_param,
+                                                      "package_fails": package_fails},
+                               ALERT_EMAILS="a@example.invalid", **env)
 
     REC = {"LogicalResourceId": "RecorderInstance", "Action": "Modify", "Replacement": "Conditional",
            "ResourceType": "AWS::EC2::Instance"}
@@ -407,6 +416,92 @@ class DeployScriptTest(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertNotIn("ec2 describe-instances", calls)
         self.assertIn("execute-change-set", calls)
+
+    def test_schedules_state_passed_only_when_set(self):
+        safe = [self.SAFE]
+        _, calls = self.run_deploy("UPDATE_COMPLETE", changes=safe, PLAN_ONLY="1")
+        self.assertNotIn("SchedulesState=", calls)
+        _, calls = self.run_deploy("UPDATE_COMPLETE", changes=safe, PLAN_ONLY="1", SCHEDULES_STATE="ENABLED")
+        self.assertIn("SchedulesState=ENABLED", calls)
+
+    # ---- the functions' code is packaged, the parameters follow the script, the pages go up
+
+    def first_call(self, calls, service, operation):
+        return next(c for c in self.calls_of(calls) if c[:2] == [service, operation])
+
+    def test_the_function_code_is_packaged_into_the_data_bucket_before_the_deploy(self):
+        _, calls = self.run_deploy("UPDATE_COMPLETE", changes=[self.SAFE], PLAN_ONLY="1")
+        package, deploy = self.first_call(calls, "cloudformation", "package"), \
+            self.first_call(calls, "cloudformation", "deploy")
+        order = self.calls_of(calls)
+        self.assertLess(order.index(package), order.index(deploy))
+        self.assertEqual((option(package, "--s3-bucket"), option(package, "--s3-prefix")), ("x", "code/lambda"))
+        # the deploy takes the packaged template (Code: api/ rewritten to the uploaded zip), staged as before
+        self.assertEqual(option(deploy, "--template-file"), option(package, "--output-template-file"))
+        self.assertNotEqual(option(deploy, "--template-file"), TEMPLATE)
+        self.assertEqual((option(deploy, "--s3-bucket"), option(deploy, "--s3-prefix")), ("x", "deploy"))
+
+    def test_the_package_is_a_clean_copy_with_only_the_python_files(self):
+        """A __pycache__ in the zip would change its hash on every run and update the functions for nothing."""
+        _, calls = self.run_deploy("UPDATE_COMPLETE", changes=[self.SAFE], PLAN_ONLY="1")
+        api = os.path.join(ROOT, "infra", "api")
+        (note,) = self.notes_of(calls)
+        self.assertEqual(note["api"], sorted(n for n in os.listdir(api) if n.endswith(".py")))
+        self.assertTrue({"query_api.py", "assistant_worker.py", "common.py"} <= set(note["api"]))
+        package = self.first_call(calls, "cloudformation", "package")
+        self.assertFalse(os.path.exists(os.path.dirname(option(package, "--template-file"))))   # removed afterwards
+
+    def test_the_package_folder_is_the_same_on_every_run(self):
+        """`aws cloudformation package` hashes a zip that stores each file's modification time and mode, so the copies get
+        a fixed time and mode: the code/lambda/ key (and the functions' version) then changes only with the code, and an
+        unchanged deploy reaches "No changes to deploy"."""
+        runs = []
+        for _ in range(2):          # built one after the other: the copies are made at different moments
+            _, calls = self.run_deploy("UPDATE_COMPLETE", changes=[self.SAFE], PLAN_ONLY="1")
+            (note,) = self.notes_of(calls)
+            runs.append(note["files"])
+        self.assertEqual(runs[0], runs[1])
+        self.assertEqual(len({tuple(v) for v in runs[0].values()}), 1)               # one time and one mode for all
+        (mtime_ns, mode), = {tuple(v) for v in runs[0].values()}
+        self.assertEqual(mode, 0o644)
+        source = os.stat(os.path.join(ROOT, "infra", "api", "common.py")).st_mtime_ns
+        self.assertNotEqual(mtime_ns, source)           # a fixed date, not the checkout's: a git checkout changes nothing
+        self.assertEqual(datetime.fromtimestamp(mtime_ns / 1e9).strftime("%Y-%m-%d %H:%M"), "2020-01-01 00:00")
+
+    def test_a_first_deploy_packages_into_the_staging_bucket(self):
+        _, calls = self.run_deploy("missing", changes=[self.SAFE], PLAN_ONLY="1", DEPLOY_BUCKET="staging")
+        package = self.first_call(calls, "cloudformation", "package")
+        self.assertEqual((option(package, "--s3-bucket"), option(package, "--s3-prefix")), ("staging", "code/lambda"))
+
+    def test_a_failed_package_deploys_nothing(self):
+        p, calls = self.run_deploy("UPDATE_COMPLETE", changes=[self.SAFE], package_fails=True)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertNotIn("cloudformation deploy", calls)
+        self.assertNotIn("execute-change-set", calls)
+
+    def test_the_budget_follows_the_script_and_the_assistant_parameters_only_when_set(self):
+        """`cloudformation deploy` keeps a stored parameter unless it is passed: the new budget needs passing."""
+        default = template()["Parameters"]["BudgetAmount"]["Default"]
+        deploy = self.first_call(self.run_deploy("UPDATE_COMPLETE", changes=[self.SAFE], PLAN_ONLY="1")[1],
+                                 "cloudformation", "deploy")
+        overrides = deploy[deploy.index("--parameter-overrides") + 1:]
+        self.assertIn(f"BudgetAmount={default}", overrides)
+        self.assertFalse([o for o in overrides if o.startswith("Assistant")])
+        deploy = self.first_call(self.run_deploy("UPDATE_COMPLETE", changes=[self.SAFE], PLAN_ONLY="1",
+                                                 BUDGET_AMOUNT="90", ASSISTANT_CAP_USD="30",
+                                                 ASSISTANT_MODEL="sonnet-5-5")[1], "cloudformation", "deploy")
+        overrides = deploy[deploy.index("--parameter-overrides") + 1:]
+        self.assertTrue({"BudgetAmount=90", "AssistantCapUsd=30", "AssistantModel=sonnet-5-5"} <= set(overrides))
+
+    def test_the_pages_and_the_site_folders_go_up_after_a_deploy_through_update_sh_site(self):
+        p, calls = self.run_deploy("UPDATE_COMPLETE", changes=[self.SAFE])
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        uploads = [c for c in self.calls_of(calls) if c[0] == "s3"]
+        self.assertEqual(sorted(destination(c) for c in uploads if c[1] == "cp"), ["s3://x/index.html", "s3://x/login.html"])
+        self.assertEqual({destination(c) for c in uploads if c[1] == "sync"}, {"s3://x/js/", "s3://x/library/", "s3://x/vendor/"})
+        self.assertTrue(all(destination(c) != "s3://x/" for c in uploads))
+        order = [c for c in self.calls_of(calls) if c[:2] == ["cloudformation", "execute-change-set"] or c[0] == "s3"]
+        self.assertEqual(order[0][1], "execute-change-set")         # the stack first, then the pages
 
 
 def _sub_text(value):
@@ -495,13 +590,359 @@ class JobStackTest(unittest.TestCase):
             self.assertEqual(params["projection.date.range"], "2026-11-16,NOW")
 
 
-class DeployScheduleStateTest(DeployScriptTest):
-    def test_schedules_state_passed_only_when_set(self):
-        safe = [self.SAFE]
-        _, calls = self.run_deploy("UPDATE_COMPLETE", changes=safe, PLAN_ONLY="1")
-        self.assertNotIn("SchedulesState=", calls)
-        _, calls = self.run_deploy("UPDATE_COMPLETE", changes=safe, PLAN_ONLY="1", SCHEDULES_STATE="ENABLED")
-        self.assertIn("SchedulesState=ENABLED", calls)
+def _list(x):
+    return x if isinstance(x, list) else [x]
+
+
+def allowed(role):
+    """{(action, resource)} allowed by a role's inline policies (the resource as the template writes it)."""
+    pairs = set()
+    for policy in resources()[role]["Properties"]["Policies"]:
+        for st in policy["PolicyDocument"]["Statement"]:
+            if st["Effect"] == "Allow":
+                pairs |= {(a, r) for a in _list(st["Action"]) for r in _list(st["Resource"])}
+    return pairs
+
+
+def env_reads(path, *extra):
+    """The environment variables a module of infra/api reads (os.environ["NAME"]), plus the `extra` patterns."""
+    with open(os.path.join(ROOT, "infra", "api", path), encoding="utf-8") as f:
+        source = f.read()
+    return set(re.findall(r'os\.environ\["(\w+)"\]', source)) | {n for p in extra for n in re.findall(p, source)}
+
+
+ASSISTANT_RESOURCES = {
+    "AssistantSpendTable": "AWS::DynamoDB::Table",
+    "AssistantOpusProfile": "AWS::Bedrock::ApplicationInferenceProfile",
+    "AssistantSonnetProfile": "AWS::Bedrock::ApplicationInferenceProfile",
+    "AssistantWorkerRole": "AWS::IAM::Role",
+    "AssistantWorker": "AWS::Lambda::Function",
+    "AssistantWorkerLogs": "AWS::Logs::LogGroup",
+    "AssistantWorkerInvokeConfig": "AWS::Lambda::EventInvokeConfig",
+}
+
+
+class AssistantStackTest(unittest.TestCase):
+    """The assistant's resources in infra/stack.yaml (docs/RESEARCH_PAGE_DESIGN.md §6)."""
+
+    def setUp(self):
+        self.template = template()
+        self.res = self.template["Resources"]
+
+    def test_parameters(self):
+        params = self.template["Parameters"]
+        self.assertEqual(params["BudgetAmount"]["Default"], 70)
+        self.assertEqual((params["AssistantCapUsd"]["Type"], params["AssistantCapUsd"]["Default"]), ("Number", 50))
+        self.assertEqual((params["AssistantModel"]["Default"], params["AssistantModel"]["AllowedValues"]),
+                         ("opus-5-5", ["opus-5-5", "sonnet-5-5"]))
+
+    def test_the_api_path_accepts_posts_and_caches_only_reads(self):
+        config = self.res["Distribution"]["Properties"]["DistributionConfig"]
+        (api,) = [b for b in config["CacheBehaviors"] if b["PathPattern"] == "/api/*"]
+        self.assertEqual(api["AllowedMethods"], ["GET", "HEAD", "OPTIONS", "PUT", "POST", "PATCH", "DELETE"])
+        self.assertEqual(api["CachedMethods"], ["GET", "HEAD"])
+        self.assertEqual(config["DefaultCacheBehavior"]["AllowedMethods"], ["GET", "HEAD", "OPTIONS"])  # the data
+        self.assertTrue(api["FunctionAssociations"])                               # the password is still checked
+
+    def test_both_functions_ship_from_the_api_folder(self):
+        for name, handler, size, timeout in (("QueryFunction", "query_api.handler", 256, 15),
+                                             ("AssistantWorker", "assistant_worker.handler", 512, 180)):
+            p = self.res[name]["Properties"]
+            self.assertEqual(p["Code"], "api/", name)   # aws cloudformation package zips it (deploy.sh)
+            self.assertEqual((p["Runtime"], p["Architectures"], p["Handler"]), ("python3.12", ["arm64"], handler), name)
+            self.assertEqual((p["MemorySize"], p["Timeout"]), (size, timeout), name)
+            self.assertTrue(os.path.isfile(os.path.join(ROOT, "infra", "api", handler.split(".")[0] + ".py")), name)
+
+    def test_the_environments_hold_every_variable_the_code_reads(self):
+        query = self.res["QueryFunction"]["Properties"]["Environment"]["Variables"]
+        worker = self.res["AssistantWorker"]["Properties"]["Environment"]["Variables"]
+        self.assertEqual(query, {"WORKGROUP": "AthenaWorkGroup", "DATABASE": "prediction_market_arb", "MAX_RUNNING": "2",
+                                 "BUCKET": "DataBucket", "SPEND_TABLE": "AssistantSpendTable",
+                                 "WORKER_FUNCTION": "AssistantWorker", "CAP_USD": "AssistantCapUsd",
+                                 "MODEL": "AssistantModel"})
+        self.assertEqual(worker, {"BUCKET": "DataBucket", "SPEND_TABLE": "AssistantSpendTable",
+                                  "MODEL": "AssistantModel", "CAP_USD": "AssistantCapUsd",
+                                  "OPUS_PROFILE_ARN": "AssistantOpusProfile.InferenceProfileArn",
+                                  "SONNET_PROFILE_ARN": "AssistantSonnetProfile.InferenceProfileArn"})
+        self.assertLessEqual(env_reads("query_api.py"), set(query))
+        self.assertLessEqual(env_reads("assistant_worker.py", r'"(\w+_PROFILE_ARN)"'), set(worker))
+
+    def test_the_spend_table(self):
+        p = self.res["AssistantSpendTable"]["Properties"]
+        self.assertEqual(p["BillingMode"], "PAY_PER_REQUEST")
+        self.assertEqual(p["KeySchema"], [{"AttributeName": "pk", "KeyType": "HASH"}])
+        self.assertEqual(p["AttributeDefinitions"], [{"AttributeName": "pk", "AttributeType": "S"}])
+        self.assertEqual(p["TimeToLiveSpecification"], {"AttributeName": "ttl", "Enabled": True})
+
+    def test_the_application_inference_profiles_copy_the_global_profiles(self):
+        for name, model in (("AssistantOpusProfile", "opus-5-5"), ("AssistantSonnetProfile", "sonnet-5-5")):
+            copy = self.res[name]["Properties"]["ModelSource"]["CopyFrom"]
+            self.assertEqual(copy, "arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:"
+                                   f"inference-profile/global.anthropic.claude-{model}", name)
+
+    def test_the_worker_may_invoke_only_the_two_profiles_and_the_models_behind_them(self):
+        allow = allowed("AssistantWorkerRole")
+        bedrock = {(a, r) for a, r in allow if a.startswith("bedrock:")}
+        self.assertEqual({a for a, _ in bedrock}, {"bedrock:InvokeModel"})
+        self.assertEqual({r for _, r in bedrock}, {
+            "AssistantOpusProfile.InferenceProfileArn", "AssistantSonnetProfile.InferenceProfileArn",
+            "arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/"
+            "global.anthropic.claude-opus-5-5",
+            "arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/"
+            "global.anthropic.claude-sonnet-5-5",
+            "arn:${AWS::Partition}:bedrock:*::foundation-model/anthropic.claude-opus-5-5",
+            "arn:${AWS::Partition}:bedrock:*::foundation-model/anthropic.claude-sonnet-5-5"})
+        self.assertNotIn("*", {r for _, r in allow})
+
+    def test_the_worker_reads_the_library_and_writes_the_records_and_the_spend(self):
+        allow = allowed("AssistantWorkerRole")
+        # ListBucket (key names only): a retry_of record that does not exist is "no such key", which Job.retry
+        # tolerates, and not "access denied", which would fail the question
+        self.assertEqual({(a, r) for a, r in allow if a.startswith("s3:")}, {
+            ("s3:GetObject", "${DataBucket.Arn}/library/*"), ("s3:ListBucket", "DataBucket.Arn"),
+            ("s3:GetObject", "${DataBucket.Arn}/assistant/*"), ("s3:PutObject", "${DataBucket.Arn}/assistant/*")})
+        self.assertEqual({(a, r) for a, r in allow if a.startswith("dynamodb:")},
+                         {(f"dynamodb:{a}", "AssistantSpendTable.Arn")
+                          for a in ("GetItem", "PutItem", "UpdateItem", "DeleteItem")})
+        self.assertEqual({a.split(":")[0] for a, _ in allow}, {"bedrock", "s3", "dynamodb"})  # no Athena, no Lambda
+
+    def test_the_api_function_gets_the_records_the_spend_and_the_worker_but_not_bedrock(self):
+        allow = allowed("QueryFunctionRole")
+        self.assertLessEqual({("s3:GetObject", "${DataBucket.Arn}/assistant/*"),
+                              ("s3:PutObject", "${DataBucket.Arn}/assistant/*"),
+                              ("lambda:InvokeFunction", "AssistantWorker.Arn")}, allow)
+        self.assertEqual({(a, r) for a, r in allow if a.startswith("dynamodb:")},
+                         {(f"dynamodb:{a}", "AssistantSpendTable.Arn")
+                          for a in ("GetItem", "PutItem", "UpdateItem", "DeleteItem", "Scan")})   # Scan: the stale-ask sweep
+        self.assertIn(("s3:ListBucket", "DataBucket.Arn"), allow)   # a missing record is a 404, not access denied
+        self.assertNotIn("s3:DeleteObject", {a for a, _ in allow})
+        self.assertEqual({a for a, _ in allow if a.startswith("bedrock:")}, set())
+        self.assertEqual({r for a, r in allow if a == "lambda:InvokeFunction"}, {"AssistantWorker.Arn"})
+
+    def test_the_worker_is_never_retried(self):
+        """A retried asynchronous invocation would call Bedrock, and bill, again (assistant_worker's docstring)."""
+        p = self.res["AssistantWorkerInvokeConfig"]["Properties"]
+        self.assertEqual((p["FunctionName"], p["Qualifier"], p["MaximumRetryAttempts"]), ("AssistantWorker", "$LATEST", 0))
+
+    def test_the_worker_log_group_keeps_14_days(self):
+        p = self.res["AssistantWorkerLogs"]["Properties"]
+        self.assertEqual((p["LogGroupName"], p["RetentionInDays"]), ("/aws/lambda/${AssistantWorker}", 14))
+
+    def test_the_assistant_resources_are_these_and_every_taggable_one_carries_the_project_tags(self):
+        names = {n for n in self.res if n.startswith("Assistant")}
+        self.assertEqual(names, set(ASSISTANT_RESOURCES))
+        for name, kind in ASSISTANT_RESOURCES.items():
+            self.assertEqual(self.res[name]["Type"], kind, name)
+            if kind != "AWS::Lambda::EventInvokeConfig":      # the one resource here that cannot be tagged
+                tags = {t["Key"]: t["Value"] for t in self.res[name]["Properties"]["Tags"]}
+                self.assertEqual({k: tags.get(k) for k in ("Project", "environment", "owner")},
+                                 {"Project": "ProjectTag", "environment": "EnvironmentTag", "owner": "OwnerTag"}, name)
+
+    @unittest.skipUnless(importlib.util.find_spec("cfnlint"), "cfn-lint not installed")
+    def test_cfn_lint_passes(self):
+        out = subprocess.run([sys.executable, "-c", "import sys; from cfnlint.runner import main; sys.exit(main())",
+                              TEMPLATE], capture_output=True, text=True)
+        self.assertEqual((out.returncode, out.stdout), (0, ""), out.stdout + out.stderr)
+
+
+class ScriptSyntaxTest(unittest.TestCase):
+    def test_the_scripts_parse(self):
+        for script in ("deploy.sh", "update.sh", "ops.sh"):
+            out = subprocess.run(["bash", "-n", os.path.join(ROOT, "infra", script)], capture_output=True, text=True)
+            self.assertEqual(out.returncode, 0, script + out.stderr)
+
+
+def option(call, flag):
+    return call[call.index(flag) + 1]
+
+
+def options(call, flag):
+    return [call[i + 1] for i, a in enumerate(call) if a == flag]
+
+
+def destination(call):
+    return next(a for a in call if a.startswith("s3://"))
+
+
+TYPED = {"text/html; charset=utf-8": ["*.html"], "text/javascript": ["*.js", "*.mjs"],
+         "application/json": ["*.json"], "text/plain; charset=utf-8": ["*.sql"]}
+BUCKET = "private-bucket-name"
+
+
+class UpdateSiteTest(FakeAwsMixin, unittest.TestCase):
+    """infra/update.sh site against a fake AWS CLI: what reaches the bucket, and what must not."""
+
+    def run_site(self, **kw):
+        return self.run_script("update.sh", ["site"], scenario={"bucket": BUCKET}, **kw)
+
+    def syncs(self, calls):
+        return [c for c in self.calls_of(calls) if c[:2] == ["s3", "sync"]]
+
+    def test_the_pages_go_up_with_cp_and_the_folders_with_sync(self):
+        p, calls = self.run_site()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        cps = [c for c in self.calls_of(calls) if c[:2] == ["s3", "cp"]]
+        self.assertEqual(sorted(destination(c) for c in cps), [f"s3://{BUCKET}/index.html", f"s3://{BUCKET}/login.html"])
+        for c in cps:
+            self.assertEqual((option(c, "--content-type"), option(c, "--cache-control")),
+                             ("text/html; charset=utf-8", "no-cache"))
+        self.assertEqual({destination(c) for c in self.syncs(calls)},
+                         {f"s3://{BUCKET}/{folder}/" for folder in ("js", "library", "vendor")})
+
+    def test_files_are_deleted_only_under_js_library_and_vendor_never_at_the_root(self):
+        p, calls = self.run_site()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        for c in self.calls_of(calls):
+            if c[0] == "s3":
+                self.assertNotIn(c[1], ("rm", "mv", "rb"), c)
+                if "--delete" in c:
+                    self.assertEqual(c[1], "sync", c)
+                    self.assertRegex(destination(c), rf"^s3://{BUCKET}/(js|library|vendor)/$", c)
+        self.assertTrue(self.syncs(calls))
+
+    def test_the_script_text_never_deletes_at_the_bucket_root(self):
+        with open(os.path.join(ROOT, "infra", "update.sh"), encoding="utf-8") as f:
+            lines = [line for line in f if "--delete" in line and not line.lstrip().startswith("#")]
+        self.assertTrue(lines)
+        for line in lines:
+            self.assertIn('"s3://$BUCKET/$prefix/"', line)       # the destination is a folder, never "s3://$BUCKET"
+            self.assertNotRegex(line, r's3://\$BUCKET/?["\s]')
+
+    def test_each_kind_of_file_gets_its_content_type_and_nothing_is_left_unsynced(self):
+        _, calls = self.run_site()
+        for folder in ("js", "library", "vendor"):
+            passes = [c for c in self.syncs(calls) if destination(c) == f"s3://{BUCKET}/{folder}/"]
+            typed = {option(c, "--content-type"): c for c in passes if "--content-type" in c}
+            self.assertEqual(sorted(typed), sorted(TYPED), folder)
+            for content_type, c in typed.items():
+                # one pass per type: everything excluded, then the type's files included; deletion is limited to them
+                self.assertEqual((options(c, "--exclude"), options(c, "--include")), (["*"], TYPED[content_type]), c)
+            (rest,) = [c for c in passes if "--content-type" not in c]       # any other file: type guessed by the CLI
+            self.assertEqual((sorted(options(rest, "--exclude")), options(rest, "--include")),
+                             (sorted(sum(TYPED.values(), [])), []), folder)
+            for c in passes:
+                self.assertEqual(option(c, "--cache-control"), "no-cache")
+                self.assertIn("--delete", c)
+
+    def test_the_library_index_goes_up_after_the_queries_it_names(self):
+        """The .json pass holds library/index.json: it runs after the .sql pass (and every other), so the index never
+        names a file that is not there yet."""
+        _, calls = self.run_site()
+        passes = [c for c in self.syncs(calls) if destination(c) == f"s3://{BUCKET}/library/"]
+        kinds = [option(c, "--content-type") if "--content-type" in c else "rest" for c in passes]
+        self.assertEqual(kinds[-1], "application/json")
+        self.assertLess(kinds.index("text/plain; charset=utf-8"), kinds.index("application/json"))
+        self.assertLess(kinds.index("rest"), kinds.index("application/json"))
+
+    def test_the_bundle_is_built_in_a_fresh_folder_and_removed(self):
+        _, calls = self.run_site()
+        sources = [c[[a.startswith("s3://") for a in c].index(True) - 1] for c in self.syncs(calls)]
+        self.assertEqual(len(set(sources)), 3)
+        for source in sources:
+            self.assertFalse(source.startswith(ROOT), source)
+            self.assertFalse(os.path.exists(source), source)           # removed when the script ended
+        library = next(n for n in self.notes_of(calls) if n["synced"] and "index.json" in n["synced"])
+        self.assertIn("q01_gap_overview.sql", library["synced"])      # the bundle, as site_bundle.py builds it
+
+    def test_it_does_not_touch_the_recorder_or_need_the_recorders_deploy_to_work(self):
+        p, calls = self.run_site()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        services = {c[0] for c in self.calls_of(calls)}
+        self.assertEqual(services, {"cloudformation", "s3"})
+        self.assertEqual([line for line in calls.splitlines() if line.startswith("git ")], [])
+        self.assertNotIn("deployed-commit", calls)
+        self.assertEqual({c[1] for c in self.calls_of(calls) if c[0] == "cloudformation"}, {"describe-stacks"})
+
+    def test_the_bucket_name_is_not_printed(self):
+        p, _ = self.run_site()
+        self.assertNotIn(BUCKET, p.stdout + p.stderr)
+
+    def test_a_bundle_that_cannot_be_built_uploads_nothing(self):
+        p, calls = self.run_site(bundler_fails=True)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertEqual([c for c in self.calls_of(calls) if c[0] == "s3"], [])
+
+
+class OpsAssistantTest(FakeAwsMixin, unittest.TestCase):
+    """infra/ops.sh assistant [N]: the latest questions, from the records in the data bucket."""
+
+    KEY = "assistant/2026/12/03/20261203-%032x.json"
+
+    def record(self, n, **over):
+        return {"id": f"20261203-{n:032x}", "state": "done", "created": f"2026-12-03T1{n}:00:00Z",
+                "question": f"question number {n}", "model": "opus-5-5", "cost_usd": 0.0294, **over}
+
+    def run_ops(self, *args, listing=None, records=None, command="assistant", **scenario):
+        return self.run_script("ops.sh", [command, *args], scenario={
+            "bucket": BUCKET, "s3_ls": listing or [], "records": records or {}, **scenario})
+
+    def test_the_last_n_by_time_with_model_cost_state_and_the_question(self):
+        # keys are in day folders, in random order inside a day: the newest is the one last modified
+        listing = [f"2026-12-03 1{n}:30:00       900 {self.KEY % n}" for n in (3, 1, 2)]
+        records = {self.KEY % n: self.record(n) for n in (1, 2, 3)}
+        records[self.KEY % 3] = self.record(3, state="error", cost_usd=None,
+                                            question="a long question " + "x" * 100 + "\nsecond line")
+        p, calls = self.run_ops("2", listing=listing, records=records)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        rows = [line for line in p.stdout.splitlines() if "question number" in line or "long question" in line]
+        self.assertEqual(len(rows), 2, p.stdout)
+        self.assertIn("question number 2", rows[0])
+        self.assertRegex(rows[0], r"2026-12-03 12:00\S*\s+opus-5-5\s+\$0\.0294\s+done\s+question number 2$")
+        self.assertRegex(rows[1], r"error\s+a long question x+$")
+        self.assertEqual(len(rows[1].split("  ")[-1]), 80)                  # the question, cut at 80 characters
+        self.assertNotIn("question number 1", p.stdout)
+        self.assertNotIn("second line", p.stdout)
+        ls = next(c for c in self.calls_of(calls) if c[:2] == ["s3", "ls"])
+        self.assertEqual(destination(ls), f"s3://{BUCKET}/assistant/")      # only the records, never the whole bucket
+
+    def test_a_pending_question_has_no_cost_yet(self):
+        listing = [f"2026-12-03 11:30:00       900 {self.KEY % 1}"]
+        p, _ = self.run_ops(listing=listing, records={self.KEY % 1: self.record(1, state="pending", cost_usd=None)})
+        self.assertRegex(p.stdout, r"opus-5-5\s+-\s+pending\s+question number 1")
+
+    def test_the_default_is_ten(self):
+        listing = [f"2026-12-03 {h:02d}:30:00       900 assistant/2026/12/03/20261203-{h:032x}.json" for h in range(12)]
+        records = {f"assistant/2026/12/03/20261203-{h:032x}.json": self.record(1, question=f"q{h:02d}") for h in range(12)}
+        p, _ = self.run_ops(listing=listing, records=records)
+        self.assertEqual(re.findall(r"^.*\s(q\d\d)$", p.stdout, re.M), [f"q{h:02d}" for h in range(2, 12)])
+
+    def test_nothing_yet(self):
+        """The fake exits 1 with no output for an empty prefix, as `aws s3 ls` does."""
+        p, _ = self.run_ops()
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("no assistant records yet", p.stdout)
+
+    def test_a_listing_that_fails_for_another_reason_is_not_read_as_nothing_yet(self):
+        p, calls = self.run_ops(s3_ls_error=True)
+        self.assertEqual(p.returncode, 255)
+        self.assertNotIn("no assistant records yet", p.stdout)
+        self.assertIn("AccessDenied", p.stderr)
+        self.assertEqual([c for c in self.calls_of(calls) if c[:2] == ["s3", "cp"]], [])
+
+    def test_bootlog_with_no_start_up_logs_says_so(self):
+        p, _ = self.run_ops(command="bootlog")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("no start-up logs yet", p.stdout)
+
+    def test_bootlog_shows_the_latest_log(self):
+        key = "jobs/boot-logs/2026-12-03/i-0abc.log"
+        p, calls = self.run_ops(command="bootlog", listing=[f"2026-12-03 03:20:00       500 {key}"],
+                                records={key: {"boot": "ok"}})
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn(key, p.stdout)
+        self.assertEqual(destination(next(c for c in self.calls_of(calls) if c[:2] == ["s3", "ls"])),
+                         f"s3://{BUCKET}/jobs/boot-logs/")
+
+    def test_the_bucket_name_is_not_printed(self):
+        listing = [f"2026-12-03 11:30:00       900 {self.KEY % 1}"]
+        p, _ = self.run_ops(listing=listing, records={self.KEY % 1: self.record(1)})
+        self.assertNotIn(BUCKET, p.stdout + p.stderr)
+
+    def test_a_count_that_is_not_a_number_is_a_usage_error(self):
+        p, calls = self.run_ops("ten")
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("usage", p.stderr)
+        self.assertEqual([c for c in self.calls_of(calls) if c[0] == "s3"], [])
 
 
 class RecorderDefinitionTest(unittest.TestCase):

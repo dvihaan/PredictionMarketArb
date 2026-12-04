@@ -10,6 +10,8 @@
 #   infra/ops.sh rebuild FROM [TO]          start a machine that redoes the nights FROM..TO (default yesterday,
 #                                           UTC): processing with the Polymarket re-fetch, then the results
 #   infra/ops.sh bootlog                    the latest job machine's start-up log (for a machine that failed to start)
+#   infra/ops.sh assistant [N]              the last N assistant questions (default 10, oldest first): time, model,
+#                                           cost, state and the first 80 characters of the question
 #   infra/ops.sh alarms                     state of every project alarm
 #   infra/ops.sh test-alarm [name]          force an alarm to ALARM to test the email path, no outage needed;
 #                                           it returns to OK on its next evaluation (default: recorder-down)
@@ -46,6 +48,15 @@ alarms() {
 output() {
   aws cloudformation describe-stacks --region "$REGION" --stack-name "$STACK" \
     --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text
+}
+
+# The newest COUNT keys under a prefix of the data bucket (by modification time, oldest first), one per line. `aws s3 ls`
+# exits 1 with no output when nothing is there: that is an empty answer; any other failure stops the script.
+latest_keys() {  # latest_keys BUCKET PREFIX COUNT
+  local listing status=0
+  listing="$(aws s3 ls --region "$REGION" --recursive "s3://$1/$2")" || status=$?
+  [ "$status" = 0 ] || [ "$status" = 1 ] || exit "$status"
+  printf '%s\n' "$listing" | sort | tail -n "$3" | awk '{print $4}'
 }
 
 # Start a job machine from a launch template, tagged with the job (the machine reads its tags at start-up).
@@ -115,8 +126,32 @@ case "${1:-status}" in
     ;;
   bootlog)
     bucket="$(output DataBucketName)"
-    key="$(aws s3 ls --region "$REGION" --recursive "s3://$bucket/jobs/boot-logs/" | sort | tail -1 | awk '{print $4}')"
+    key="$(latest_keys "$bucket" jobs/boot-logs/ 1)"
     if [ -z "$key" ]; then echo "no start-up logs yet"; else echo "== $key"; aws s3 cp --region "$REGION" --quiet "s3://$bucket/$key" - | tail -n 60; fi
+    ;;
+  assistant)
+    count="${2:-10}"
+    case "$count" in ""|*[!0-9]*) echo "usage: infra/ops.sh assistant [N]" >&2; exit 2 ;; esac
+    bucket="$(output DataBucketName)"
+    # Records are in day folders, in no order inside a day: the latest are the last modified.
+    keys="$(latest_keys "$bucket" assistant/ "$count")"
+    if [ -z "$keys" ]; then
+      echo "no assistant records yet"
+    else
+      for key in $keys; do
+        aws s3 cp --region "$REGION" --quiet "s3://$bucket/$key" -; echo
+      done | python3 -c '
+import json, sys
+print("%-19s  %-10s  %-8s  %-7s  %s" % ("created (UTC)", "model", "cost", "state", "question"))
+for line in sys.stdin:
+    if not line.strip():
+        continue
+    r = json.loads(line)
+    cost = "$%.4f" % r["cost_usd"] if r.get("cost_usd") is not None else "-"
+    print("%-19s  %-10s  %-8s  %-7s  %s" % (r.get("created", "").replace("T", " ").rstrip("Z"), r.get("model") or "-",
+                                          cost, r.get("state", "-"), " ".join(str(r.get("question", "")).split())[:80]))
+'
+    fi
     ;;
   stop|start|restart)
     remote "systemctl $1 pma-recorder; sleep 3; echo recorder: \$(systemctl is-active pma-recorder)" "$1 recorder"
