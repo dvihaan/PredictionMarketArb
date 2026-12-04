@@ -121,6 +121,48 @@
   .sqlrun p.bad { margin: 6px 0 0; }
   .sqlrange input { padding: 3px 6px; }
 
+  /* guide (Task 16) */
+  /* The tables panel in #rail and the checks under the editor (js/guide.js). */
+  .guide { padding: 0 10px; font-size: 12.5px; }
+  .guide input[type="search"], .guide select { width: 100%; padding: 4px 6px; }
+  .guide .glab { margin: 12px 0 4px; font-size: 11px; font-weight: 400; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+  .guide .gnote { margin: 4px 0 0; font-size: 12px; }
+  .guide .gnote a { color: var(--accent); }
+  .gblocks { display: flex; flex-wrap: wrap; gap: 4px; }
+  .gblocks button { padding: 0 8px; border-color: var(--sel); border-radius: 10px; background: var(--sel); font-size: 12px; }
+  .gblocks button:hover { border-color: var(--accent); }
+  .gtable { padding: 3px 4px; border: 1px solid transparent; border-radius: 4px; }
+  .gtable.open { background: var(--card); border-color: var(--line); }
+  .gthead { display: flex; align-items: baseline; gap: 2px 6px; flex-wrap: wrap; }
+  .gthead .gsize { margin-left: auto; font-size: 11px; white-space: nowrap; }
+  .gtag { padding: 0 5px; border-radius: 3px; background: var(--sel); color: var(--muted); font-size: 10px; }
+  .guide button.gtoggle { width: 16px; padding: 0; border: 0; color: var(--muted); font-size: 11px; line-height: 1; }
+  .guide button.gname { padding: 0; border: 0; border-radius: 0; background: none; color: var(--accent); text-align: left;
+                        font: 12px ui-monospace, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+  .guide button.gname:hover { text-decoration: underline; }
+  .gdesc { margin: 1px 0 0; font-size: 11.5px; line-height: 1.35; }
+  .gtable > .gdesc { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+  .gtable.open > .gdesc { display: block; }
+  .gcolumns { max-height: 50vh; margin-top: 4px; padding-left: 14px; overflow: auto; }
+  .gcol { margin-bottom: 5px; }
+  .gcol .gdesc { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 11px; }
+  .gtype { font-size: 10.5px; }
+  @media (max-width: 800px) { .gtables { max-height: 40vh; overflow: auto; } }
+  .gchecks:empty { display: none; }
+  .gchecks { margin: 6px 0; font-size: 12.5px; }
+  .glines, .ghints ul { margin: 0; padding: 0; list-style: none; }
+  .gcheck { display: flex; gap: 6px; padding: 1px 0; }
+  .gcheck .gicon { flex: none; }
+  .gcheck.ok { color: var(--muted); }
+  .gcheck.ok .gicon { color: var(--ok); }
+  .gcheck.warn { color: var(--fg); }
+  .gcheck.warn .gicon { color: #b25e00; }
+  @media (prefers-color-scheme: dark) { .gcheck.warn .gicon { color: #f2b77a; } }
+  .ghints { margin-top: 2px; color: var(--muted); font-size: 12px; }
+  .ghints summary { cursor: pointer; }
+  .ghints li { padding: 1px 0; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
   /* Question details (js/details.js): the card, the pinned panel and the All questions page */
   .qhover { position: fixed; z-index: 20; width: 360px; max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); overflow: auto;
             background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px;

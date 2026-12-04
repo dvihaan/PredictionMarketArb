@@ -8,7 +8,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { createEditor, createTextareaEditor } from "../js/editor.js";
+import { createEditor, createTextareaEditor, notAfterDot } from "../js/editor.js";
 import { Runner, THRESHOLD_BYTES } from "../js/engines.js";
 import { CHANGED_NOTE, createRunSession, queryFailedText } from "../js/guided.js";
 import { CODEMIRROR } from "../js/versions.js";
@@ -402,4 +402,11 @@ test("vendor/codemirror.js is the bundle versions.js says: its header names ever
   for (const [name, version] of Object.entries(CODEMIRROR)) assert.ok(head.includes(`${name}@${version}`), `${name}@${version} is not in the header`);
   assert.match(head, /npm install[^\n]*esbuild@/);
   assert.match(head, /node_modules\/\.bin\/esbuild[^\n]*--bundle --format=esm/);
+});
+
+test("notAfterDot: a source is silent right after a dot (and the word after it), and gives its answer anywhere else", () => {
+  const source = notAfterDot(() => ({ options: [{ label: "SELECT" }] }));
+  const at = (text) => ({ matchBefore: (re) => { const m = new RegExp(`(?:${re.source})$`).exec(text); return m && { from: m.index, to: text.length, text: m[0] }; } });
+  for (const text of ["SELECT q.", "SELECT q.tra", "FROM pair_quotes.da_", "1.5"]) assert.equal(source(at(text)), null, text);
+  for (const text of ["SELECT ", "SELECT tra", "SELECT 'a.b' || tra", ""]) assert.deepEqual(source(at(text)), { options: [{ label: "SELECT" }] }, text);
 });

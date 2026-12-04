@@ -23,6 +23,7 @@
 
 import { dataDates, dataSummary, viewPlan } from "./data.js";
 import { Browser, Runner } from "./engines.js";
+import { mountGuide } from "./guide.js";
 import { mountGuided } from "./guided.js";
 import { loadLibrary } from "./library.js";
 import { mountSqlMode, openInSqlMode } from "./sqlmode.js";
@@ -80,7 +81,7 @@ async function loadPairs(browser, manifest, dates) {
 // ---- the modes ---------------------------------------------------------------------------------------------------------
 
 // Guided mode is js/guided.js, SQL mode js/sqlmode.js (its tables panel, checks and plain-English box are mounted into its slots).
-const MODES = { guided: mountGuided, sql: mountSqlMode };
+const MODES = { guided: mountGuided, sql: async (root, ctx) => { const sqlMode = await mountSqlMode(root, ctx); await mountGuide(sqlMode, ctx); } };   // js/guide.js: tables panel, checks
 
 /** The mode an address names; Guided when it names none. */
 function modeOf(hash) {

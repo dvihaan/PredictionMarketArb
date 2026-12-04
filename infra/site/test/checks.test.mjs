@@ -6,6 +6,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import test from "node:test";
 
 import { checkSql, formatBytes, loadRules } from "../js/checks.js";
+import { parse } from "../js/library.js";
 
 const siteData = (name) => JSON.parse(readFileSync(new URL(`../../../research/site_data/${name}`, import.meta.url), "utf8"));
 const rules = siteData("lint_rules.json");
@@ -78,7 +79,9 @@ test("the mockup's SQL with the warning and the hint fixed has nothing left", ()
 test("a books query without a date filter warns on the line that names the table", () => {
   const found = oneWarn("SELECT market, count(*) AS n\nFROM books\nGROUP BY market\nORDER BY market", "date_filter", 2);
   assert.match(found.message, /books has no date condition/);
-  assert.match(found.message, /date BETWEEN DATE/);
+  // `date` is text (yyyy-mm-dd) in both engines, so the suggestion compares it with text: `date BETWEEN DATE '...' AND DATE '...'` is a
+  // type error in DuckDB-WASM ("Cannot mix values of type VARCHAR and DATE in BETWEEN clause") and in Athena
+  assert.match(found.message, /Add date BETWEEN 'YYYY-MM-DD' AND 'YYYY-MM-DD'\.$/);
   // the same query with the filter is fine
   const results = check("SELECT market, count(*) AS n\nFROM books\nWHERE date BETWEEN '2026-11-26' AND '2026-11-27'\nGROUP BY market");
   assert.deepEqual(warns(results), []);
@@ -382,7 +385,7 @@ test("a block comment is blanked: what is in it is not looked at, and a quote in
   clean(`SELECT ${select}, 1 /* a / b */ AS one${tail}`);
   clean(`SELECT ${select}, 1 AS one /* median(x) ::INT\n ILIKE QUALIFY */${tail}`);
   clean(`SELECT ${select}${tail}\n/* ROWS BETWEEN 1 PRECEDING AND CURRENT ROW */`);
-  clean(`SELECT greatest(x, y) /* ; x / y */ AS g${tail}`);
+  clean(`SELECT greatest(x, y) /* x / y */ AS g${tail}`);
   assert.deepEqual(check(`SELECT 1 /* greatest(x, y) */ AS one${tail}`), []);
   // a quote in a comment does not hide the SQL after it; `--` in one is not a line comment
   oneWarn(`/* it's */ SELECT ${select}, median(x) AS m${tail}, pairs p WHERE p.pair_id = 'all'`, "athena_only_fails", 1);
@@ -402,38 +405,58 @@ test("a block comment is blanked: what is in it is not looked at, and a quote in
 });
 
 // ---- semicolon ---------------------------------------------------------------------------------------------------
+// What each engine does with a ; (checked in headless Chromium for DuckDB-WASM, read from infra/api/query_api.py for Athena):
+//   DuckDB-WASM  runs every statement of the text and gives the first result (a trailing ; is accepted, so is one in a comment or text);
+//   Athena       the API strips one run of ; at the very end of the text and refuses the SQL if any ; is left, in the code, a comment or text.
 
-test("a ; followed by more SQL warns that only one statement runs; a trailing ; does not", () => {
+const MORE = "A ; with more SQL after it: your browser runs every statement but shows only the first result, and Athena refuses it (one statement only). Remove the ; and what follows it.";
+const ATHENA = "Athena refuses a ; anywhere but at the very end of the SQL, even inside a comment or a text (your browser accepts it): remove it to run on both.";
+const GOING = " This SQL is going to run on Athena, so it will be refused.";
+
+test("a ; followed by more SQL warns, and says what each engine does", () => {
   const found = oneWarn("SELECT 1 AS one FROM episodes; SELECT 2 AS two", "semicolon", 1);
-  assert.equal(found.message, "Only one statement can run; remove the ; and what follows it");
+  assert.equal(found.message, MORE);
   oneWarn("SELECT 1 AS one\nFROM episodes;\nSELECT 2 AS two", "semicolon", 2);
   oneWarn("SELECT 1 AS one FROM episodes; -- next\nSELECT 2 AS two", "semicolon", 1);
   oneWarn("SELECT 1 AS one FROM episodes;\n/* next */\n\n  SELECT 2 AS two", "semicolon", 1);
   // one warning however many statements follow, on the line of the first ;
   oneWarn("SELECT 1 FROM episodes\n;SELECT 2;\nSELECT 3", "semicolon", 2);
-  // a ; that ends the SQL is fine: nothing after it, or only space, comments and more ;
+  // going to Athena: it will be refused
+  assert.equal(oneWarn("SELECT 1 AS one FROM episodes; SELECT 2 AS two", "semicolon", 1, { engine: "athena" }).message, MORE + GOING);
+  assert.equal(oneWarn("SELECT 1 AS one FROM episodes; SELECT 2 AS two", "semicolon", 1, { engine: "browser" }).message, MORE);
+});
+
+test("a ; that ends the SQL is fine on both engines: nothing after it but space (Athena's API strips it), or more ;", () => {
   for (const sql of [
     "SELECT 1 AS one FROM episodes;",
     "SELECT 1 AS one FROM episodes;\n",
     "SELECT 1 AS one FROM episodes;   \n\n  ",
-    "SELECT 1 AS one FROM episodes; -- done",
-    "SELECT 1 AS one FROM episodes; /* done */",
-    "SELECT 1 AS one FROM episodes;\n-- one\n/* two */\n-- three",
     "SELECT 1 AS one FROM episodes;;",
-    "SELECT 1 AS one FROM episodes; ;",
+    "  SELECT 1 AS one FROM episodes ;",
   ]) {
-    assert.deepEqual(check(sql), [], JSON.stringify(sql));
+    for (const engine of [undefined, "browser", "athena"]) assert.deepEqual(warns(check(sql, { engine }), "semicolon"), [], JSON.stringify(sql));
   }
-  // not a ; of the SQL: in a string or a comment
-  for (const sql of [
-    "SELECT ';' AS s, 1 AS one FROM episodes",
-    "SELECT 'a; SELECT 2' AS s FROM episodes",
-    "SELECT 1 AS one -- a; b\nFROM episodes",
-    "SELECT 1 AS one /* a; b */ FROM episodes",
-    "SELECT 1 AS one FROM episodes -- ; SELECT 2",
+});
+
+test("a ; that Athena refuses and the browser accepts: after the last one a comment, or one in a comment or a text", () => {
+  for (const [sql, line] of [
+    ["SELECT 1 AS one FROM episodes; -- done", 1],                        // the API strips only a ; at the very end of the text
+    ["SELECT 1 AS one FROM episodes; /* done */", 1],
+    ["SELECT 1 AS one FROM episodes;\n-- one\n/* two */\n-- three", 1],
+    ["SELECT 1 AS one FROM episodes; ;", 1],                              // one stripped, one left
+    ["SELECT ';' AS s, 1 AS one FROM episodes", 1],
+    ["SELECT 'a; SELECT 2' AS s FROM episodes", 1],
+    ["SELECT 1 AS one -- a; b\nFROM episodes", 1],
+    ["SELECT 1 AS one\n/* a; b */ FROM episodes", 2],
+    ["SELECT 1 AS one FROM episodes -- ; SELECT 2", 1],
+    ["\n\nSELECT 1 AS one FROM episodes -- ; SELECT 2", 3],
   ]) {
-    assert.deepEqual(warns(check(sql), "semicolon"), [], JSON.stringify(sql));
+    const found = oneWarn(sql, "semicolon", line);
+    assert.equal(found.message, ATHENA, JSON.stringify(sql));
+    assert.equal(oneWarn(sql, "semicolon", line, { engine: "athena" }).message, ATHENA + GOING, JSON.stringify(sql));
   }
+  // a ; with SQL after it is the first kind of warning, not both
+  assert.equal(oneWarn("SELECT 1 FROM episodes; -- a; b\nSELECT 2", "semicolon", 1).message, MORE);
 });
 
 // ---- greatest_least ----------------------------------------------------------------------------------------------
@@ -479,7 +502,7 @@ test("the library's own queries trip no rule the Python lint has (and their date
   let filtered = 0;
   for (const name of files) {
     const text = readFileSync(new URL(name, folder), "utf8");
-    const results = check(text);
+    const results = check(parse(text, name).body);       // the SQL the page puts in the editor, not the header's comments (they hold ;)
     assert.deepEqual(warns(results), [], name);          // correct library SQL gets no warning from any rule
     const reads = text.match(/^-- data: (.*)$/m)[1].split(",").map((t) => t.trim());
     const wants = reads.some((t) => large.includes(t));
@@ -490,7 +513,7 @@ test("the library's own queries trip no rule the Python lint has (and their date
 });
 
 test("the library's Q1 wraps its greatest() arguments in coalesce; Q2 and Q5 get a hint, never a warning", () => {
-  const sql = (name) => readFileSync(new URL(`../../../research/queries/${name}`, import.meta.url), "utf8");
+  const sql = (name) => parse(readFileSync(new URL(`../../../research/queries/${name}`, import.meta.url), "utf8"), name).body;
   assert.deepEqual(hints(check(sql("q01_gap_overview.sql"))), []);
   for (const name of ["q02_gap_by_minute.sql", "q05_stale_quotes.sql"]) {
     const results = check(sql(name));

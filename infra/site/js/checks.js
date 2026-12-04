@@ -21,7 +21,9 @@
 //                       used in HAVING: your browser runs them, Athena does not
 //   frame               a window frame that does not start at UNBOUNDED PRECEDING
 //   nullif              a division whose denominator is neither a number nor wrapped in nullif(
-//   semicolon           a ; with more SQL after it (a trailing ; is fine): only one statement runs
+//   semicolon           a ; with more SQL after it: your browser runs every statement and shows the first result, Athena
+//                       refuses it. A ; that ends the SQL is fine on both; one anywhere else (in a comment or a text too) is
+//                       refused by Athena's API only
 //   greatest_least      (hint) an argument of greatest() / least() that is not wrapped in coalesce (Athena returns empty
 //                       if any argument is empty, DuckDB skips it); the library leaves out the coalesce where an
 //                       argument is never empty, so this can only be a hint
@@ -189,7 +191,7 @@ function dateFilter(code, blocks, read, byName, size) {
         lineOf(code, table.index),
         "date_filter",
         `${table.name} has no date condition: on Athena it reads every day, and in your browser every day in the data ` +
-          "range. Add date BETWEEN DATE 'YYYY-MM-DD' AND DATE 'YYYY-MM-DD'.",
+          "range. Add date BETWEEN 'YYYY-MM-DD' AND 'YYYY-MM-DD'.",
       ),
     );
   }
@@ -304,11 +306,38 @@ function divisions(code, spec) {
 
 // ---- semicolon ---------------------------------------------------------------------------------------------------
 
-// a ; (in the code: not in a comment or a string) with SQL after it; one warning, on the line of the first such ;
-function semicolon(code) {
-  const m = /;[\s;]*[^\s;]/.exec(code);
-  if (!m) return [];
-  return [warn(lineOf(code, m.index), "semicolon", "Only one statement can run; remove the ; and what follows it")];
+// What each engine does with a ; (DuckDB-WASM checked in headless Chromium, Athena from infra/api/query_api.py's start_query):
+//   - DuckDB-WASM runs every statement of the text and gives the first result that has rows; it accepts a trailing ;, and one in a
+//     comment or a text means nothing to it;
+//   - the Athena API strips whitespace and then every ; at the very end of the text, and refuses the SQL if any ; is left, whether it is
+//     in the code, in a comment or in a text (it does not parse the SQL).
+// One warning at most: for a ; with more SQL after it (on the line of the first such ;), else for a ; Athena refuses and the browser takes.
+function semicolon(sql, code, engine) {
+  const going = engine === "athena" ? " This SQL is going to run on Athena, so it will be refused." : "";
+  const more = /;[\s;]*[^\s;]/.exec(code);
+  if (more) {
+    return [
+      warn(
+        lineOf(code, more.index),
+        "semicolon",
+        "A ; with more SQL after it: your browser runs every statement but shows only the first result, and Athena refuses it " +
+          "(one statement only). Remove the ; and what follows it." +
+          going,
+      ),
+    ];
+  }
+  const leading = sql.length - sql.trimStart().length;
+  const left = sql.trim().replace(/;+$/, "").trim().indexOf(";"); // what query_api.py does: .strip().rstrip(";").strip(), then any ;
+  if (left < 0) return [];
+  return [
+    warn(
+      lineOf(sql, leading + left),
+      "semicolon",
+      "Athena refuses a ; anywhere but at the very end of the SQL, even inside a comment or a text (your browser accepts it): " +
+        "remove it to run on both." +
+        going,
+    ),
+  ];
 }
 
 // ---- greatest_least ----------------------------------------------------------------------------------------------
@@ -391,7 +420,7 @@ export function checkSql(sql, { tables, estimate, engine, rules = loadedRules } 
     ...athenaOnlyFails(code, rules, blocks, words, knownColumns, engine),
     ...frames(code, rules.moving_frame),
     ...divisions(code, rules.no_nullif),
-    ...semicolon(code),
+    ...semicolon(sql, code, engine),
     ...greatestLeast(sql, code),
   ];
 }
