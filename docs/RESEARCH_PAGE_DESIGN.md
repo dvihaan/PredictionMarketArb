@@ -965,6 +965,29 @@ today; in SQL mode one day of `books` runs in the browser and two or more go to 
 their own as the data grows. Rejected: keeping 250 MB (a SQL-mode `books` query over up to 5 days would run in the
 browser and may run out of memory) and 100 MB with only Q8 on Athena (Q6 takes 16–62 s in the browser).
 
+**SQL guidance, live** (after merging the guidance and assistant screens). The tables panel lists the 9 tables with the
+5 building blocks and "Start from a question"; five hand-written queries each get their warning on the right line (a
+`books` query without a date condition, also "Runs on Athena (your browser would download about 356 MB)"; a `::`
+cast; a division without `nullif`; an alias in `HAVING`; a `;` followed by more SQL) and a clean query gets none.
+
+**The assistant, live through the page** (Opus 5.5, the 20 questions of §6.4, engine Auto). Every answer compiled on
+the first try ("✓ Checked: it compiles"; no retry was needed). Model time: median 33 s, 12 to 74 s (the comparison
+run on 2026-12-03: median 22 s, longest 49 s); a question that writes the prompt cache (the first in 5 minutes) takes
+about 50 s. Q20 first failed: Bedrock was still writing after the worker's 140 s read timeout, so the page said "did not
+answer in time" and the spend counter charged nothing for tokens Bedrock probably billed. **Decision (Binoy,
+2026-12-04, option A of three):** allow up to 5 minutes — Bedrock connect 5 s and read 270 s inside a 290 s worker
+deadline, function timeout 300 s, the page waits 5½ minutes, the server expires a pending answer and sweeps a stale
+reservation after 6 minutes (§6.11 R31, R32). Rejected: lowering the model's effort (quality not measured) and leaving
+it (about 1 in 20 failing). After the deploy Q20 answered in 20 s. Spend for the month after all of this: $2.28.
+
+**Limits, live.** With the month's committed total raised to $49.95, a question was refused (HTTP 402, "The assistant's
+monthly budget ($50) is used up") and the page showed the cap message; the item was restored exactly. Six asks within
+a minute: two accepted, three refused as "2 questions are already being answered", the sixth as "Too many questions in
+a minute (5)"; the two answers cost $0.025 and $0.020 and the month's committed and spent totals agree with nothing in
+flight, so each reservation was released once.
+
+**Left open:** that Bedrock's cost carries the project tag in Cost Explorer (it shows a day later; TASKS.md 3.K).
+
 ### 6.11 Rulings made in execution (3.I–3.K)
 
 Claude's calls where the plan was silent, wrong or in conflict, each with what it costs if wrong. R0 and R26 rest on

@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Progress:** approved 2026-12-03. Done and reviewed: Tasks 1–17 (Task 12's comparison run: Binoy chose Opus 5.5). Task 15: deployed 2026-12-04 after a deploy.sh fix (the template is now sent as written; `package` had rewritten `!GetAtt`, which would have replaced the recorder); the live page equals the laptop on all 12 queries; engine rule measured and set (browser up to 50 MB, Q6 and Q8 on Athena; design §6.10). Next: Task 18 (merge lanes g2 and s2, live checks of 3.J/3.K, docs, final review).
+**Progress:** approved 2026-12-03. Done and reviewed: Tasks 1–17; Task 18 Steps 1, 2 and 4 (lanes merged and published; guidance and assistant checked live; long answers allowed up to 5 minutes, Binoy 2026-12-04; cap and rate limit refuse as designed; design §6.10 and §6.11). Step 3 (Cost Explorer tag) waits a day; Step 5 (final review) next.
 
 **Goal:** The password-protected research page with a guided mode and a SQL mode (3.I), SQL-mode guidance (3.J) and a
 plain-English assistant on Bedrock (3.K), giving the laptop library's numbers in the browser and on Athena.
@@ -652,13 +652,13 @@ Stack changes:
 
 ### Task 18 (Controller): Publish, check 3.J and 3.K, close
 
-- [ ] **Step 1:** merge `lane-g2` and `lane-s2`; full suite green; remove the worktrees; `infra/update.sh site`.
-- [ ] **Step 2:** live checks: the guidance on five hand-written queries (checks fire as in Task 14's tests); the
+- [x] **Step 1:** merge `lane-g2` and `lane-s2`; full suite green; remove the worktrees; `infra/update.sh site`.
+- [x] **Step 2:** live checks: the guidance on five hand-written queries (checks fire as in Task 14's tests); the
   assistant on the 20 eval questions through the page (`page_check` or by hand), recording compile rates, time and
   cost; a low-cap check (set the month's `committed_micros` to $49.95, ask once → refused with the cap message; restore
   the item); the rate limit (6 quick asks → the sixth refused).
 - [ ] **Step 3:** budget: after a day of use, confirm in Cost Explorer that the assistant's spend carries the project
   tag; if not, bring the fallback (a separate Bedrock budget) to Binoy.
-- [ ] **Step 4:** docs: design §6 results (checks, measurements, model, costs), TASKS.md (3.I, 3.J, 3.K done, decisions),
+- [x] **Step 4:** docs: design §6 results (checks, measurements, model, costs), TASKS.md (3.I, 3.J, 3.K done, decisions),
   README (the page's two modes, `update.sh site`, `ops.sh assistant`), the plan's progress line.
 - [ ] **Step 5:** whole-branch review and finishing (subagent-driven development's final review).
