@@ -16,6 +16,7 @@
 //     mode       "guided" or "sql", the mode on screen
 //     navigate(hash, {replace})  go to an address; with `replace` only the address changes (no new history entry, the mode is
 //                not shown again): how a mode keeps its filters in the address
+//     sqlState   what SQL mode keeps while the user is in Guided mode ({sql, from, to, forced}); SQL mode makes it
 //     openInSql(sql, range)  show SQL mode with `sql` in its editor (one undoable change) and the days range {from, to}, optional,
 //                as its data range: how a guided question is opened in SQL mode (see js/sqlmode.js)
 // A mode is mounted as `mount(root, ctx)`; `root` is the frame (#frame) holding #rail, #main and #panel (hidden until used).
@@ -161,7 +162,7 @@ async function main() {
   const browser = new Browser();
   await browser.init();
   const { pairs, families } = await loadPairs(browser, manifest, dates);
-  start({ manifest, library, dates, pairs, families, browser, runner: new Runner(), fetch: authFetch, navigate: null, openInSql: null, mode: null });
+  start({ manifest, library, dates, pairs, families, browser, runner: new Runner(), fetch: authFetch, navigate: null, openInSql: null, sqlState: null, mode: null });
 }
 
 // Only where there is a page: the tests import this file for `loadManifest`.

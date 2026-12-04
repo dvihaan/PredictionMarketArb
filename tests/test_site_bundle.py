@@ -51,6 +51,26 @@ def write(root, relative, text="x"):
         f.write(text)
 
 
+# An account id is a run of exactly 12 digits: a longer run, such as a table of numbers in a vendor file, is not one.
+ACCOUNT_ID = r"(?<![0-9])[0-9]{12}(?![0-9])"
+
+
+class AccountIdPatternTest(unittest.TestCase):
+    """The bundle's secret guard must still find an account id (a positive control), and must not mistake other digits for one."""
+
+    def test_matches_a_12_digit_id_wherever_it_stands(self):
+        pattern = re.compile(ACCOUNT_ID)
+        for text in ("123456789012", "arn:aws:iam::123456789012:role/x", "id=123456789012;", "x 123456789012\n"):
+            with self.subTest(text):
+                self.assertIsNotNone(pattern.search(text))
+
+    def test_does_not_match_longer_or_shorter_runs_of_digits(self):
+        pattern = re.compile(ACCOUNT_ID)
+        for text in ("1796353593078", "888888888888888888", "12345678901", "1234 5678 9012", ""):
+            with self.subTest(text):
+                self.assertIsNone(pattern.search(text))
+
+
 class RealBundleTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -100,8 +120,7 @@ class RealBundleTest(unittest.TestCase):
         self.assertEqual([e["id"] + ".sql" for e in entries], [e["file"] for e in entries])
 
     def test_no_secret_in_bundle(self):
-        # an account id is a run of exactly 12 digits (a longer run of digits, such as a table of numbers in a vendor file, is not one)
-        patterns = [re.compile(p) for p in (r"(?<![0-9])[0-9]{12}(?![0-9])", r"cloudfront\.net", r"s3://", r"amazonaws\.com")]
+        patterns = [re.compile(p) for p in (ACCOUNT_ID, r"cloudfront\.net", r"s3://", r"amazonaws\.com")]
         for relative in walk(self.out):
             if not relative.endswith((".html", ".js", ".css", ".json", ".sql", ".svg", ".txt", ".md")):
                 continue

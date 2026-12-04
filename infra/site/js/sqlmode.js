@@ -2,8 +2,8 @@
 // the engine control (Auto, Browser or Athena) and the results table. The frame of the SQL mockup: three slots that later steps fill
 // (the tables panel on the left, the checks below the editor, the plain-English box above it) and nothing else of theirs.
 //
-// The address is "#sql" and carries no SQL. What the user wrote, the data range and the engine they chose are kept while they look
-// at Guided mode and come back (the mode is mounted again each time), not across a reload.
+// The address is "#sql" and carries no SQL. What the user wrote, the data range and the engine they chose are kept in `ctx.sqlState`
+// while they look at Guided mode and come back (the mode is mounted again each time), not across a reload.
 //
 //     const sqlMode = await mountSqlMode(root, ctx);       // js/app.js mounts it; later steps get `sqlMode` to plug into
 //
@@ -11,6 +11,10 @@
 //     sqlMode.setSql(text)               replaces it, as one undoable change
 //     sqlMode.insertAtCursor(text)       at the cursor (a selection is replaced), one undoable change; the editor takes the focus
 //     sqlMode.onChange(fn)               fn(sql, {from, to}) after the SQL or the data range changed; returns the function that stops
+//     sqlMode.engine()                   {engine: "browser" | "athena", auto, forced}: where Run would go now, what Auto would pick, and
+//                                        whether the user chose the engine (forced: true)
+//     sqlMode.onEngine(fn)               fn({engine, auto, forced}) when any of those three changed (the user pressed an engine, or an
+//                                        edit of the SQL or the range moved what Auto picks); returns the function that stops
 //     sqlMode.mountPanel(slot, element)  "left" (in #rail), "above" or "below" the editor: appended, in the order they are mounted
 //     sqlMode.setCompletionSource(fn)    fn(context) -> CodeMirror's CompletionResult | null, offered beside the SQL keywords
 //     sqlMode.focusAsk()                 focuses the first text box in the "above" slot; nothing happens while that is empty
@@ -23,10 +27,10 @@
 // Everything before "the screen" is pure (no DOM), so Node tests it (infra/site/test/sqlmode.test.mjs).
 
 import { dataDays, estimateBytes, namedTables } from "./data.js";
-import { el } from "./details.js";
+import { copyOnClick, el } from "./dom.js";
 import { createEditor } from "./editor.js";
-import { chooseEngine, runAthena } from "./engines.js";
-import { createRunSession, engineText, queryFailedText } from "./guided.js";
+import { pickEngine } from "./engines.js";
+import { createRunSession, engineText, queryFailedText, runOn } from "./guided.js";
 import { renderResults } from "./results.js";
 
 // ---- the data range --------------------------------------------------------------------------------------------------------
@@ -57,8 +61,13 @@ export function rangeProblem(from, to) {
 export function sqlEngineChoice({ manifest, sql, from, to, forced }) {
   const tables = namedTables(sql);
   const bytes = estimateBytes(manifest, tables, from, to);
-  const choice = forced === "browser" || forced === "athena" ? forced : null;
-  return { tables, from, to, bytes, auto: chooseEngine({ bytes }), engine: chooseEngine({ bytes, forced: choice }), forced: choice };
+  return { tables, from, to, bytes, ...pickEngine({ bytes, forced }) };
+}
+
+/** {engine, auto, forced} of a `sqlEngineChoice`: where Run would go, what Auto would pick, and whether the user chose the engine
+ *  (`forced` is true or false here, not the name). */
+export function engineState({ engine, auto, forced }) {
+  return { engine, auto, forced: forced !== null };
 }
 
 /** The values a result is judged by (`createRunSession`): the SQL and the data range. Not the engine: both engines give the same
@@ -105,15 +114,13 @@ export function takePending(ctx) {
 export const SQL_CHANGED_NOTE = "The SQL or its settings changed since this result: Run again to update it.";
 const PLACEHOLDER = "Write SQL here, or open a question's SQL from Guided mode (Open in SQL mode).";
 const ATHENA_HINT = "If your browser ran out of memory, try Athena (the Athena button next to Run).";
-const RANGE_NOTE = "The large tables (pair_quotes, trades, coverage, books) are read for these days only; the small ones in full.";
-
-// What the user had, kept for the next time SQL mode is mounted (switching to Guided and back mounts it again).
-const kept = { sql: "", from: null, to: null, forced: null };
+export const RANGE_NOTE = "In your browser the large tables are read for these days only; Athena runs your SQL as written, so add a date filter.";
 
 /** SQL mode, mounted by js/app.js into the frame: the slots, the editor, the range, Run, the engine control and the results. A
  *  promise, for the editor loads on demand; it resolves to the object described at the top of this file. */
 export async function mountSqlMode(root, ctx) {
   const doc = root.ownerDocument;
+  const kept = (ctx.sqlState ??= { sql: "", from: null, to: null, forced: null });   // what the user had, for the next time this is mounted
   const pending = takePending(ctx);                       // before anything else: a mode shown meanwhile must not find it taken twice
   const before = kept.sql;                                // the editor starts with this, so what is handed over is one undo away
   const initial = defaultRange(ctx.manifest);
@@ -169,8 +176,16 @@ export async function mountSqlMode(root, ctx) {
   };
   let editor = null;
   let ranEngine = null;                                   // where the latest run went
-  const listeners = new Set();
+  const listeners = new Set();                            // onChange
+  const engineListeners = new Set();                      // onEngine
+  let announced = null;                                   // the engine state (as text) the engine listeners last heard; null before the first
   const sqlText = () => (editor === null ? kept.sql : editor.getDoc());
+  const currentChoice = () => sqlEngineChoice({ manifest: ctx.manifest, sql: sqlText(), from: kept.from, to: kept.to, forced: kept.forced });
+  const notify = (set, ...args) => {
+    for (const fn of set) {
+      try { fn(...args); } catch (e) { console.error(e); }                // one listener's mistake is not another's
+    }
+  };
   const values = () => runValues({ ...kept, sql: sqlText() });
 
   const session = createRunSession({
@@ -201,35 +216,30 @@ export async function mountSqlMode(root, ctx) {
     run.disabled = empty || trouble !== null;
     copy.disabled = empty;
     problem.textContent = trouble ?? "";
-    const view = engineView(sqlEngineChoice({ manifest: ctx.manifest, sql, from: kept.from, to: kept.to, forced: kept.forced }));
+    const choice = currentChoice();
+    const view = engineView(choice);
     view.segments.forEach((s, i) => {
       engineButtons[i].textContent = s.label;
       engineButtons[i].setAttribute("aria-pressed", String(s.pressed));
     });
     engineLabel.textContent = empty || trouble !== null ? "" : view.text;
+    const state = engineState(choice);
+    const key = JSON.stringify(state);
+    if (announced !== null && key !== announced) notify(engineListeners, state);
+    announced = key;
   }
   function changed() {
     refresh();
     session.edited(values());
-    for (const fn of listeners) {
-      try { fn(sqlText(), { from: kept.from, to: kept.to }); } catch (e) { console.error(e); }
-    }
+    notify(listeners, sqlText(), { from: kept.from, to: kept.to });
   }
 
   function start() {
     if (run.disabled) return;
     const sql = sqlText();
-    const picked = sqlEngineChoice({ manifest: ctx.manifest, sql, from: kept.from, to: kept.to, forced: kept.forced });
+    const picked = currentChoice();
     ranEngine = picked.engine;
-    session.start(values(), async ({ signal, stale, guard, status: say }) => {
-      if (picked.engine === "athena") {
-        say("Starting on Athena…");
-        return runAthena(sql, { fetch: ctx.fetch, signal, onState: (state) => { guard(); say(`Athena: ${state.toLowerCase()}…`); } });
-      }
-      say("Running in your browser…");
-      await ctx.browser.ensureViews(ctx.manifest, picked.tables, picked.from, picked.to);
-      return stale() ? undefined : ctx.browser.run(sql);
-    });
+    session.start(values(), (handles) => runOn(ctx, { engine: picked.engine, sql, tables: picked.tables, from: picked.from, to: picked.to }, handles));
   }
 
   const setRange = ({ from, to }) => {
@@ -255,15 +265,7 @@ export async function mountSqlMode(root, ctx) {
     editor?.undo();
     editor?.focus();
   });
-  copy.addEventListener("click", async () => {
-    try {
-      await navigator.clipboard.writeText(sqlText());
-      copy.textContent = "Copied";
-    } catch {
-      copy.textContent = "Not copied";
-    }
-    setTimeout(() => { copy.textContent = "Copy"; }, 1500);
-  });
+  copyOnClick(copy, sqlText);
 
   refresh();                                               // the engine control and Run are right before the editor has loaded
   setStatus("Loading the editor…");
@@ -293,6 +295,11 @@ export async function mountSqlMode(root, ctx) {
     onChange(fn) {
       listeners.add(fn);
       return () => { listeners.delete(fn); };
+    },
+    engine: () => engineState(currentChoice()),
+    onEngine(fn) {
+      engineListeners.add(fn);
+      return () => { engineListeners.delete(fn); };
     },
     mountPanel(slot, element) {
       if (!Object.hasOwn(slots, slot)) throw new Error(`There is no slot "${slot}" (the slots are left, above and below)`);

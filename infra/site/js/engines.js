@@ -22,6 +22,14 @@ export function chooseEngine({ bytes, note, forced }) {
   return bytes > THRESHOLD_BYTES ? "athena" : "browser";
 }
 
+/** {auto, engine, forced} for an estimated download of `bytes` (and a library query's engine `note`): `auto` is what Auto picks,
+ *  `engine` what will run, `forced` the user's choice ("browser" or "athena", null for Auto and for anything else). A choice stays
+ *  until the user picks Auto, also where it is what Auto would pick. */
+export function pickEngine({ bytes, note, forced }) {
+  const choice = forced === "browser" || forced === "athena" ? forced : null;
+  return { auto: chooseEngine({ bytes, note }), engine: chooseEngine({ bytes, note, forced: choice }), forced: choice };
+}
+
 /** The lowercase hex SHA-256 of the UTF-8 bytes of `text` (a promise: Web Crypto's digest is asynchronous). The API wants it
  *  for the body of every POST, as header x-amz-content-sha256. */
 export async function sha256Hex(text) {

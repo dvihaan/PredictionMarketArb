@@ -13,7 +13,7 @@ import { Runner, THRESHOLD_BYTES } from "../js/engines.js";
 import { CHANGED_NOTE, createRunSession, queryFailedText } from "../js/guided.js";
 import { CODEMIRROR } from "../js/versions.js";
 import {
-  SQL_CHANGED_NOTE, defaultRange, engineView, openInSqlMode, rangeProblem, runValues, sqlEngineChoice, takePending,
+  RANGE_NOTE, SQL_CHANGED_NOTE, defaultRange, engineState, engineView, openInSqlMode, rangeProblem, runValues, sqlEngineChoice, takePending,
 } from "../js/sqlmode.js";
 
 // ---- a manifest -------------------------------------------------------------------------------------------------------------
@@ -127,6 +127,21 @@ test("engine control: the three segments say what Auto would pick, and which one
   assert.deepEqual(forced.segments.map((s) => s.pressed), [false, true, false]);
   assert.equal(forced.segments[0].label, "Auto: Athena");
   assert.equal(forced.text, "Your browser · reads about 700 MB (your choice)");
+});
+
+test("engineState: the engine in effect and whether the user chose it (what a check that depends on the engine asks)", () => {
+  const week = { from: "2026-11-23", to: "2026-11-29" };
+  const state = (sql, forced) => engineState(sqlEngineChoice({ manifest: BIG, sql, ...week, forced }));
+  assert.deepEqual(state("SELECT * FROM pairs", null), { engine: "browser", auto: "browser", forced: false });
+  assert.deepEqual(state("SELECT count(*) FROM trades", null), { engine: "athena", auto: "athena", forced: false });
+  assert.deepEqual(state("SELECT count(*) FROM trades", "browser"), { engine: "browser", auto: "athena", forced: true });
+  assert.deepEqual(state("SELECT 1", "athena"), { engine: "athena", auto: "browser", forced: true });
+});
+
+test("the data range note is true of both engines: the browser reads those days, Athena runs the SQL as written", () => {
+  assert.match(RANGE_NOTE, /browser/);
+  assert.match(RANGE_NOTE, /Athena runs your SQL as written/);
+  assert.match(RANGE_NOTE, /date filter/);
 });
 
 // ---- Open in SQL mode ------------------------------------------------------------------------------------------------------

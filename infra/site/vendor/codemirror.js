@@ -7,7 +7,8 @@
  *
  * Made in an empty folder outside the repository, with entry.mjs (below) in it, by these two commands:
  *
- *   npm install --prefix . --save-exact --ignore-scripts --no-audit --no-fund esbuild@0.28.2 codemirror@6.0.2 @codemirror/lang-sql@6.10.0 @codemirror/autocomplete@6.20.4 @codemirror/commands@6.11.2 @codemirror/state@6.7.6 @codemirror/view@6.44.2 @codemirror/language@6.13.1 @lezer/highlight@1.2.5
+ *   npm install --prefix . --save-exact --ignore-scripts --no-audit --no-fund esbuild@0.28.2 codemirror@6.0.2 @codemirror/lang-sql@6.10.0 @codemirror/autocomplete@6.20.4 @codemirror/commands@6.11.2 @codemirror/state@6.7.6 @codemirror/view@6.44.2 @codemirror/language@6.13.1 @lezer/highlight@1.2.5 \
+ *     @codemirror/lint@6.9.8 @codemirror/search@6.7.3 @codemirror/streamparser@6.0.0 @lezer/common@1.5.7 @lezer/lr@1.4.13 @marijn/find-cluster-break@1.0.4 crelt@1.0.7 style-mod@4.1.5 w3c-keyname@2.2.8
  *   ./node_modules/.bin/esbuild entry.mjs --bundle --format=esm --minify --target=es2022 --legal-comments=none --outfile=codemirror.js
  *
  * and this comment put in front of codemirror.js. entry.mjs:
@@ -20,9 +21,8 @@
  *   export { autocompletion, acceptCompletion } from "@codemirror/autocomplete";
  *   export { undo, isolateHistory } from "@codemirror/commands";
  *
- * The other packages in the bundle are what those require, at the versions npm chose then: @codemirror/lint 6.9.8, @codemirror/search
- * 6.7.3, @codemirror/streamparser 6.0.0, @lezer/common 1.5.7, @lezer/lr 1.4.13, @marijn/find-cluster-break 1.0.4, crelt 1.0.7,
- * style-mod 4.1.5, w3c-keyname 2.2.8.
+ * The last nine packages of the install command are what the others require, at the versions npm chose when the bundle was
+ * first made (it was run without them and the result was this tree); listing them makes a rebuild exact.
  *
  * Licence: every package named here is MIT licensed. Copyright (C) 2018-2021 by Marijn Haverbeke <marijn@haverbeke.berlin> and
  * others (the @codemirror packages and codemirror), 2018 (@lezer/*, style-mod), 2016 (w3c-keyname), 2020 (crelt), 2024

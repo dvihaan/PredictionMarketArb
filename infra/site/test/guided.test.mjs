@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { Runner, THRESHOLD_BYTES } from "../js/engines.js";
 import {
   ALL_QUESTIONS_HASH, CHANGED_NOTE, createRunSession, engineChoice, engineText, fieldSpecs, groupQueries, hashFor, liveSql, openInSql,
-  parseHash, railLabel, sameValues, sizeText,
+  parseHash, railLabel, runOn, sameValues, sizeText,
 } from "../js/guided.js";
 import { fill, parse, resolveDefaults } from "../js/library.js";
 
@@ -515,6 +515,89 @@ test("run: only a current run may write the status line", async () => {
   ui.status = "";
   await s.start(A, async ({ status }) => { runner.next(); status("too late"); });
   assert.equal(ui.status, "");
+});
+
+// ---- the work of a run: which engine, and the guards against a late draw ---------------------------------------------------
+
+/** A page's `ctx` as runOn uses it: a fake browser that says what it was asked, and a fetch that must not be used. */
+function fakeCtx(overrides = {}) {
+  const calls = [];
+  const browser = {
+    ensureViews: async (manifest, tables, from, to) => { calls.push(["ensureViews", tables, from, to]); await overrides.during?.(); },
+    run: async (sql) => { calls.push(["run", sql]); return { columns: ["x"], rows: [[1]], engine: "browser" }; },
+  };
+  return { calls, ctx: { manifest: { tables: {} }, browser, fetch: () => assert.fail("no fetch on the browser path") } };
+}
+const handles = (extra = {}) => {
+  const said = [];
+  return { said, h: { signal: new AbortController().signal, stale: () => false, guard: () => {}, status: (text) => said.push(text), ...extra } };
+};
+const PARAMS = { engine: "browser", sql: "SELECT 1", tables: ["pairs"], from: "2026-11-19", to: "2026-11-24" };
+
+test("runOn, browser: says so, makes the views of the tables for the days, then runs the SQL", async () => {
+  const { ctx, calls } = fakeCtx();
+  const { h, said } = handles();
+  const result = await runOn(ctx, PARAMS, h);
+  assert.deepEqual(said, ["Running in your browser…"]);
+  assert.deepEqual(calls, [["ensureViews", ["pairs"], "2026-11-19", "2026-11-24"], ["run", "SELECT 1"]]);
+  assert.deepEqual(result.rows, [[1]]);
+});
+
+test("runOn, browser: if the user moved on while the views were made, nothing is run (so nothing can be drawn)", async () => {
+  let moved = false;
+  const { ctx, calls } = fakeCtx({ during: async () => { moved = true; } });
+  const { h } = handles({ stale: () => moved });
+  assert.equal(await runOn(ctx, PARAMS, h), undefined);
+  assert.deepEqual(calls.map((c) => c[0]), ["ensureViews"]);          // ensureViews ran; run did not
+});
+
+test("runOn, browser, in a session: another mode taking the token during the views leaves nothing drawn and the browser unasked", async () => {
+  const runner = new Runner();
+  const drawn = [];
+  const ui = { setStatus() {}, setStale() {}, draw: (r) => drawn.push(r), clear() {}, failed: (e) => assert.fail(String(e)), running() {} };
+  const { ctx, calls } = fakeCtx({ during: async () => { runner.next(); } });
+  const out = await createRunSession({ runner, ui }).start({ sql: "SELECT 1" }, (h) => runOn(ctx, PARAMS, h));
+  assert.equal(out.outcome, "stale");
+  assert.deepEqual(drawn, []);
+  assert.deepEqual(calls.map((c) => c[0]), ["ensureViews"]);
+});
+
+test("runOn, Athena: posts the SQL as it is through the page's fetch, with the run's signal; guard is called on every state the poll reports", async () => {
+  const seen = [];
+  const guards = [];
+  const athena = async (sql, options) => {
+    seen.push([sql, options.fetch, options.signal]);
+    options.onState("STARTING");
+    options.onState("QUEUED");
+    options.onState("RUNNING");
+    return { columns: ["n"], rows: [["3"]], engine: "athena" };
+  };
+  const fetch = () => assert.fail("only the fake athena may use it");
+  const { h, said } = handles({ guard: () => guards.push(said.length) });
+  const result = await runOn({ fetch, browser: null, manifest: null }, { ...PARAMS, engine: "athena", sql: "SELECT count(*) FROM trades" }, h, athena);
+  assert.deepEqual(seen, [["SELECT count(*) FROM trades", fetch, h.signal]]);
+  assert.deepEqual(said, ["Starting on Athena…", "Athena: starting…", "Athena: queued…", "Athena: running…"]);
+  assert.deepEqual(guards, [1, 2, 3]);                                // guard first, then the status, for each state
+  assert.equal(result.engine, "athena");
+});
+
+test("runOn, Athena, in a session: a poll that finds the user gone aborts the query (guard) and nothing is drawn", async () => {
+  const runner = new Runner();
+  const drawn = [];
+  const ui = { setStatus() {}, setStale() {}, draw: (r) => drawn.push(r), clear() {}, failed: (e) => assert.fail(String(e)), running() {} };
+  let aborted = null;
+  const athena = async (sql, { signal, onState }) => {
+    onState("STARTING");
+    runner.next();                                                    // another question or mode
+    onState("RUNNING");                                               // the next poll: guard sees the token is stale
+    aborted = signal.aborted;
+    if (signal.aborted) throw signal.reason;
+    return { columns: [], rows: [], engine: "athena" };
+  };
+  const out = await createRunSession({ runner, ui }).start({ sql: "x" }, (h) => runOn({}, { ...PARAMS, engine: "athena" }, h, athena));
+  assert.equal(aborted, true);
+  assert.equal(out.outcome, "stale");
+  assert.deepEqual(drawn, []);
 });
 
 // ---- Open in SQL mode ----------------------------------------------------------------------------------------------------

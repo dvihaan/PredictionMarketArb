@@ -10,8 +10,9 @@
 // Everything before "the screens" is pure (no DOM), so Node tests it (infra/site/test/guided.test.mjs).
 
 import { estimateBytes, namedTables } from "./data.js";
-import { cardModel, el, mountDetails, questionNumber, renderAllQuestions } from "./details.js";
-import { chooseEngine, runAthena } from "./engines.js";
+import { cardModel, mountDetails, questionNumber, renderAllQuestions } from "./details.js";
+import { copyOnClick, el } from "./dom.js";
+import { pickEngine, runAthena } from "./engines.js";
 import { FillError, fillSegments, resolveDefaults } from "./library.js";
 import { renderResults } from "./results.js";
 
@@ -173,9 +174,7 @@ export function engineChoice({ manifest, query, entry, sql, values, forced }) {
   const from = dated("from");
   const to = dated("to");
   const bytes = estimateBytes(manifest, tables, from, to);
-  const note = entry?.engine_note;
-  const choice = forced === "browser" || forced === "athena" ? forced : null;
-  return { tables, from, to, bytes, auto: chooseEngine({ bytes, note }), engine: chooseEngine({ bytes, note, forced: choice }), forced: choice };
+  return { tables, from, to, bytes, ...pickEngine({ bytes, note: entry?.engine_note, forced }) };
 }
 
 /** "under 1 MB", "about 6 MB", "about 1.2 GB". */
@@ -300,6 +299,22 @@ export function createRunSession({ runner, ui, watch = () => () => {}, changedNo
       return true;
     },
   };
+}
+
+/** The work of one run, for `createRunSession`'s `start`: the Result of `sql` on `engine` ("browser" or "athena"). `tables` and the days
+ *  `from` and `to` make the browser's views (`Browser.ensureViews`); Athena runs `sql` as it is, through `ctx.fetch`. `handles` is what
+ *  `start` hands the work: `status(text)` for the line under the form, `guard()` which aborts the run when the user has moved on (called
+ *  for every state Athena's poll reports) and `stale()`, checked before the browser runs, after its views were made (a view can take
+ *  long), so nothing is run for a user who left. `athena` is `runAthena` (a test passes a fake). One copy for both modes: a fix to this
+ *  protocol must reach them both. */
+export async function runOn(ctx, { engine, sql, tables, from, to }, { signal, stale, guard, status }, athena = runAthena) {
+  if (engine === "athena") {
+    status("Starting on Athena…");
+    return athena(sql, { fetch: ctx.fetch, signal, onState: (state) => { guard(); status(`Athena: ${state.toLowerCase()}…`); } });
+  }
+  status("Running in your browser…");
+  await ctx.browser.ensureViews(ctx.manifest, tables, from, to);
+  return stale() ? undefined : ctx.browser.run(sql);
 }
 
 // ---- Open in SQL mode ----------------------------------------------------------------------------------------------------
@@ -517,15 +532,7 @@ function mountQuestion(doc, main, ctx, parsed) {
     updateAddress();
     const { live, choice } = current;
     ranEngine = choice.engine;
-    session.start(values, async ({ signal, stale, guard, status }) => {
-      if (choice.engine === "athena") {
-        status("Starting on Athena…");
-        return runAthena(live.sql, { fetch: ctx.fetch, signal, onState: (state) => { guard(); status(`Athena: ${state.toLowerCase()}…`); } });
-      }
-      status("Running in your browser…");
-      await ctx.browser.ensureViews(ctx.manifest, choice.tables, choice.from, choice.to);
-      return stale() ? undefined : ctx.browser.run(live.sql);
-    });
+    session.start(values, (handles) => runOn(ctx, { engine: choice.engine, sql: live.sql, tables: choice.tables, from: choice.from, to: choice.to }, handles));
   }
 
   form.addEventListener("submit", (e) => {
@@ -538,16 +545,7 @@ function mountQuestion(doc, main, ctx, parsed) {
     for (const [name, control] of controls) control.value = values[name];
     changed();
   });
-  copy.addEventListener("click", async () => {
-    if (current === null) return;
-    try {
-      await navigator.clipboard.writeText(current.live.sql);
-      copy.textContent = "Copied";
-    } catch {
-      copy.textContent = "Not copied";
-    }
-    setTimeout(() => { copy.textContent = "Copy"; }, 1500);
-  });
+  copyOnClick(copy, () => current?.live.sql ?? null);
   toSql.addEventListener("click", () => {
     if (current !== null) openInSql(ctx, current.live.sql, { from: current.choice.from ?? ctx.dates[0], to: current.choice.to ?? ctx.dates[1] });
   });

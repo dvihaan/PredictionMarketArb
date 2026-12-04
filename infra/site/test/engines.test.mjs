@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 
-import { Browser, Runner, THRESHOLD_BYTES, chooseEngine, explainAthena, parseCsv, runAthena, sha256Hex } from "../js/engines.js";
+import { Browser, Runner, THRESHOLD_BYTES, chooseEngine, explainAthena, parseCsv, pickEngine, runAthena, sha256Hex } from "../js/engines.js";
 
 // ---- engine choice ---------------------------------------------------------------------------------------------------
 
@@ -15,6 +15,17 @@ test("chooseEngine: below the threshold the browser, above it Athena", () => {
   assert.equal(chooseEngine({ bytes: THRESHOLD_BYTES }), "browser");
   assert.equal(chooseEngine({ bytes: THRESHOLD_BYTES + 1 }), "athena");
   assert.equal(chooseEngine({ bytes: 5_000_000_000 }), "athena");
+});
+
+test("pickEngine: what Auto picks, what will run and the user's choice, which stays until Auto is picked", () => {
+  const big = THRESHOLD_BYTES + 1;
+  assert.deepEqual(pickEngine({ bytes: 1000, forced: null }), { auto: "browser", engine: "browser", forced: null });
+  assert.deepEqual(pickEngine({ bytes: big }), { auto: "athena", engine: "athena", forced: null });
+  assert.deepEqual(pickEngine({ bytes: 1000, note: "athena" }), { auto: "athena", engine: "athena", forced: null });
+  assert.deepEqual(pickEngine({ bytes: 1000, note: "athena", forced: "browser" }), { auto: "athena", engine: "browser", forced: "browser" });
+  assert.deepEqual(pickEngine({ bytes: big, forced: "athena" }), { auto: "athena", engine: "athena", forced: "athena" });   // equal to Auto: still a choice
+  assert.deepEqual(pickEngine({ bytes: 1000, forced: "athena" }), { auto: "browser", engine: "athena", forced: "athena" });
+  for (const nonsense of ["auto", "nonsense", undefined]) assert.equal(pickEngine({ bytes: big, forced: nonsense }).forced, null);
 });
 
 test("chooseEngine: a library query's engine note, and the user's choice above all", () => {

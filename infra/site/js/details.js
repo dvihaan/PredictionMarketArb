@@ -11,6 +11,8 @@
 //     const details = mountDetails(root, ctx);       // after guided mode has built the list in #rail; details.pin(id)
 //     renderAllQuestions(container, ctx, details);
 
+import { el } from "./dom.js";
+
 export const CARD_DELAY_MS = 300;                           // the pointer or focus rests on a question this long, then the card
 export const CARD_GRACE_MS = 150;                           // the card stays this long after the pointer leaves, to be reached
 
@@ -160,18 +162,6 @@ export function createHoverCard({ show, hide, delay = CARD_DELAY_MS, grace = CAR
 }
 
 // ---- the screens ---------------------------------------------------------------------------------------------------------
-
-/** An element of `doc` with these properties and children (text or elements); text goes in as text. `role` and `aria-*` are
- *  attributes, the rest are properties (className, textContent, hidden, ...). */
-export function el(doc, tag, props = {}, ...children) {
-  const e = doc.createElement(tag);
-  for (const [name, value] of Object.entries(props)) {
-    if (name === "role" || name.startsWith("aria-")) e.setAttribute(name, value);
-    else e[name] = value;
-  }
-  e.append(...children);
-  return e;
-}
 
 const GUIDED = "#guided/";
 
