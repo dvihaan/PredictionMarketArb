@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Progress:** plan written 2026-12-03, awaiting Binoy's review.
+**Progress:** approved 2026-12-03. Done and reviewed: Tasks 1–7 and 9–14 (lanes S and G merged into `arch-redesign`); Task 12's model comparison run (Binoy chose Opus 5.5). In review: Task 8. Next: Task 15 (merge lane P, Binoy deploys, live checks), with Tasks 16–17 started alongside.
 
 **Goal:** The password-protected research page with a guided mode and a SQL mode (3.I), SQL-mode guidance (3.J) and a
 plain-English assistant on Bedrock (3.K), giving the laptop library's numbers in the browser and on Athena.
