@@ -13,7 +13,8 @@ import { Runner, THRESHOLD_BYTES } from "../js/engines.js";
 import { CHANGED_NOTE, createRunSession, queryFailedText } from "../js/guided.js";
 import { CODEMIRROR } from "../js/versions.js";
 import {
-  RANGE_NOTE, SQL_CHANGED_NOTE, defaultRange, engineState, engineView, openInSqlMode, rangeProblem, runValues, sqlEngineChoice, takePending,
+  RANGE_NOTE, SQL_CHANGED_NOTE, STORAGE_KEY, defaultRange, engineState, engineView, loadSqlState, openInSqlMode, pageStorage, rangeProblem,
+  runValues, saveSqlState, sqlEngineChoice, takePending,
 } from "../js/sqlmode.js";
 
 // ---- a manifest -------------------------------------------------------------------------------------------------------------
@@ -152,17 +153,86 @@ test("ctx.openInSql: keeps the SQL (and the days of the question) for SQL mode a
   const ctx = { navigate: (hash) => calls.push(hash) };
   openInSqlMode(ctx, "SELECT 1", { from: "2026-11-20", to: "2026-11-22" });
   assert.deepEqual(calls, ["#sql"]);
-  assert.deepEqual(takePending(ctx), { sql: "SELECT 1", range: { from: "2026-11-20", to: "2026-11-22" } });
+  assert.deepEqual(takePending(ctx), { sql: "SELECT 1", range: { from: "2026-11-20", to: "2026-11-22" }, engine: null });
 });
 
 test("takePending: gives what was left once, whether it came through ctx.openInSql or guided mode's own stash", () => {
   const ctx = {};
   assert.equal(takePending(ctx), null);
   ctx.pendingSql = "SELECT 2";                                // what guided mode leaves when there is no ctx.openInSql
-  assert.deepEqual(takePending(ctx), { sql: "SELECT 2", range: null });
+  assert.deepEqual(takePending(ctx), { sql: "SELECT 2", range: null, engine: null });
   assert.equal(takePending(ctx), null);
   ctx.pendingSql = "";                                        // an empty query is still what was handed over
-  assert.deepEqual(takePending(ctx), { sql: "", range: null });
+  assert.deepEqual(takePending(ctx), { sql: "", range: null, engine: null });
+});
+
+test("a question with an engine note opens in SQL mode with that engine chosen; the choice goes along both ways (M2)", () => {
+  const ctx = { navigate: () => {} };
+  openInSqlMode(ctx, "SELECT 8", { from: "2026-11-20", to: "2026-11-22" }, "athena");
+  assert.deepEqual(takePending(ctx), { sql: "SELECT 8", range: { from: "2026-11-20", to: "2026-11-22" }, engine: "athena" });
+  assert.equal(ctx.pendingEngine, undefined, "taken once");
+  Object.assign(ctx, { pendingSql: "SELECT 6", pendingEngine: "athena" });      // guided mode's own stash
+  assert.equal(takePending(ctx).engine, "athena");
+  Object.assign(ctx, { pendingSql: "SELECT 1", pendingEngine: "auto" });        // anything else leaves SQL mode's engine alone
+  assert.equal(takePending(ctx).engine, null);
+  // what SQL mode then shows: Athena pressed, as the user's choice, whatever Auto would pick
+  const view = engineView(sqlEngineChoice({ manifest: BIG, sql: "SELECT * FROM pairs", from: "2026-11-23", to: "2026-11-29", forced: "athena" }));
+  assert.deepEqual(view.segments.map((s) => s.pressed), [false, false, true]);
+  assert.equal(view.text, "Athena · your choice");
+});
+
+// ---- kept across a reload (M7) -----------------------------------------------------------------------------------------------
+
+/** A localStorage: `fail` makes getItem ("get"), setItem ("set") or both throw, as a browser that refuses site data does. */
+function fakeStorage(items = {}, fail = "") {
+  return {
+    items,
+    getItem(key) { if (fail.includes("get")) throw new Error("SecurityError"); return Object.hasOwn(items, key) ? items[key] : null; },
+    setItem(key, value) { if (fail.includes("set")) throw new Error("QuotaExceededError"); items[key] = String(value); },
+  };
+}
+const DATA_DATES = ["2026-11-10", "2026-12-03"];
+
+test("saveSqlState and loadSqlState: the SQL and the data range come back after a reload", () => {
+  const storage = fakeStorage();
+  assert.equal(saveSqlState(storage, { sql: "SELECT 'kept'", from: "2026-11-20", to: "2026-11-26", forced: "athena" }), true);
+  assert.deepEqual(JSON.parse(storage.items[STORAGE_KEY]), { sql: "SELECT 'kept'", from: "2026-11-20", to: "2026-11-26" });   // no engine
+  assert.deepEqual(loadSqlState(storage, DATA_DATES), { sql: "SELECT 'kept'", from: "2026-11-20", to: "2026-11-26" });
+  assert.equal(STORAGE_KEY, "pma.sqlMode");
+});
+
+test("loadSqlState: nothing kept, something unreadable, or a range that can no longer be used", () => {
+  assert.equal(loadSqlState(fakeStorage(), DATA_DATES), null);
+  assert.equal(loadSqlState(null, DATA_DATES), null);
+  for (const raw of ["not json", "null", "[]", '{"sql": 5}', '"text"']) assert.equal(loadSqlState(fakeStorage({ [STORAGE_KEY]: raw }), DATA_DATES), null, raw);
+  const kept = (from, to) => loadSqlState(fakeStorage({ [STORAGE_KEY]: JSON.stringify({ sql: "SELECT 1", from, to }) }), DATA_DATES);
+  assert.deepEqual(kept("2026-11-01", "2026-11-20"), { sql: "SELECT 1", from: null, to: null });        // before the data: the default range
+  assert.deepEqual(kept("2026-11-27", "2026-12-09"), { sql: "SELECT 1", from: null, to: null });        // after it
+  assert.deepEqual(kept("2026-11-27", "2026-11-20"), { sql: "SELECT 1", from: null, to: null });        // From after To
+  assert.deepEqual(kept("", null), { sql: "SELECT 1", from: null, to: null });
+  assert.deepEqual(kept("2026-11-10", "2026-12-03"), { sql: "SELECT 1", from: "2026-11-10", to: "2026-12-03" });
+});
+
+test("the page works where storage throws: nothing is kept, nothing fails", () => {
+  assert.equal(loadSqlState(fakeStorage({ [STORAGE_KEY]: "{}" }, "get"), DATA_DATES), null);
+  assert.equal(saveSqlState(fakeStorage({}, "set"), { sql: "SELECT 1", from: null, to: null }), false);
+  assert.equal(saveSqlState(null, { sql: "SELECT 1", from: null, to: null }), false);
+  const before = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, get() { throw new Error("SecurityError: access is denied"); } });
+  try {
+    assert.equal(pageStorage(), null);
+  } finally {
+    if (before) Object.defineProperty(globalThis, "localStorage", before);
+    else delete globalThis.localStorage;
+  }
+  const storage = fakeStorage();
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: storage });
+  try {
+    assert.equal(pageStorage(), storage);
+  } finally {
+    if (before) Object.defineProperty(globalThis, "localStorage", before);
+    else delete globalThis.localStorage;
+  }
 });
 
 // ---- the run: what marks a result as out of date --------------------------------------------------------------------------

@@ -7,9 +7,9 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { Runner, THRESHOLD_BYTES } from "../js/engines.js";
+import { Browser, Runner, THRESHOLD_BYTES } from "../js/engines.js";
 import {
-  ALL_QUESTIONS_HASH, CHANGED_NOTE, createRunSession, engineChoice, engineText, fieldSpecs, groupQueries, hashFor, liveSql, openInSql,
+  ALL_QUESTIONS_HASH, CHANGED_NOTE, CHOOSE, canRun, createRunSession, handOverEngine, engineChoice, engineText, fieldSpecs, groupQueries, hashFor, liveSql, openInSql,
   parseHash, railLabel, runOn, sameValues, sizeText,
 } from "../js/guided.js";
 import { fill, parse, resolveDefaults } from "../js/library.js";
@@ -247,6 +247,42 @@ test("liveSql: an empty box says to choose a value; an empty required pair says 
   assert.equal(liveSql(library.queries.get(Q2), { ...defaultsOf(Q2), pair: "all" }, world).error, "Pair: choose one pair; 'all' is not allowed here");
   // text may be empty
   assert.equal(liveSql(library.queries.get("q10_pairs"), defaultsOf("q10_pairs"), world).error, null);
+});
+
+test("liveSql: a required pair not chosen yet shows the query with a marked blank where the pair goes, and no SQL to run (Q2)", () => {
+  const q = library.queries.get(Q2);
+  const got = liveSql(q, defaultsOf(Q2), world);
+  assert.equal(got.sql, null);
+  assert.equal(got.error, "Pair: a value is required");                     // the message under Run stays
+  const blanks = got.segments.filter((s) => s.blank);
+  assert.ok(blanks.length >= 1);
+  assert.deepEqual(blanks[0], { text: "‹choose a pair›", param: "pair", blank: true });
+  assert.equal(CHOOSE.pair, "‹choose a pair›");
+  // the rest is the query as fill() writes it with that pair, the blank in its place
+  const filled = liveSql(q, { ...defaultsOf(Q2), pair: PAIRS[0] }, world);
+  assert.equal(got.segments.map((s) => (s.blank ? `'${PAIRS[0]}'` : s.text)).join(""), filled.sql);
+  assert.deepEqual(got.segments.filter((s) => s.param !== null && !s.blank), filled.segments.filter((s) => s.param !== null && s.param !== "pair"));
+  assert.equal(canRun(got), false);                                         // Run, Copy, Open in SQL mode, Ask: disabled until chosen
+  assert.equal(canRun(filled), true);
+});
+
+test("liveSql: with a required pair not chosen, another filter's problem is shown as before: its message, no SQL, no blank", () => {
+  const q = library.queries.get(Q2);
+  for (const [change, message] of [[{ from: "" }, /^From: choose a date$/], [{ from: "2026-12-02", to: "2026-11-20" }, /after/],
+                                   [{ from: "2020-01-01" }, /outside the dates with results/]]) {
+    const got = liveSql(q, { ...defaultsOf(Q2), ...change }, world);
+    assert.deepEqual([got.segments, got.sql], [null, null], JSON.stringify(change));
+    assert.match(got.error, message);
+    assert.equal(canRun(got), false);
+  }
+});
+
+test("liveSql: a required family not chosen is a blank too, '‹choose a family›'; nothing is picked for the user", () => {
+  const q = parse(["-- Q98. Families", "-- param family: family | Family | default:", "", "SELECT * FROM pairs WHERE family = {{family}}"].join("\n"), "q98.sql");
+  const got = liveSql(q, { family: "" }, world);
+  assert.deepEqual(got, { segments: [{ text: "SELECT * FROM pairs WHERE family = ", param: null }, { text: "‹choose a family›", param: "family", blank: true }],
+                          sql: null, error: "Family: a value is required" });
+  assert.equal(liveSql(q, { family: FAMILIES[0] }, world).sql, `SELECT * FROM pairs WHERE family = '${FAMILIES[0]}'`);
 });
 
 // ---- where it will run ---------------------------------------------------------------------------------------------------
@@ -519,14 +555,21 @@ test("run: only a current run may write the status line", async () => {
 
 // ---- the work of a run: which engine, and the guards against a late draw ---------------------------------------------------
 
-/** A page's `ctx` as runOn uses it: a fake browser that says what it was asked, and a fetch that must not be used. */
+/** A page's `ctx` as runOn uses it: the page's Browser on a fake DuckDB connection that says what it was asked (a view it makes,
+ *  a query it runs; `during` runs while the view is made), and a fetch that must not be used. */
 function fakeCtx(overrides = {}) {
   const calls = [];
-  const browser = {
-    ensureViews: async (manifest, tables, from, to) => { calls.push(["ensureViews", tables, from, to]); await overrides.during?.(); },
-    run: async (sql) => { calls.push(["run", sql]); return { columns: ["x"], rows: [[1]], engine: "browser" }; },
+  const conn = {
+    query: async (sql) => { calls.push(["view", /VIEW (\w+)/.exec(sql)[1]]); await overrides.during?.(); return {}; },
+    send: async (sql) => {
+      calls.push(["run", sql]);
+      const fields = [{ name: "x", type: "Int32" }];
+      return { schema: { fields }, async open() {}, async *[Symbol.asyncIterator]() { yield { numRows: 1, getChildAt: () => ({ get: () => 1 }) }; } };
+    },
   };
-  return { calls, ctx: { manifest: { tables: {} }, browser, fetch: () => assert.fail("no fetch on the browser path") } };
+  const manifest = { tables: { "results/pairs": [{ key: "curated/results/pairs/date=2026-11-20/p.parquet", date: "2026-11-20", bytes: 1 }] } };
+  const browser = new Browser({ origin: "https://page.test", load: async () => conn });
+  return { calls, ctx: { manifest, browser, fetch: () => assert.fail("no fetch on the browser path") } };
 }
 const handles = (extra = {}) => {
   const said = [];
@@ -539,7 +582,7 @@ test("runOn, browser: says so, makes the views of the tables for the days, then 
   const { h, said } = handles();
   const result = await runOn(ctx, PARAMS, h);
   assert.deepEqual(said, ["Running in your browser…"]);
-  assert.deepEqual(calls, [["ensureViews", ["pairs"], "2026-11-19", "2026-11-24"], ["run", "SELECT 1"]]);
+  assert.deepEqual(calls, [["view", "pairs"], ["run", "SELECT 1"]]);
   assert.deepEqual(result.rows, [[1]]);
 });
 
@@ -548,7 +591,7 @@ test("runOn, browser: if the user moved on while the views were made, nothing is
   const { ctx, calls } = fakeCtx({ during: async () => { moved = true; } });
   const { h } = handles({ stale: () => moved });
   assert.equal(await runOn(ctx, PARAMS, h), undefined);
-  assert.deepEqual(calls.map((c) => c[0]), ["ensureViews"]);          // ensureViews ran; run did not
+  assert.deepEqual(calls.map((c) => c[0]), ["view"]);                 // the view was made; the query was not run
 });
 
 test("runOn, browser, in a session: another mode taking the token during the views leaves nothing drawn and the browser unasked", async () => {
@@ -559,7 +602,7 @@ test("runOn, browser, in a session: another mode taking the token during the vie
   const out = await createRunSession({ runner, ui }).start({ sql: "SELECT 1" }, (h) => runOn(ctx, PARAMS, h));
   assert.equal(out.outcome, "stale");
   assert.deepEqual(drawn, []);
-  assert.deepEqual(calls.map((c) => c[0]), ["ensureViews"]);
+  assert.deepEqual(calls.map((c) => c[0]), ["view"]);
 });
 
 test("runOn, Athena: posts the SQL as it is through the page's fetch, with the run's signal; guard is called on every state the poll reports", async () => {
@@ -621,4 +664,20 @@ test("openInSql: the days of the question go along, so SQL mode reads the days t
   const ctx = { navigate: () => {} };
   openInSql(ctx, "SELECT 4", range);                       // no ctx.openInSql: kept for SQL mode with the days
   assert.deepEqual([ctx.pendingSql, ctx.pendingRange], ["SELECT 4", range]);
+});
+
+test("Open in SQL mode from a question with the engine note 'athena' (Q6, Q8) chooses Athena in SQL mode; others leave its engine (M2)", () => {
+  const noted = { id: "q08_market_activity", engine_note: "athena" };
+  const heavy = engineChoice({ manifest: { tables: {} }, query: library.queries.get(Q1), entry: noted, sql: "SELECT 1", values: {}, forced: null });
+  assert.equal(heavy.engine, "athena");
+  assert.equal(handOverEngine(noted, heavy), "athena");
+  assert.equal(handOverEngine(noted, { ...heavy, engine: "browser", forced: "browser" }), "browser");      // the user chose the browser here
+  assert.equal(handOverEngine({ id: "q01_gap_overview" }, { ...heavy, engine: "athena" }), null);        // no note: SQL mode keeps its own
+  assert.equal(handOverEngine(undefined, heavy), null);
+  const taken = [];
+  openInSql({ openInSql: (...args) => taken.push(args), navigate: () => assert.fail("SQL mode handles it") }, "SELECT 8", { from: "a", to: "b" }, "athena");
+  assert.deepEqual(taken, [["SELECT 8", { from: "a", to: "b" }, "athena"]]);
+  const ctx = { navigate: () => {} };
+  openInSql(ctx, "SELECT 6", { from: "a", to: "b" }, "athena");
+  assert.deepEqual([ctx.pendingSql, ctx.pendingEngine], ["SELECT 6", "athena"]);
 });

@@ -21,9 +21,11 @@
 // Everything before "the screen" is pure (no DOM), so Node tests it (infra/site/test/assistant.test.mjs). The screen builds its elements
 // from text nodes only (js/dom.js `el`): the explanation is model-written text and is never HTML.
 
-import { namedTables } from "./data.js";
+import { conditionDays, extraStatement } from "./checks.js";
+import { LARGE_TABLES, SMALL_TABLES, namedTables } from "./data.js";
 import { el } from "./dom.js";
 import { api as call, explainAthena, postInit, sleep as pause } from "./engines.js";
+import { rangeCovering } from "./guide.js";
 
 // ---- the words and the limits ---------------------------------------------------------------------------------------------
 
@@ -188,18 +190,37 @@ export function makeApi(fetch) {
   };
 }
 
+/** Why SQL with a second statement is not checked: EXPLAIN would plan the first and run the others. */
+export function extraStatementText(line) {
+  return `Line ${line}: a ; with more SQL after it. Only one statement can be checked (and run on Athena): remove the ; and what follows it.`;
+}
+
 /** The `explain` of `askFlow`: null when `sql` compiles where it will run, else the error. "duckdb" and "both" are planned by DuckDB in
- *  the browser (its views are made first, over the days `getRange()` gives: {from, to}); "athena" by Athena's `EXPLAIN`, which scans
- *  nothing. A failure that says nothing about the SQL throws (`askFlow` then shows "could not check it" and does not ask again): the
+ *  the browser (its views are made first, over the days `getRange()` gives: {from, to}, and the plan follows them with nothing else in
+ *  between, `Browser.explainWith`); "athena" by Athena's `EXPLAIN`, which scans nothing. SQL with a ; and more SQL after it is not
+ *  planned at all (in the browser, `EXPLAIN a; b` would run b): its error says so, so nothing the assistant writes runs before the user
+ *  presses Run. A failure that says nothing about the SQL throws (`askFlow` then shows "could not check it" and does not ask again): the
  *  views or DuckDB cannot be made, or Athena is busy (429), failing (5xx) or unreachable (`explainAthena` throws those; it returns
  *  only its planning errors). `athena` is `explainAthena` (a test passes a fake). */
 export function makeExplain(ctx, getRange, athena = explainAthena) {
   return async (sql, engine, { signal } = {}) => {
+    const extra = extraStatement(sql);
+    if (extra) return extraStatementText(extra.line);
     if (engine === "athena") return athena(sql, { fetch: ctx.fetch, signal });
     const { from, to } = getRange();
-    await ctx.browser.ensureViews(ctx.manifest, namedTables(sql), from, to);
-    return ctx.browser.explain(sql);
+    return ctx.browser.explainWith(ctx.manifest, namedTables(sql), from, to, sql);
   };
+}
+
+// The tables as the views make them: a large one holds only the data range's days (js/data.js), for `conditionDays`.
+const VIEW_TABLES = [...SMALL_TABLES.map((name) => ({ name, size: "small", columns: [] })),
+                     ...LARGE_TABLES.map((name) => ({ name, size: "large", columns: [] }))];
+
+/** The data range that covers the literal days of `sql`'s date conditions on the large tables, so the browser reads the days the SQL
+ *  asks for; null when `current` ({from, to}) covers them already. Only days with data count (`dates`: [first, last]). */
+export function rangeForSql(sql, current, dates) {
+  const days = conditionDays(sql, { tables: VIEW_TABLES }).filter((day) => dates[0] <= day && day <= dates[1]);
+  return days.length === 0 ? null : rangeCovering(current, { from: days[0], to: days.at(-1) });
 }
 
 // ---- what the box does ------------------------------------------------------------------------------------------------------
@@ -239,12 +260,15 @@ export function takePendingAsk(ctx) {
  *    state.running    an ask is in flight (only one runs at a time); state.step is what `askFlow` last reported, state.startedAt when
  *    state.result     the latest answer {answer, check, ids, meta, ...}; it stays until a new answer replaces it
  *    state.put        the answer was put in the editor
+ *    state.widened    {from, to}: the data range putting it in the editor set, to cover the SQL's dates; null when it was left as it was
  *    state.message    {text, bad}: why the latest ask gave no answer (an error, or "Cancelled"), null otherwise
- *    state.context    {sql, label} from guided mode, sent as the editor's SQL of the next ask only
+ *    state.context    {sql, label} from guided mode, sent as the editor's SQL of the next ask only; an ask that ends before it has an
+ *                     id (refused: 429, 402, 400, no network; or cancelled then) gives it back, so it is still there for the next
  *
  *    ask(question)  explainMore()  cancel()  putInEditor()  setContext(c)  clearContext()  attach(sqlMode)  onChange(fn) -> stop */
 export function createAssistant({ ctx, api = null, explain = null, now = Date.now, sleep, pollMs, timeoutMs } = {}) {
-  const state = { question: "", running: false, step: null, startedAt: null, result: null, put: false, message: null, context: null };
+  const state = { question: "", running: false, step: null, startedAt: null, result: null, put: false, widened: null, message: null,
+                  context: null };
   const listeners = new Set();
   let sqlMode = null;
   let controller = null;
@@ -256,14 +280,19 @@ export function createAssistant({ ctx, api = null, explain = null, now = Date.no
     }
   };
 
+  /** Runs one ask; true when the API gave it an id (the question went out), false when it ended before. */
   async function run(question, { editorSql, engine }) {
     const mine = (controller = new AbortController());
+    let sent = false;
     Object.assign(state, { running: true, step: null, startedAt: now(), message: null });
     emit();
     try {
       state.result = await askFlow({ question, engine, editorSql, api: theApi, explain: theCheck, now, sleep, pollMs, timeoutMs, signal: mine.signal,
-                                     onState: (step) => { if (!mine.signal.aborted) { state.step = step; emit(); } } });
-      state.put = false;
+                                     onState: (step) => {
+                                       if (step?.id) sent = true;
+                                       if (!mine.signal.aborted) { state.step = step; emit(); }
+                                     } });
+      Object.assign(state, { put: false, widened: null });
     } catch (e) {
       state.message = mine.signal.aborted ? { text: "Cancelled", bad: false }
         : { text: e instanceof AssistantError ? e.message : `The assistant failed: ${e?.message ?? e}`, bad: true };
@@ -272,6 +301,7 @@ export function createAssistant({ ctx, api = null, explain = null, now = Date.no
       controller = null;
       emit();
     }
+    return sent;
   }
 
   return {
@@ -297,7 +327,11 @@ export function createAssistant({ ctx, api = null, explain = null, now = Date.no
       const context = state.context;
       state.context = null;
       state.question = text;
-      await run(text, { editorSql: contextSql(context ? context.sql : sqlMode.getSql()), engine: askEngine(sqlMode.engine()) });
+      const sent = await run(text, { editorSql: contextSql(context ? context.sql : sqlMode.getSql()), engine: askEngine(sqlMode.engine()) });
+      if (!sent && context !== null && state.context === null) {   // refused before it had an id: the context was not used
+        state.context = context;
+        emit();
+      }
     },
     /** Asks for a longer explanation of the answer's SQL, through the same flow (so the same limit and cap); in the dialect the SQL was
      *  written for. The new answer replaces the card. */
@@ -310,12 +344,15 @@ export function createAssistant({ ctx, api = null, explain = null, now = Date.no
     cancel() {
       controller?.abort();
     },
-    /** The only way the answer reaches the editor: one undoable change, through SQL mode's `setSql`. */
+    /** The only way the answer reaches the editor: one undoable change, through SQL mode's `setSql`. The data range is widened first,
+     *  when it does not cover the days the SQL's date conditions name (the browser reads only the range's days of a large table). */
     putInEditor() {
       const answer = state.result?.answer;
       if (!answer || sqlMode === null) return;
+      const widened = ctx?.dates ? rangeForSql(answer.sql, sqlMode.dataRange(), ctx.dates) : null;
+      if (widened) sqlMode.setDataRange(widened);
       sqlMode.setSql(answer.sql);
-      state.put = true;
+      Object.assign(state, { put: true, widened });
       emit();
     },
   };
@@ -325,9 +362,16 @@ export function createAssistant({ ctx, api = null, explain = null, now = Date.no
 
 const PLACEHOLDER = "e.g. Which pairs had a tradable gap for more than an hour in total last week, and how big did it get?";
 
+/** What the card says once the answer is in the editor; with the data range it set (`widened`, {from, to}) when it had to widen it. */
+export function putNote(widened) {
+  return "· In the editor now; Undo brings back what was there." +
+    (widened ? ` The data range is now ${widened.from} to ${widened.to}, to cover the dates in the SQL.` : "");
+}
+
 /** The answer card for `result` (what `askFlow` gave): the explanation and whether the SQL compiles, the error if it does not, the
- *  buttons and the spend line. `put` says the SQL is in the editor already; `running`, that a new ask is on its way. */
-function answerCard(doc, assistant, result, { put, running }) {
+ *  buttons and the spend line. `put` says the SQL is in the editor already (`widened`: the data range that set); `running`, that a new
+ *  ask is on its way. */
+function answerCard(doc, assistant, result, { put, widened, running }) {
   const { answer, check, meta } = result;
   const verdict = check.ok ? el(doc, "span", { className: "aok", "data-check": "ask-check" }, "✓ Checked: it compiles")
     : el(doc, "span", { className: "awarn", "data-check": "ask-check" }, result.unchecked ? "⚠ Could not check it" : "⚠ Did not compile");
@@ -342,7 +386,7 @@ function answerCard(doc, assistant, result, { put, running }) {
     ...(result.retryError === undefined ? [] : [el(doc, "p", { className: "muted" }, `It could not be asked again: ${result.retryError}`)]),
     el(doc, "div", { className: "row arow" }, putInEditor, more,
        el(doc, "span", { className: "muted", title: cost, "data-check": "ask-spend" }, `· ${spendText(meta)}`),
-       put ? el(doc, "span", { className: "muted", "data-check": "ask-put-note" }, "· In the editor now; Undo brings back what was there.") : ""));
+       put ? el(doc, "span", { className: "muted", "data-check": "ask-put-note" }, putNote(widened)) : ""));
 }
 
 /** The box: the question, the progress while an ask runs, a message when it gave no answer, and the answer card. It draws the
@@ -383,10 +427,11 @@ function buildBox(doc, assistant) {
       message.setAttribute("role", state.message.bad ? "alert" : "status");
     }
     card.classList.toggle("stale", state.running);
-    const key = [state.result, state.put, state.running];
+    const key = [state.result, state.put, state.widened, state.running];
     if (drawn === null || key.some((value, i) => value !== drawn[i])) {
       drawn = key;
-      card.replaceChildren(...(state.result === null ? [] : [answerCard(doc, assistant, state.result, { put: state.put, running: state.running })]));
+      card.replaceChildren(...(state.result === null ? [] : [answerCard(doc, assistant, state.result,
+        { put: state.put, widened: state.widened, running: state.running })]));
     }
   }
 

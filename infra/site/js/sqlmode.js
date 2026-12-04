@@ -3,7 +3,10 @@
 // (the tables panel on the left, the checks below the editor, the plain-English box above it) and nothing else of theirs.
 //
 // The address is "#sql" and carries no SQL. What the user wrote, the data range and the engine they chose are kept in `ctx.sqlState`
-// while they look at Guided mode and come back (the mode is mounted again each time), not across a reload.
+// while they look at Guided mode and come back (the mode is mounted again each time). The SQL and the data range are also kept in the
+// browser's localStorage, so a reload (or a tab that crashed) gets them back the first time SQL mode is shown; a question handed over
+// from Guided mode is put in on top, one Undo away from them. The page works the same where storage cannot be used (every access is
+// in a try: a private window or blocked site data throw even on reading it).
 //
 //     const sqlMode = await mountSqlMode(root, ctx);       // js/app.js mounts it; later steps get `sqlMode` to plug into
 //
@@ -21,8 +24,9 @@
 //     sqlMode.dataRange()                {from, to}: the days of the large tables the views read (setDataRange({from, to}) sets it)
 //     sqlMode.editorKind                 "codemirror" or "textarea"
 //
-// `ctx.openInSql(sql, range)` (defined by js/app.js with `openInSqlMode`) switches to SQL mode with `sql` in the editor as one
-// undoable change, and the days `range` ({from, to}, optional) as the data range.
+// `ctx.openInSql(sql, range, engine)` (defined by js/app.js with `openInSqlMode`) switches to SQL mode with `sql` in the editor as one
+// undoable change, the days `range` ({from, to}, optional) as the data range, and `engine` ("browser" or "athena", optional: a
+// question with an engine note goes to Athena) as the engine the user chose, shown pressed in the engine control.
 //
 // Everything before "the screen" is pure (no DOM), so Node tests it (infra/site/test/sqlmode.test.mjs).
 
@@ -50,6 +54,47 @@ export function rangeProblem(from, to) {
   if (!from) return "Data range: choose a From date";
   if (!to) return "Data range: choose a To date";
   return from > to ? "Data range: From is after To" : null;
+}
+
+// ---- kept across a reload --------------------------------------------------------------------------------------------------
+
+/** The localStorage key of SQL mode's text and data range. */
+export const STORAGE_KEY = "pma.sqlMode";
+
+/** The page's localStorage, or null where it cannot be used (reading `localStorage` itself throws when site data is blocked). */
+export function pageStorage() {
+  try {
+    return globalThis.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** {sql, from, to} that `saveSqlState` left in `storage`, or null when there is none or it cannot be read. The range is null unless it
+ *  can still be used: two days, From not after To, within the days with data (`dates`, [first, last]). */
+export function loadSqlState(storage, dates) {
+  try {
+    const raw = storage?.getItem(STORAGE_KEY);
+    if (!raw) return null;
+    const data = JSON.parse(raw);
+    if (typeof data?.sql !== "string") return null;
+    const usable = typeof data.from === "string" && typeof data.to === "string" && rangeProblem(data.from, data.to) === null &&
+      (!dates || (dates[0] <= data.from && data.to <= dates[1]));
+    return { sql: data.sql, from: usable ? data.from : null, to: usable ? data.to : null };
+  } catch {
+    return null;
+  }
+}
+
+/** Keeps SQL mode's text and data range ({sql, from, to}) in `storage`; false when it could not (no storage, full, refused). */
+export function saveSqlState(storage, { sql, from, to }) {
+  try {
+    if (!storage) return false;
+    storage.setItem(STORAGE_KEY, JSON.stringify({ sql, from, to }));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // ---- where it will run -----------------------------------------------------------------------------------------------------
@@ -91,21 +136,24 @@ export function engineView(choice) {
 
 // ---- Open in SQL mode ------------------------------------------------------------------------------------------------------
 
-/** What `ctx.openInSql` does: keeps `sql` (and the days `range`, {from, to}) for SQL mode, which takes them when it is mounted, and
- *  goes to #sql (mounting it again when it is the mode on screen). */
-export function openInSqlMode(ctx, sql, range) {
+/** What `ctx.openInSql` does: keeps `sql` (and the days `range`, {from, to}, and the `engine` to choose) for SQL mode, which takes
+ *  them when it is mounted, and goes to #sql (mounting it again when it is the mode on screen). */
+export function openInSqlMode(ctx, sql, range, engine = null) {
   ctx.pendingSql = sql;
   ctx.pendingRange = range ?? null;
+  ctx.pendingEngine = engine ?? null;
   ctx.navigate("#sql");
 }
 
-/** {sql, range} that was left for SQL mode (by `openInSqlMode`, or by guided mode when there was no ctx.openInSql), once; null when
- *  nothing was. */
+/** {sql, range, engine} that was left for SQL mode (by `openInSqlMode`, or by guided mode when there was no ctx.openInSql), once;
+ *  null when nothing was. `engine` is "browser" or "athena" (null for anything else: SQL mode keeps its engine). */
 export function takePending(ctx) {
   if (ctx.pendingSql === undefined) return null;
-  const taken = { sql: ctx.pendingSql, range: ctx.pendingRange ?? null };
+  const engine = ctx.pendingEngine === "browser" || ctx.pendingEngine === "athena" ? ctx.pendingEngine : null;
+  const taken = { sql: ctx.pendingSql, range: ctx.pendingRange ?? null, engine };
   delete ctx.pendingSql;
   delete ctx.pendingRange;
+  delete ctx.pendingEngine;
   return taken;
 }
 
@@ -120,7 +168,12 @@ export const RANGE_NOTE = "In your browser the large tables are read for these d
  *  promise, for the editor loads on demand; it resolves to the object described at the top of this file. */
 export async function mountSqlMode(root, ctx) {
   const doc = root.ownerDocument;
-  const kept = (ctx.sqlState ??= { sql: "", from: null, to: null, forced: null });   // what the user had, for the next time this is mounted
+  const storage = pageStorage();
+  if (!ctx.sqlState) {                                    // the first time since the page loaded: what was there before the reload
+    const stored = loadSqlState(storage, ctx.dates);
+    ctx.sqlState = { sql: stored?.sql ?? "", from: stored?.from ?? null, to: stored?.to ?? null, forced: null };
+  }
+  const kept = ctx.sqlState;                              // what the user had, for the next time this is mounted
   const pending = takePending(ctx);                       // before anything else: a mode shown meanwhile must not find it taken twice
   const before = kept.sql;                                // the editor starts with this, so what is handed over is one undo away
   const initial = defaultRange(ctx.manifest);
@@ -132,6 +185,7 @@ export async function mountSqlMode(root, ctx) {
       kept.from = pending.range.from;
       kept.to = pending.range.to;
     }
+    if (pending.engine) kept.forced = pending.engine;    // the question's engine, as the user's choice: Auto is one press away
   }
 
   // The frame
@@ -231,6 +285,7 @@ export async function mountSqlMode(root, ctx) {
   function changed() {
     refresh();
     session.edited(values());
+    saveSqlState(storage, { sql: sqlText(), from: kept.from, to: kept.to });
     notify(listeners, sqlText(), { from: kept.from, to: kept.to });
   }
 

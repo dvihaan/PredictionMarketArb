@@ -140,26 +140,52 @@ export function fieldSpecs(query, { dates, pairs, families }) {
 
 const BLANK = { date: "choose a date", number: "enter a number" };
 
+/** What the SQL shows where a required pair or family filter has no value yet. */
+export const CHOOSE = { pair: "‹choose a pair›", family: "‹choose a family›" };
+
 /** {segments, sql, error} for the filters as the form holds them (`values`: every filter's value as text). `segments` are
  *  js/library.js `fillSegments`' pieces ({text, param}: `param` names the filter a piece fills, null for the query's own text)
- *  and `sql` is exactly `fill`'s text; or `error` is the message about the filter that cannot be used, with no SQL. */
+ *  and `sql` is exactly `fill`'s text; or `error` is the message about the filter that cannot be used, with no SQL. A required
+ *  pair or family filter that has no value yet (Q2's pair) is the one case with both: `error` says the value is required, `sql` is
+ *  null (nothing can run), and `segments` show the query with a `blank` piece ({text: "‹choose a pair›", param, blank: true}) where
+ *  the value goes, so long as every other filter can be used (another problem is shown as it is, with no SQL). */
 export function liveSql(query, values, { dates, pairs, families }) {
   const failed = (error) => ({ segments: null, sql: null, error });
   const send = {};
+  const unchosen = [];                                     // required pair and family filters with no value yet
   for (const p of query.params) {
     if (!Object.hasOwn(values, p.name)) continue;
     const value = String(values[p.name]);
     if (value.trim() === "" && p.kind in BLANK) return failed(`${p.label}: ${BLANK[p.kind]}`);
-    if (value === "" && p.default === "" && (p.kind === "pair" || p.kind === "family")) continue;      // not chosen yet: "a value is required"
+    if (value === "" && p.default === "" && (p.kind === "pair" || p.kind === "family")) {
+      unchosen.push(p);
+      continue;
+    }
     send[p.name] = value;
   }
   try {
+    if (unchosen.length > 0) {
+      // The other filters are checked as the library checks them; each unchosen one stands as a text filter (its value is never
+      // used: its piece is the blank). No pair is picked for the user.
+      const blanks = new Set(unchosen.map((p) => p.name));
+      const shadow = { ...query, params: query.params.map((p) => (blanks.has(p.name) ? { ...p, kind: "text", default: "" } : p)) };
+      const kinds = new Map(unchosen.map((p) => [p.name, p.kind]));
+      const segments = fillSegments(shadow, send, dates, pairs, families)
+        .map((s) => (blanks.has(s.param) ? { text: CHOOSE[kinds.get(s.param)], param: s.param, blank: true } : s));
+      return { segments, sql: null, error: `${unchosen[0].label}: a value is required` };
+    }
     const segments = fillSegments(query, send, dates, pairs, families);
     return { segments, sql: segments.map((s) => s.text).join(""), error: null };
   } catch (e) {
     if (e instanceof FillError) return failed(e.message);
     throw e;
   }
+}
+
+/** Whether Run, Copy, "Open in SQL mode" and "Ask in plain English" can be used for `liveSql`'s answer: only with SQL that can run
+ *  (not while a required filter waits for its value, though its SQL is shown). */
+export function canRun(live) {
+  return live.sql !== null;
 }
 
 // ---- where it will run ---------------------------------------------------------------------------------------------------
@@ -303,34 +329,43 @@ export function createRunSession({ runner, ui, watch = () => () => {}, changedNo
 }
 
 /** The work of one run, for `createRunSession`'s `start`: the Result of `sql` on `engine` ("browser" or "athena"). `tables` and the days
- *  `from` and `to` make the browser's views (`Browser.ensureViews`); Athena runs `sql` as it is, through `ctx.fetch`. `handles` is what
- *  `start` hands the work: `status(text)` for the line under the form, `guard()` which aborts the run when the user has moved on (called
- *  for every state Athena's poll reports) and `stale()`, checked before the browser runs, after its views were made (a view can take
- *  long), so nothing is run for a user who left. `athena` is `runAthena` (a test passes a fake). One copy for both modes: a fix to this
- *  protocol must reach them both. */
+ *  `from` and `to` make the browser's views, and the query runs on them with nothing else in between (`Browser.runWith`: another run's
+ *  views cannot slip in before this query); Athena runs `sql` as it is, through `ctx.fetch`. `handles` is what `start` hands the work:
+ *  `status(text)` for the line under the form, `guard()` which aborts the run when the user has moved on (called for every state
+ *  Athena's poll reports) and `stale()`, checked by the browser before its views, between them and before the query (a view can take
+ *  long), so nothing more is made or run for a user who left. `athena` is `runAthena` (a test passes a fake). One copy for both modes:
+ *  a fix to this protocol must reach them both. */
 export async function runOn(ctx, { engine, sql, tables, from, to }, { signal, stale, guard, status }, athena = runAthena) {
   if (engine === "athena") {
     status("Starting on Athena…");
     return athena(sql, { fetch: ctx.fetch, signal, onState: (state) => { guard(); status(`Athena: ${state.toLowerCase()}…`); } });
   }
   status("Running in your browser…");
-  await ctx.browser.ensureViews(ctx.manifest, tables, from, to);
-  return stale() ? undefined : ctx.browser.run(sql);
+  return ctx.browser.runWith(ctx.manifest, tables, from, to, sql, { stale });
 }
 
 // ---- Open in SQL mode ----------------------------------------------------------------------------------------------------
 
-/** Hands `sql` to SQL mode and goes there: SQL mode's own `ctx.openInSql(sql, range)` once there is one; until then the SQL and the
- *  range are kept in `ctx.pendingSql` and `ctx.pendingRange` for it and the address goes to #sql. `range` is {from, to}: the days
- *  the question reads, so SQL mode reads the same days (its own range is the last 7 days with data). */
-export function openInSql(ctx, sql, range) {
+/** Hands `sql` to SQL mode and goes there: SQL mode's own `ctx.openInSql(sql, range, engine)` once there is one; until then the SQL,
+ *  the range and the engine are kept in `ctx.pendingSql`, `ctx.pendingRange` and `ctx.pendingEngine` for it and the address goes to
+ *  #sql. `range` is {from, to}: the days the question reads, so SQL mode reads the same days (its own range is the last 7 days with
+ *  data). `engine` ("browser" or "athena", or null to leave SQL mode's engine as it is) becomes SQL mode's chosen engine. */
+export function openInSql(ctx, sql, range, engine = null) {
   if (typeof ctx.openInSql === "function") {
-    ctx.openInSql(sql, range);
+    ctx.openInSql(sql, range, engine);
     return;
   }
   ctx.pendingSql = sql;
   ctx.pendingRange = range;
+  ctx.pendingEngine = engine;
   ctx.navigate("#sql");
+}
+
+/** The engine SQL mode is set to when a question is opened there: for a question with an engine note (Q6 and Q8, too heavy for the
+ *  browser) the engine guided mode would run it on (Athena, unless the user chose the browser), so SQL mode does not run it in the
+ *  browser on Auto; null for any other question (SQL mode keeps its own engine). `choice` is `engineChoice`'s. */
+export function handOverEngine(entry, choice) {
+  return entry?.engine_note === "athena" ? choice.engine : null;
 }
 
 // ---- the screens ---------------------------------------------------------------------------------------------------------
@@ -481,15 +516,22 @@ function mountQuestion(doc, main, ctx, parsed) {
     },
   });
 
+  /** The nodes of the SQL box for `liveSql`'s segments: a filled value marked with its filter's label, a blank (a required filter
+   *  not chosen yet) marked apart. */
+  const labels = new Map(query.params.map((p) => [p.name, p.label]));
+  const pieces = (segments) => segments.map((s) => (s.param === null ? doc.createTextNode(s.text)
+    : s.blank ? el(doc, "mark", { className: "blank", title: `${labels.get(s.param)}: choose it above` }, s.text)
+    : el(doc, "mark", { title: labels.get(s.param) }, s.text)));
+
   /** Shows the SQL, the engine line and the error for the filters as they are. */
   function update() {
     const live = liveSql(query, values, world);
     problem.textContent = live.error ?? "";
-    run.disabled = live.error !== null;
-    toSql.disabled = copy.disabled = askIt.disabled = live.error !== null;
-    if (live.error !== null) {
+    run.disabled = toSql.disabled = copy.disabled = askIt.disabled = !canRun(live);
+    if (live.sql === null) {
       current = null;
-      sqlBox.replaceChildren(el(doc, "span", { className: "muted" }, "The SQL appears when every filter can be used."));
+      sqlBox.replaceChildren(...(live.segments ? pieces(live.segments)              // a required pair or family not chosen yet: its blank
+        : [el(doc, "span", { className: "muted" }, "The SQL appears when every filter can be used.")]));
       engineLabel.textContent = "Choose valid filters to see where it will run.";
       engineSwitch.hidden = true;
       engineAuto.hidden = true;
@@ -497,8 +539,7 @@ function mountQuestion(doc, main, ctx, parsed) {
     }
     const choice = engineChoice({ manifest: ctx.manifest, query, entry, sql: live.sql, values, forced });
     current = { live, choice };
-    const labels = new Map(query.params.map((p) => [p.name, p.label]));
-    sqlBox.replaceChildren(...live.segments.map((s) => (s.param === null ? doc.createTextNode(s.text) : el(doc, "mark", { title: labels.get(s.param) }, s.text))));
+    sqlBox.replaceChildren(...pieces(live.segments));
     const info = engineText(choice, entry);
     engineLabel.textContent = info.text;
     engineSwitch.textContent = info.switchText;
@@ -550,7 +591,10 @@ function mountQuestion(doc, main, ctx, parsed) {
   });
   copyOnClick(copy, () => current?.live.sql ?? null);
   toSql.addEventListener("click", () => {
-    if (current !== null) openInSql(ctx, current.live.sql, { from: current.choice.from ?? ctx.dates[0], to: current.choice.to ?? ctx.dates[1] });
+    if (current !== null) {
+      openInSql(ctx, current.live.sql, { from: current.choice.from ?? ctx.dates[0], to: current.choice.to ?? ctx.dates[1] },
+                handOverEngine(entry, current.choice));
+    }
   });
   askIt.addEventListener("click", () => {                  // SQL mode opens with the box focused and this SQL as its context; the editor keeps its text
     if (current !== null) askInPlainEnglish(ctx, current.live.sql, `${model.number} · ${model.title}`);

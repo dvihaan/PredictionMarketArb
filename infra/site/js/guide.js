@@ -406,9 +406,11 @@ function buildGuide({ doc, left, below, sqlMode, ctx, data }) {
     const { from, to } = sqlMode.dataRange();
     const days = () => dataDays(ctx.manifest).filter((d) => from <= d && d <= to).length;
     try {
+      const usable = rangeProblem(from, to) === null;
       draw(checkSql(sqlMode.getSql(), {
         tables: tablesJson, rules, engine: sqlMode.engine().engine,
-        estimate: rangeProblem(from, to) === null ? (names) => ({ bytes: estimateBytes(ctx.manifest, names, from, to), days: days() }) : undefined,
+        estimate: usable ? (names) => ({ bytes: estimateBytes(ctx.manifest, names, from, to), days: days() }) : undefined,
+        range: usable ? { from, to } : undefined, dataDates: ctx.dates,       // a date outside the range warns, on the browser
       }));
     } catch (e) {
       console.error(e);                                            // a check that fails shows nothing, and Run still works

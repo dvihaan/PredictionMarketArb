@@ -886,6 +886,127 @@ class LocalPageTest(unittest.TestCase):
         self.assertIn("stale", results.get_attribute("class"))
         self.assertIn("changed since this result", status.inner_text())
 
+    # -- SQL mode's guidance and the assistant's screens -------------------------------------------------------------------
+
+    def sql_mode(self, **options):
+        """A page in SQL mode once its editor, tables panel and checks are there."""
+        page = self.page("#sql", **options)
+        page.wait_for_selector(".sqleditor .cm-editor")
+        page.wait_for_selector('[data-check="guide-tables"] [data-check="guide-table"]')
+        return page
+
+    def mounted(self, page):
+        """How many of each part of SQL mode's guidance and assistant the page holds."""
+        return {name: page.locator(selector).count() for name, selector in (
+            ("tables panel", '[data-check="guide"]'), ("table list", '[data-check="guide-tables"]'),
+            ("building blocks", '[data-check="guide-block"]'), ("start from a question", '[data-check="guide-start"]'),
+            ("checks", '[data-check="checks"]'), ("ask box", '[data-check="assistant"]'), ("ask input", '[data-check="ask-input"]'),
+            ("editor", ".sqleditor .cm-editor"))}
+
+    def test_sql_mode_mounts_the_tables_panel_blocks_and_ask_box_once_and_again_after_a_tab_switch(self):
+        page = self.sql_mode()
+        expected = {"tables panel": 1, "table list": 1, "building blocks": 5, "start from a question": 1, "checks": 1, "ask box": 1,
+                    "ask input": 1, "editor": 1}
+        self.assertEqual(self.mounted(page), expected)
+        self.assertGreaterEqual(page.locator('[data-check="guide-table"]').count(), 9)            # the nine tables
+        self.assertTrue(page.locator("#rail [data-check=guide]").is_visible())                     # in the left slot
+        for _ in range(2):
+            page.click("#tabGuided")
+            page.wait_for_selector("#main h2")
+            self.assertEqual(page.locator('[data-check="assistant"]').count(), 0)
+            page.click("#tabSql")
+            page.wait_for_selector('[data-check="guide-tables"] [data-check="guide-table"]')
+            page.wait_for_selector(".sqleditor .cm-editor")
+            self.assertEqual(self.mounted(page), expected)                                         # no duplicates
+
+    def test_the_checks_warn_about_a_large_table_without_a_date_condition(self):
+        page = self.sql_mode()
+        page.click(".sqleditor .cm-content")
+        page.keyboard.insert_text("SELECT * FROM books")
+        warning = page.locator('[data-check="checks"] li[data-level="warn"]', has_text="books has no date condition")
+        warning.wait_for(timeout=5000)
+        self.assertIn("Add date BETWEEN", warning.inner_text())
+
+    ANSWER_ID = "20261203-" + "a" * 32
+
+    def fake_assistant(self, page, sql, engine="both"):
+        """/api/ask and /api/answer answered by the test (Playwright routes): the question gets an id, its answer is `sql`. The
+        posted questions are kept in the list returned."""
+        asked = []
+
+        def ask(route):
+            asked.append(json.loads(route.request.post_data))
+            route.fulfill(status=200, content_type="application/json", body=json.dumps({"id": self.ANSWER_ID}))
+
+        def answer(route):
+            route.fulfill(status=200, content_type="application/json", body=json.dumps({
+                "state": "done", "answer": {"sql": sql, "explanation": "Counts the rows.", "engine": engine}, "error": None,
+                "model": "opus-5-5", "ms": 4200, "cost_usd": 0.04, "month_spent_usd": 1.5, "cap_usd": 50}))
+        page.route(re.compile(r".*/api/ask$"), ask)
+        page.route(re.compile(r".*/api/answer\?id=.*"), answer)
+        return asked
+
+    def test_an_answer_is_checked_in_the_browser_and_put_in_the_editor_with_the_range_it_needs(self):
+        page = self.sql_mode()
+        page.fill("#sql-from", "2026-11-23")                       # a data range that leaves out the answer's days
+        page.fill("#sql-to", "2026-11-24")
+        sql = "SELECT count(*) AS n FROM pair_quotes WHERE date BETWEEN '2026-11-20' AND '2026-11-21'"
+        asked = self.fake_assistant(page, sql)
+        page.fill('[data-check="ask-input"]', "How many quote rows on Nov 20 and 21?")
+        page.click('[data-check="ask"]')
+        verdict = page.locator('[data-check="ask-check"]')
+        verdict.wait_for(timeout=60_000)
+        self.assertEqual(verdict.inner_text(), "✓ Checked: it compiles")                         # DuckDB planned it on the views
+        self.assertEqual([(a["question"], a["engine"]) for a in asked], [("How many quote rows on Nov 20 and 21?", "both")])
+        self.assertEqual(editor_text(page), "")                                                     # not in the editor by itself
+        page.click('[data-check="ask-put"]')
+        self.assertEqual(editor_text(page, sql), sql)
+        self.assertEqual((page.input_value("#sql-from"), page.input_value("#sql-to")), ("2026-11-20", "2026-11-24"))
+        note = page.inner_text('[data-check="ask-put-note"]')
+        self.assertIn("Undo brings back what was there", note)
+        self.assertIn("The data range is now 2026-11-20 to 2026-11-24", note)
+
+    def test_a_required_pair_not_chosen_shows_a_blank_in_the_sql_and_nothing_can_run(self):
+        page = self.page("#guided/q02_gap_by_minute")
+        blank = page.locator('[data-check="sql"] mark.blank')
+        self.assertEqual(blank.all_inner_texts(), ["‹choose a pair›"] * blank.count())
+        self.assertGreaterEqual(blank.count(), 1)
+        self.assertIn("SELECT", page.inner_text('[data-check="sql"]'))                             # the query itself is shown
+        copy = page.locator(".gsql button", has_text="Copy")
+        for control in (page.locator('[data-check="run"]'), copy, page.locator('[data-check="open-sql"]'),
+                        page.locator('[data-check="ask-plain"]')):
+            self.assertTrue(control.is_disabled())
+        self.assertEqual(page.inner_text('form [role="alert"]'), "Pair: a value is required")
+        style = page.evaluate("getComputedStyle(document.querySelector('[data-check=sql] mark.blank')).outlineStyle")
+        self.assertEqual(style, "dashed")
+        page.select_option("#f-pair", "A")
+        self.assertEqual(blank.count(), 0)
+        self.assertIn("'A'", page.inner_text('[data-check="sql"]'))
+        self.assertFalse(page.locator('[data-check="run"]').is_disabled())
+        self.assertFalse(copy.is_disabled())
+        self.assertEqual(page.inner_text('form [role="alert"]'), "")
+
+    def test_a_question_with_an_engine_note_opens_in_sql_mode_on_athena(self):
+        page = self.page("#guided/q08_market_activity")
+        self.assertIn("too heavy for the browser", page.inner_text(".engine"))
+        page.click('[data-check="open-sql"]')
+        page.wait_for_selector(".sqleditor .cm-editor")
+        engine = page.get_by_role("group", name="Engine")
+        self.assertEqual(engine.get_by_role("button", name="Athena").get_attribute("aria-pressed"), "true")
+        self.assertIn("Athena · your choice", page.locator(".sqlrun").inner_text())
+
+    def test_the_sql_and_the_data_range_survive_a_reload(self):
+        page = self.sql_mode()
+        page.click(".sqleditor .cm-content")
+        page.keyboard.insert_text("SELECT 'after a reload' AS word")
+        page.fill("#sql-from", "2026-11-21")
+        self.assertEqual(editor_text(page, "SELECT 'after a reload' AS word"), "SELECT 'after a reload' AS word")
+        page.reload(wait_until="domcontentloaded")
+        page.wait_for_function(page_check.READY, timeout=page_check.START_TIMEOUT_S * 1000)
+        page.wait_for_selector(".sqleditor .cm-editor")
+        self.assertEqual(editor_text(page, "SELECT 'after a reload' AS word"), "SELECT 'after a reload' AS word")
+        self.assertEqual(page.input_value("#sql-from"), "2026-11-21")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -11,7 +11,8 @@ import { fileURLToPath } from "node:url";
 
 import {
   ANSWER_TIMEOUT_MS, EXPLAIN_MORE, MAX_ERROR, MAX_EDITOR_SQL, RATE_TEXT, TIMEOUT_TEXT,
-  askEngine, askFlow, askInPlainEnglish, capText, createAssistant, makeApi, makeExplain, phaseText, spendText, takePendingAsk,
+  askEngine, askFlow, askInPlainEnglish, capText, createAssistant, extraStatementText, makeApi, makeExplain, phaseText, putNote, rangeForSql,
+  spendText, takePendingAsk,
 } from "../js/assistant.js";
 import * as engines from "../js/engines.js";
 import { sha256Hex } from "../js/engines.js";
@@ -311,23 +312,53 @@ test("makeApi: a failure carries the status and the body, which askFlow turns in
   await assert.rejects(api.ask({ question: "q", engine: "both" }), (e) => e.status === 402 && e.body.cap_usd === 50);
 });
 
-test("makeExplain: the browser checks 'duckdb' and 'both' (with its views made for the range first), Athena checks 'athena'", async () => {
+test("makeExplain: the browser checks 'duckdb' and 'both' (views for the range and the plan together), Athena checks 'athena'", async () => {
   const log = [];
   const ctx = {
     manifest: { tables: {} }, fetch: "the page's fetch",
-    browser: { async ensureViews(...a) { log.push(["views", ...a]); }, async explain(sql) { log.push(["browser", sql]); return null; } },
+    browser: { async explainWith(...a) { log.push(["browser", ...a]); return null; } },
   };
   const athena = async (sql, opts) => { log.push(["athena", sql, opts.fetch]); return "athena says no"; };
   const explain = makeExplain(ctx, () => ({ from: "2026-11-26", to: "2026-12-02" }), athena);
   const sql = "SELECT * FROM pair_quotes q JOIN pairs p USING (pair_id)";
   assert.equal(await explain(sql, "duckdb", {}), null);
-  assert.deepEqual(log, [["views", ctx.manifest, ["pair_quotes", "pairs"], "2026-11-26", "2026-12-02"], ["browser", sql]]);
+  assert.deepEqual(log, [["browser", ctx.manifest, ["pair_quotes", "pairs"], "2026-11-26", "2026-12-02", sql]]);
   log.length = 0;
   assert.equal(await explain(sql, "both", {}), null);
-  assert.equal(log[1][0], "browser");
+  assert.equal(log[0][0], "browser");
   log.length = 0;
   assert.equal(await explain(sql, "athena", {}), "athena says no");
   assert.deepEqual(log, [["athena", sql, "the page's fetch"]]);
+});
+
+test("makeExplain: SQL with a ; and more SQL after it is not planned anywhere: its error says why, and nothing runs (M4)", async () => {
+  const ctx = { manifest: { tables: {} }, fetch: () => assert.fail("nothing is sent to Athena"),
+                browser: { explainWith: () => assert.fail("nothing is planned in the browser: EXPLAIN a; b would run b") } };
+  const explain = makeExplain(ctx, () => ({ from: "2026-11-26", to: "2026-12-02" }), () => assert.fail("nor on Athena"));
+  for (const engine of ["both", "duckdb", "athena"]) {
+    assert.equal(await explain("SELECT 1\nFROM pairs;\nDROP VIEW pairs", engine, {}), extraStatementText(2), engine);
+  }
+  assert.match(extraStatementText(2), /^Line 2: a ; with more SQL after it/);
+  // a ; that ends the SQL, or one in a comment or a text, is not a second statement
+  const planned = [];
+  const fine = makeExplain({ manifest: { tables: {} }, browser: { async explainWith(m, t, f, to, sql) { planned.push(sql); return null; } } },
+                           () => ({ from: "2026-11-26", to: "2026-12-02" }));
+  for (const sql of ["SELECT 1;", "SELECT ';' AS s", "SELECT 1 -- a; b"]) assert.equal(await fine(sql, "both", {}), null, sql);
+  assert.equal(planned.length, 3);
+});
+
+test("the assistant's self-check of an answer with two statements reports 'did not compile' with the reason, asks once more, runs nothing", async () => {
+  const runs = [];
+  const ctx = { manifest: { tables: {} }, browser: { async explainWith(m, t, f, to, sql) { runs.push(sql); return null; } } };
+  const twice = "SELECT pair_id FROM pairs; DROP VIEW pairs";
+  const api = fakeApi({ answers: [[done(twice)], [done(twice)]] });
+  const { assistant } = assistantOn(fakeSqlMode(), { api, explain: makeExplain(ctx, () => ({ from: "2026-11-26", to: "2026-12-02" })) });
+  await assistant.ask("q");
+  assert.deepEqual(assistant.state.result.check, { ok: false, error: extraStatementText(1) });
+  assert.equal(assistant.state.result.unchecked, undefined);                  // "Did not compile", not "Could not check"
+  assert.equal(api.asks.length, 2);
+  assert.equal(api.asks[1].error, extraStatementText(1));
+  assert.deepEqual(runs, []);
 });
 
 /** A fake `fetch` of the API for Athena's side: POST /api/query is answered by `post(n)` (a reply, or a throw) and /api/status by `status`. */
@@ -394,7 +425,7 @@ test("a plan that FAILED on Athena (or that the API refuses with a 400) did not 
 });
 
 test("the browser's check is 'could not check' too when DuckDB cannot start (its views cannot be made): no retry", async () => {
-  const ctx = { manifest: { tables: {} }, browser: { async ensureViews() { throw new Error("DuckDB-WASM could not be loaded"); }, async explain() { throw new Error("never reached"); } } };
+  const ctx = { manifest: { tables: {} }, browser: { async explainWith() { throw new Error("DuckDB-WASM could not be loaded"); } } };
   const args = flow({ explain: makeExplain(ctx, () => ({ from: "2026-11-26", to: "2026-12-02" })) });
   const out = await askFlow(args);
   assert.equal(out.unchecked, true);
@@ -442,14 +473,15 @@ test("askEngine: Auto is 'both'; a chosen engine is that engine", () => {
   assert.equal(askEngine({ engine: "athena", auto: "browser", forced: true }), "athena");
 });
 
-/** An SQL mode's surface as the assistant uses it, with a log of every change of the editor. */
-function fakeSqlMode({ sql = "", engine = { engine: "browser", auto: "browser", forced: false } } = {}) {
+/** An SQL mode's surface as the assistant uses it, with a log of every change of the editor (and of the data range, in `ranges`). */
+function fakeSqlMode({ sql = "", engine = { engine: "browser", auto: "browser", forced: false }, range = { from: "2026-11-26", to: "2026-12-02" } } = {}) {
   const sqlMode = {
-    edits: [], sql, engineState: engine, focused: 0,
+    edits: [], sql, engineState: engine, focused: 0, range, ranges: [], log: [],
     getSql: () => sqlMode.sql,
-    setSql(text) { sqlMode.edits.push(text); sqlMode.sql = text; },
+    setSql(text) { sqlMode.edits.push(text); sqlMode.log.push("sql"); sqlMode.sql = text; },
     engine: () => sqlMode.engineState,
-    dataRange: () => ({ from: "2026-11-26", to: "2026-12-02" }),
+    dataRange: () => ({ ...sqlMode.range }),
+    setDataRange(range) { sqlMode.ranges.push(range); sqlMode.log.push("range"); sqlMode.range = { ...range }; },
     focusAsk() { sqlMode.focused++; },
   };
   return sqlMode;
@@ -601,6 +633,71 @@ test("a failure is a message to show, a retry limit is not a crash: the 402 and 
   await c.assistant.ask("q");
   assert.deepEqual(c.assistant.state.message, { text: TIMEOUT_TEXT, bad: true });
   assert.equal(c.assistant.state.running, false);
+});
+
+test("a refused ask (429, 402, 400, no network) gives back guided mode's context, so the next ask still has it (M6)", async () => {
+  const context = { sql: "SELECT filled FROM pair_quotes", label: "Q3 · Taker opportunities" };
+  for (const [name, refusal] of [["429", httpError(429, {})], ["402", httpError(402, { cap_usd: 50, month_spent_usd: 50 })],
+                                 ["400", httpError(400, { error: "question must be text" })], ["network", new TypeError("Failed to fetch")]]) {
+    const api = fakeApi({ answers: [[done()]], refuse: [refusal] });
+    const sqlMode = fakeSqlMode({ sql: "SELECT what_the_user_wrote" });
+    const { assistant } = assistantOn(sqlMode, { api });
+    assistant.setContext(context);
+    await assistant.ask("q1");
+    assert.equal(assistant.state.message.bad, true, name);
+    assert.deepEqual(assistant.state.context, context, `${name}: the context note is back`);
+    await assistant.ask("q2");
+    assert.equal(api.asks[1].editor_sql, context.sql, `${name}: the next ask sends it`);
+    assert.equal(assistant.state.context, null, `${name}: used once it went out`);
+  }
+});
+
+test("an ask that got an id keeps its context used, even when it fails later (the question went out with it)", async () => {
+  const context = { sql: "SELECT filled FROM pair_quotes", label: "Q3" };
+  const { assistant } = assistantOn(fakeSqlMode(), { api: fakeApi({ answers: [[{ state: "error", error: "boom" }]] }) });
+  assistant.setContext(context);
+  await assistant.ask("q");
+  assert.equal(assistant.state.message.text, "boom");
+  assert.equal(assistant.state.context, null);
+  // a context the user cleared during a refused ask is not brought back
+  const b = assistantOn(fakeSqlMode(), { api: fakeApi({ refuse: [httpError(429, {})] }) });
+  b.assistant.setContext(context);
+  const asking = b.assistant.ask("q");
+  b.assistant.setContext({ sql: "SELECT other", label: "Q4" });       // a newer hand-over arrived meanwhile: it wins
+  await asking;
+  assert.deepEqual(b.assistant.state.context, { sql: "SELECT other", label: "Q4" });
+});
+
+test("rangeForSql: the data range that covers the literal days of the SQL's date conditions on large tables, or null when it does", () => {
+  const dates = ["2026-11-10", "2026-12-03"];
+  const current = { from: "2026-11-26", to: "2026-12-02" };
+  assert.deepEqual(rangeForSql("SELECT * FROM pair_quotes WHERE date BETWEEN '2026-11-18' AND '2026-11-20'", current, dates),
+                   { from: "2026-11-18", to: "2026-12-02" });
+  assert.deepEqual(rangeForSql("SELECT * FROM trades WHERE date IN ('2026-12-03', '2026-11-27')", current, dates), { from: "2026-11-26", to: "2026-12-03" });
+  assert.equal(rangeForSql("SELECT * FROM books WHERE date = '2026-11-28'", current, dates), null);                    // covered
+  assert.equal(rangeForSql("SELECT * FROM pairs WHERE date = '2026-11-01'", current, dates), null);                    // a small table
+  assert.equal(rangeForSql("SELECT * FROM coverage WHERE date >= '2025-01-01'", current, dates), null);                // no data then
+  assert.equal(rangeForSql("SELECT * FROM coverage WHERE date IN (SELECT DISTINCT date FROM daily_quality)", current, dates), null);
+});
+
+test("'Put in the editor' widens the data range to the answer's dates first, and the card says so; it leaves a covering range alone (I2)", async () => {
+  const sql = "SELECT count(*) FROM pair_quotes WHERE date BETWEEN '2026-11-18' AND '2026-11-20'";
+  const sqlMode = fakeSqlMode({ range: { from: "2026-11-26", to: "2026-12-02" } });
+  const { assistant } = assistantOn(sqlMode, { api: fakeApi({ answers: [[done(sql)]] }), ctx: { dates: ["2026-11-10", "2026-12-03"] } });
+  await assistant.ask("q");
+  assistant.putInEditor();
+  assert.deepEqual(sqlMode.ranges, [{ from: "2026-11-18", to: "2026-12-02" }]);
+  assert.deepEqual(sqlMode.log, ["range", "sql"]);                       // the range first: the checks see the SQL with its days
+  assert.deepEqual(assistant.state.widened, { from: "2026-11-18", to: "2026-12-02" });
+  assert.equal(putNote(assistant.state.widened),
+               "· In the editor now; Undo brings back what was there. The data range is now 2026-11-18 to 2026-12-02, to cover the dates in the SQL.");
+  assert.equal(putNote(null), "· In the editor now; Undo brings back what was there.");
+  const covered = fakeSqlMode({ range: { from: "2026-11-10", to: "2026-12-03" } });
+  const b = assistantOn(covered, { api: fakeApi({ answers: [[done(sql)]] }), ctx: { dates: ["2026-11-10", "2026-12-03"] } });
+  await b.assistant.ask("q");
+  b.assistant.putInEditor();
+  assert.deepEqual(covered.ranges, []);
+  assert.equal(b.assistant.state.widened, null);
 });
 
 test("an earlier answer stays until a new one replaces it: a refused ask does not take it away", async () => {
