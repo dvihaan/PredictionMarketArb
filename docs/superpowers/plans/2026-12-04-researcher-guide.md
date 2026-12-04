@@ -16,7 +16,7 @@ reviews; the page link is published after the merge to `main`.
 
 **Spec:** `docs/RESEARCH_PAGE_DESIGN.md` §7 (approved by Binoy 2026-12-04), with §7.11 the narrative.
 
-**Progress:** approved 2026-12-04. Done: Task 1 (example data: the Nov 24–30 week for every question, Nov 21–Dec 3 and Nov 16–20 for the so-far numbers). Next: Task 2, the guide.
+**Progress:** approved 2026-12-04. Done: Task 1 (example data: the Nov 24–30 week for every question, Nov 21–Dec 3 and Nov 16–20 for the so-far numbers); Task 3 (links from the README and the page header, 9c1170a; published after the merge). In progress: Task 2, the guide.
 
 ## Global Constraints
 
@@ -111,14 +111,14 @@ links to and Task 4 checks.
 - Modify: `README.md` (top), `infra/site/index.html` or the header code in `infra/site/js/app.js`
 - Test: `infra/site/test/` (the existing app/header test file, or a new `header.test.mjs`)
 
-- [ ] **Step 1: Write the failing test:** the page header (both modes) has a link with text `Researcher guide`, `href`
+- [x] **Step 1: Write the failing test:** the page header (both modes) has a link with text `Researcher guide`, `href`
   `https://github.com/dvihaan/PredictionMarketArb/blob/main/docs/RESEARCH_GUIDE.md`, `target="_blank"` and
   `rel="noopener"`.
-- [ ] **Step 2:** Run `node --test infra/site/test/`; expect the new test to fail.
-- [ ] **Step 3:** Add the link to the header, styled like the header's other quiet controls; and at the very top of
+- [x] **Step 2:** Run `node --test infra/site/test/`; expect the new test to fail.
+- [x] **Step 3:** Add the link to the header, styled like the header's other quiet controls; and at the very top of
   `README.md`, one line: "**Doing research?** Start with the [researcher guide](docs/RESEARCH_GUIDE.md)."
-- [ ] **Step 4:** Run `node --test infra/site/test/` and `.venv/bin/python -m unittest discover -s tests`; expect all OK.
-- [ ] **Step 5:** Commit: "Links to the researcher guide: README and the page header". (Not published until Task 5.)
+- [x] **Step 4:** Run `node --test infra/site/test/` and `.venv/bin/python -m unittest discover -s tests`; expect all OK.
+- [x] **Step 5:** Commit: "Links to the researcher guide: README and the page header". (Not published until Task 5.)
 
 ### Task 4 (Controller): Check the guide against the data and the live page
 
