@@ -188,24 +188,24 @@ test("askFlow: onState tells the phases: asking, waiting, checking; the second t
 
 // ---- askFlow: waiting and failing -------------------------------------------------------------------------------------------
 
-test("askFlow: an answer still pending after 3 minutes is an error, and polling stops", async () => {
-  assert.equal(ANSWER_TIMEOUT_MS, 180_000);
+test("askFlow: an answer still pending after 5.5 minutes is an error, and polling stops", async () => {
+  assert.equal(ANSWER_TIMEOUT_MS, 330_000);
   const args = flow({ api: fakeApi({ answers: [[PENDING]] }) });
   await assert.rejects(askFlow(args), { message: TIMEOUT_TEXT });
   assert.equal(TIMEOUT_TEXT, "The assistant did not answer in time");
   const polled = args.api.polls.length;
   assert.ok(polled > 1);
-  assert.ok(args.clock.t >= 180_000 && args.clock.t < 180_000 + 5000, `stopped at ${args.clock.t} ms`);
+  assert.ok(args.clock.t >= 330_000 && args.clock.t < 330_000 + 5000, `stopped at ${args.clock.t} ms`);
   await new Promise((r) => setImmediate(r));
   assert.equal(args.api.polls.length, polled, "nothing polls after the error");
   assert.equal(args.api.asks.length, 1);
   assert.equal(args.explain.calls.length, 0);
 });
 
-test("askFlow: an answer that arrives just inside 3 minutes is taken", async () => {
-  const pending = Array(100).fill(PENDING);
+test("askFlow: an answer that arrives just inside 5.5 minutes is taken", async () => {
+  const pending = Array(218).fill(PENDING);
   const args = flow({ api: fakeApi({ answers: [[...pending, done()]] }), pollMs: 1500 });
-  const out = await askFlow(args);                                       // 100 pending polls = 150 s, the answer at 151.5 s
+  const out = await askFlow(args);                                       // 218 pending polls = 327 s, the answer at 328.5 s
   assert.equal(out.check.ok, true);
 });
 

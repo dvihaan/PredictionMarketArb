@@ -25,7 +25,7 @@ sys.path.insert(0, os.path.join(ROOT, "infra", "api"))
 import assistant_worker  # noqa: E402  (the Lambda package is flat)
 import common  # noqa: E402
 import query_api  # noqa: E402
-from tests.test_api import FakeLambda, FakeS3, FakeTable, client_error  # noqa: E402
+from tests.test_api import FakeLambda, FakeS3, FakeTable, client_error, worker_function_timeout  # noqa: E402
 
 spec = importlib.util.spec_from_file_location("site_bundle", os.path.join(ROOT, "infra", "site_bundle.py"))
 site_bundle = importlib.util.module_from_spec(spec)
@@ -543,7 +543,7 @@ class HandlerTest(WorkerCase):
 
     def test_a_question_no_longer_pending_is_left_alone(self):
         id = self.ask()
-        self.now += timedelta(minutes=6)
+        self.now += timedelta(minutes=7)
         query_api.expire(self.api, id, self.now)  # the API gave up before the worker even started
         before = dict(self.s3.objects)
         self.run_worker(id, logs="WARNING")
@@ -576,7 +576,7 @@ class HandlerTest(WorkerCase):
 
     def test_the_api_gave_up_during_the_call_the_worker_writes_nothing_and_charges_directly(self):
         id = self.ask()
-        self.bedrock.hook = lambda: query_api.expire(self.api, id, self.now + timedelta(minutes=6))
+        self.bedrock.hook = lambda: query_api.expire(self.api, id, self.now + timedelta(minutes=7))
         with mock.patch.object(self.table, "delete_item", wraps=self.table.delete_item) as deletes:
             logs = self.run_worker(id, logs="WARNING")
         record = self.record(id)
@@ -647,7 +647,7 @@ class HandlerTest(WorkerCase):
 
     def test_the_call_may_start_at_the_latest_moment_that_still_ends_inside_the_deadline(self):
         longest = assistant_worker.BEDROCK_CONNECT_TIMEOUT + assistant_worker.BEDROCK_READ_TIMEOUT
-        self.assertEqual(assistant_worker.DEADLINE_SECONDS, 170)  # of the function's 180 s
+        self.assertEqual(assistant_worker.DEADLINE_SECONDS, 290)  # of the function's 300 s
         self.assertLess(longest, assistant_worker.DEADLINE_SECONDS)
         id = self.ask()
         self.slow_library(assistant_worker.DEADLINE_SECONDS - longest)  # exactly `longest` seconds are left
@@ -666,12 +666,12 @@ class HandlerTest(WorkerCase):
         self.assertEqual(self.month(), {"committed_micros": 0, "spent_micros": 0, "inflight": 0})
 
     def test_the_functions_own_clock_is_a_backstop_for_the_deadline(self):
-        """The lambda context knows the real time left (the function's timeout may be set below 180 s): the call
+        """The lambda context knows the real time left (the function's timeout may be set below 300 s): the call
         needs BEDROCK_CONNECT_TIMEOUT + BEDROCK_READ_TIMEOUT seconds, and the same margin as DEADLINE_SECONDS leaves
-        of the 180 s (10 s) is kept back for the record and the money."""
+        of the 300 s (10 s) is kept back for the record and the money."""
         longest = assistant_worker.BEDROCK_CONNECT_TIMEOUT + assistant_worker.BEDROCK_READ_TIMEOUT
         margin = assistant_worker.FUNCTION_MARGIN_SECONDS
-        self.assertEqual(margin, 180 - assistant_worker.DEADLINE_SECONDS)
+        self.assertEqual(margin, worker_function_timeout() - assistant_worker.DEADLINE_SECONDS)
         enough = Context((longest + margin) * 1000)
         id = self.ask()
         self.run_worker(id, context=enough)
@@ -728,6 +728,23 @@ class HandlerTest(WorkerCase):
 
 
 # ----------------------------------------------------------------------------------------------- clients
+
+class TimeoutsTest(unittest.TestCase):
+    """The limits nest: the Bedrock call fits inside the worker's deadline, which is under the function's Timeout in
+    infra/stack.yaml. (Whether the page and the API outwait the function: test_api.py and assistant.test.mjs.)"""
+
+    def test_the_call_fits_inside_the_deadline_which_is_under_the_functions_timeout(self):
+        connect, read = assistant_worker.BEDROCK_CONNECT_TIMEOUT, assistant_worker.BEDROCK_READ_TIMEOUT
+        deadline, function_timeout = assistant_worker.DEADLINE_SECONDS, worker_function_timeout()
+        self.assertEqual(function_timeout, 300)                           # infra/stack.yaml, AssistantWorker
+        self.assertLess(deadline, function_timeout)
+        # the margin the deadline leaves of the function's clock is the one the lambda-context backstop keeps back
+        self.assertEqual(function_timeout - deadline, assistant_worker.FUNCTION_MARGIN_SECONDS)
+        # connect + read fits inside the deadline with room to spare: the record and the library are read before the
+        # call, and the call is refused unless its whole connect + read still fits in what is left of the deadline
+        self.assertGreaterEqual(deadline - (connect + read), 5)
+        self.assertEqual((read, deadline), (280, 290))
+
 
 class ClientsTest(unittest.TestCase):
     def test_the_bedrock_client_gives_up_before_the_deadline(self):

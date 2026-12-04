@@ -15,7 +15,7 @@ Assistant (plain-English questions; the worker function writes the answer):
                                 "month_spent_usd", "cap_usd"}
   Record, spend table and the release rule: common.py.
   A question nobody polls is never timed out by /api/answer, so an ask the month update refuses first expires the
-  questions asked more than 5 minutes ago (a scan of the spend table: needs dynamodb:Scan) and tries once more.
+  questions asked more than 6 minutes ago (a scan of the spend table: needs dynamodb:Scan) and tries once more.
 
 Environment: WORKGROUP, DATABASE, MAX_RUNNING (Athena); BUCKET, SPEND_TABLE, WORKER_FUNCTION, CAP_USD, MODEL.
 """
@@ -37,7 +37,10 @@ ENGINES = ("both", "browser", "athena")
 MAX_QUESTION, MAX_EDITOR_SQL, MAX_ERROR = 2000, 20000, 2000
 ASKS_PER_MINUTE = 5
 MAX_IN_FLIGHT = 2
-ANSWER_TIMEOUT = timedelta(minutes=5)
+# How long a question may stay pending before /api/answer expires it and the sweep gives its reservation back. It
+# outlasts the worker function (infra/stack.yaml AssistantWorker Timeout, 300 s), so a question the worker is still
+# answering is never expired under it; the page (js/assistant.js, 330 s) gives up before this does.
+ANSWER_TIMEOUT = timedelta(minutes=6)
 TIMEOUT_MESSAGE = "The assistant did not answer in time"
 ASK_ITEM_TTL = timedelta(days=40)  # longer than any month: a sweep can always find an abandoned ask
 MINUTE_ITEM_TTL = timedelta(hours=1)
@@ -262,7 +265,7 @@ def ask(clients, data):
     month = common.month_pk(f"{now:%Y-%m}")
     if not reserve(table, month, max_micros, limit):
         # Questions nobody polled keep their place and reservation (answer's timeout needs a poll): give back
-        # the ones older than 5 minutes, then try once more.
+        # the ones older than 6 minutes, then try once more.
         sweep(clients, now)
         if not reserve(table, month, max_micros, limit):
             item = table.get_item(Key={"pk": month}, ConsistentRead=True).get("Item", {})

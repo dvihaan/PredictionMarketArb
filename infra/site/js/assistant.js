@@ -6,7 +6,7 @@
 //     askFlow({question, engine, editorSql, api, explain, onState, now, sleep, signal, pollMs, timeoutMs})
 //                                  ask, wait for the answer, check that it compiles and, if it does not, ask once more with the error:
 //                                  {answer: {sql, explanation, engine}, check: {ok, error}, ids, meta, retryError?, unchecked?}
-//                                  A failure (the cap, the rate limit, the 3 minutes, the assistant's own error) is an AssistantError
+//                                  A failure (the cap, the rate limit, the 5.5 minutes, the assistant's own error) is an AssistantError
 //                                  whose message is fit to show; a Cancel (`signal` aborting) is the abort error.
 //     makeApi(fetch)               the real `api` of askFlow: {ask(payload, {signal}), answer(id, {signal})}, on the page's fetch
 //     makeExplain(ctx, getRange)   the real `explain`: the browser plans a "duckdb" or "both" answer, Athena an "athena" one
@@ -33,8 +33,9 @@ export const NO_SQL_TEXT = "The assistant gave no SQL";
 export const EXPLAIN_MORE = "Explain this SQL in more detail: what each part does and what the columns mean.";
 const CANCEL_TITLE = "Stops waiting here. The question still finishes on the server and counts toward this month's limit.";
 
-/** The page stops waiting for an answer after this long (the worker finishes within 170 s; the API gives up on one after 5 minutes). */
-export const ANSWER_TIMEOUT_MS = 180_000;
+/** The page stops waiting for an answer after this long: 5.5 minutes, longer than the worker function can run (its Timeout is 300 s, and
+ *  the worker finishes within 290 s), and less than the API waits (it gives up on a pending answer after 6 minutes). */
+export const ANSWER_TIMEOUT_MS = 330_000;
 export const POLL_MS = 1500;
 /** Polls that may fail one after another (a network blip) before the wait is given up. */
 export const MAX_POLL_FAILURES = 3;

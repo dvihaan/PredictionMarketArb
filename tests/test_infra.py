@@ -779,7 +779,7 @@ class AssistantStackTest(unittest.TestCase):
 
     def test_both_functions_ship_from_the_zip_deploy_sh_uploads(self):
         for name, handler, size, timeout in (("QueryFunction", "query_api.handler", 256, 15),
-                                             ("AssistantWorker", "assistant_worker.handler", 512, 180)):
+                                             ("AssistantWorker", "assistant_worker.handler", 512, 300)):
             p = self.res[name]["Properties"]
             self.assertEqual(p["Code"], {"S3Bucket": "ApiCodeBucket", "S3Key": "ApiCodeKey"}, name)
             self.assertEqual((p["Runtime"], p["Architectures"], p["Handler"]), ("python3.12", ["arm64"], handler), name)

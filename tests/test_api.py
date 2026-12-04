@@ -21,10 +21,12 @@ from unittest import mock
 from botocore.exceptions import ClientError
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "infra", "api"))
 
 import common  # noqa: E402  (the Lambda package is flat: query_api.py imports common)
 import query_api  # noqa: E402
+from tests.test_infra import template  # noqa: E402
 
 ENV = {"WORKGROUP": "wg", "DATABASE": "db", "MAX_RUNNING": "2", "BUCKET": "bucket-under-test",
        "SPEND_TABLE": "spend", "WORKER_FUNCTION": "worker-fn", "CAP_USD": "50", "MODEL": "opus-5-5"}
@@ -38,6 +40,12 @@ MONTH = "month#2026-12"
 
 def client_error(code, op):
     return ClientError({"Error": {"Code": code, "Message": code}}, op)
+
+
+def worker_function_timeout():
+    """The AssistantWorker function's Timeout in infra/stack.yaml, in seconds: what the worker's and the API's
+    timeouts are measured against."""
+    return template()["Resources"]["AssistantWorker"]["Properties"]["Timeout"]
 
 
 # ----------------------------------------------------------------------------------------------- fakes
@@ -643,7 +651,7 @@ class AskTest(ApiCase):
 
 class SweepTest(ApiCase):
     """A question nobody polls is never timed out by /api/answer, so a refused ask first gives back the
-    reservations of questions asked more than 5 minutes ago and tries once more."""
+    reservations of questions asked more than 6 minutes ago and tries once more."""
 
     def ask_id(self):
         code, body = self.ask()
@@ -654,7 +662,7 @@ class SweepTest(ApiCase):
         first, second = self.ask_id(), self.ask_id()
         self.assertEqual(self.ask()[0], 429)  # while they are fresh
         self.table.page_size = 1  # the sweep reads every page of the scan
-        self.now += timedelta(minutes=6)  # never polled
+        self.now += timedelta(minutes=7)  # never polled
         code, body = self.ask()
         self.assertEqual(code, 200)
         for id in (first, second):
@@ -668,10 +676,10 @@ class SweepTest(ApiCase):
 
     def test_a_fresh_in_flight_ask_is_not_swept(self):
         first = self.ask_id()
-        self.now += timedelta(minutes=6)
+        self.now += timedelta(minutes=7)
         second = self.ask_id()  # one place was free: nothing to sweep yet
         self.assertEqual(self.record(first)["state"], "pending")
-        third_code, third = self.ask()  # refused at 2 in flight: only the 6-minute-old one is swept
+        third_code, third = self.ask()  # refused at 2 in flight: only the 7-minute-old one is swept
         self.assertEqual(third_code, 200)
         self.assertEqual(self.record(first)["state"], "error")
         self.assertEqual(self.record(second)["state"], "pending")
@@ -679,9 +687,9 @@ class SweepTest(ApiCase):
         self.assertNotIn(f"ask#{first}", self.table.items)
         self.assertEqual((self.month()["committed_micros"], self.month()["inflight"]), (1_080_000, 2))
 
-    def test_nothing_is_swept_within_five_minutes(self):
+    def test_nothing_is_swept_within_six_minutes(self):
         first, second = self.ask_id(), self.ask_id()
-        self.now += timedelta(minutes=5)  # "more than 5 minutes" is the rule
+        self.now += timedelta(minutes=6)  # "more than 6 minutes" is the rule
         self.assertEqual(self.ask()[0], 429)
         self.assertEqual((self.record(first)["state"], self.record(second)["state"]), ("pending", "pending"))
         self.assertEqual((self.month()["committed_micros"], self.month()["inflight"]), (1_080_000, 2))
@@ -691,7 +699,7 @@ class SweepTest(ApiCase):
         answer = {"sql": "SELECT 1", "explanation": "One.", "engine": "both"}
         done = {**self.record(first), "state": "done", "answer": answer, "ms": 900, "cost_usd": 0.02}
         self.s3.objects[common.record_key(first)] = json.dumps(done).encode()  # written, not yet released
-        self.now += timedelta(minutes=6)
+        self.now += timedelta(minutes=7)
         self.assertEqual(self.ask()[0], 200)
         self.assertEqual(self.record(first), done)
         self.assertEqual(self.record(second)["state"], "error")
@@ -701,7 +709,7 @@ class SweepTest(ApiCase):
         stale = self.ask_id()
         self.table.items[MONTH].update(committed_micros=49_860_000, spent_micros=49_320_000)  # 0.54 is `stale`'s
         self.assertEqual(self.ask()[0], 402)  # while it is fresh the cap really is reached
-        self.now += timedelta(minutes=6)
+        self.now += timedelta(minutes=7)
         self.assertEqual(self.ask()[0], 200)
         self.assertEqual(self.record(stale)["state"], "error")
         self.assertEqual((self.month()["committed_micros"], self.month()["spent_micros"], self.month()["inflight"]),
@@ -709,7 +717,7 @@ class SweepTest(ApiCase):
 
     def test_a_failing_sweep_does_not_break_the_ask(self):
         self.ask_id(), self.ask_id()
-        self.now += timedelta(minutes=6)
+        self.now += timedelta(minutes=7)
         with mock.patch.object(self.table, "scan", side_effect=RuntimeError("no scan permission")), \
                 self.assertLogs(level="ERROR"):
             code, body = self.ask()
@@ -720,7 +728,7 @@ class SweepTest(ApiCase):
         first = self.ask_id()
         self.ask_id()
         del self.s3.objects[common.record_key(first)]
-        self.now += timedelta(minutes=6)
+        self.now += timedelta(minutes=7)
         self.assertEqual(self.ask()[0], 200)
         self.assertNotIn(f"ask#{first}", self.table.items)
         self.assertNotIn(common.record_key(first), self.s3.objects)  # no record is invented
@@ -791,7 +799,7 @@ class ReleaseTest(unittest.TestCase):
 class AnswerTest(ApiCase):
     def test_answer_pending(self):
         id = self.ask()[1]["id"]
-        self.now += timedelta(seconds=299)
+        self.now += timedelta(seconds=359)  # just inside the 6 minutes (past the old 5)
         code, body = self.call("GET", "/api/answer", {"id": id})
         self.assertEqual(code, 200)
         self.assertEqual(body, {"state": "pending", "answer": None, "error": None, "model": "opus-5-5", "ms": None,
@@ -820,7 +828,7 @@ class AnswerTest(ApiCase):
 
     def test_answer_pending_times_out(self):
         id = self.ask()[1]["id"]
-        self.now += timedelta(minutes=5, seconds=1)
+        self.now += timedelta(minutes=6, seconds=1)
         code, body = self.call("GET", "/api/answer", {"id": id})
         self.assertEqual(code, 200)
         self.assertEqual((body["state"], body["error"], body["answer"]), ("error",
@@ -835,11 +843,19 @@ class AnswerTest(ApiCase):
         self.assertEqual(self.call("GET", "/api/answer", {"id": id}), (code, body))
         self.assertEqual((self.month()["committed_micros"], self.month()["inflight"]), (0, 0))
 
+    def test_the_answer_timeout_is_longer_than_the_worker_can_run(self):
+        """The API expires a pending answer (and the sweep a stale reservation) only after the worker function can no
+        longer be running: a question the worker is still answering is never expired under it."""
+        function_timeout = timedelta(seconds=worker_function_timeout())
+        self.assertEqual(function_timeout, timedelta(seconds=300))
+        self.assertGreater(query_api.ANSWER_TIMEOUT, function_timeout)
+        self.assertEqual(query_api.ANSWER_TIMEOUT, timedelta(minutes=6))
+
     def test_a_timeout_that_loses_to_the_worker_returns_the_workers_record(self):
         id = self.ask()[1]["id"]
         answer = {"sql": "SELECT 1", "explanation": "One.", "engine": "both"}
         done = {**self.record(id), "state": "done", "answer": answer, "ms": 1, "cost_usd": 0.01}
-        self.now += timedelta(minutes=6)
+        self.now += timedelta(minutes=7)
         real_get = self.s3.get_object
         reads = []
 
@@ -857,7 +873,7 @@ class AnswerTest(ApiCase):
     def test_a_timeout_writes_its_error_only_over_the_record_it_read(self):
         id = self.ask()[1]["id"]
         pending_etag = self.s3.etag(common.record_key(id))
-        self.now += timedelta(minutes=5, seconds=1)
+        self.now += timedelta(minutes=6, seconds=1)
         self.call("GET", "/api/answer", {"id": id})
         self.assertEqual(self.s3.if_match, [None, pending_etag])  # the ask's own write, then the conditional error
 
@@ -866,7 +882,7 @@ class AnswerTest(ApiCase):
         key = common.record_key(id)
         answer = {"sql": "SELECT 1", "explanation": "One.", "engine": "both"}
         done = {**self.record(id), "state": "done", "answer": answer, "ms": 1, "cost_usd": 0.01}
-        self.now += timedelta(minutes=6)
+        self.now += timedelta(minutes=7)
         real_get, reads = self.s3.get_object, []
 
         def get_object(**kw):
@@ -888,7 +904,7 @@ class AnswerTest(ApiCase):
         id = self.ask()[1]["id"]
         common.release(self.table, id, 10_000, self.now)
         spent = self.month()["spent_micros"]
-        self.now += timedelta(minutes=5, seconds=1)
+        self.now += timedelta(minutes=6, seconds=1)
         code, body = self.call("GET", "/api/answer", {"id": id})
         self.assertEqual((code, body["state"], body["error"]), (200, "error", "The assistant did not answer in time"))
         self.assertEqual((self.record(id)["state"], self.record(id)["error"]),
@@ -899,7 +915,7 @@ class AnswerTest(ApiCase):
         id = self.ask()[1]["id"]
         common.release(self.table, id, 0, self.now)
         pending_etag = self.s3.etag(common.record_key(id))
-        query_api.expire(self.clients, id, self.now + timedelta(minutes=6))
+        query_api.expire(self.clients, id, self.now + timedelta(minutes=7))
         self.assertEqual(self.s3.if_match, [None, pending_etag])
         self.assertEqual(self.record(id)["state"], "error")
 
@@ -909,7 +925,7 @@ class AnswerTest(ApiCase):
         done = {**self.record(id), "state": "done", "answer": answer, "ms": 1, "cost_usd": 0.01}
         self.s3.objects[common.record_key(id)] = json.dumps(done).encode()
         common.release(self.table, id, 10_000, self.now)  # the worker: record first, then the release
-        self.assertEqual(query_api.expire(self.clients, id, self.now + timedelta(minutes=6)), done)
+        self.assertEqual(query_api.expire(self.clients, id, self.now + timedelta(minutes=7)), done)
         self.assertEqual(self.record(id), done)
         self.assertEqual(len(self.s3.puts), 1)  # only the ask's own write
 

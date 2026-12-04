@@ -20,7 +20,7 @@ Money, in the order that keeps the record and the spend agreeing (common.release
   - if the put finds the record no longer pending (the API gave up on the question while Bedrock was working), the
     record is left alone and the cost is charged directly, since the API released with nothing charged;
   - whatever happens, a `finally` gives the reservation back (with the cost if Bedrock answered, else 0).
-The worker finishes or fails by its own deadline (DEADLINE_SECONDS of the function's 180 s) and does not raise once
+The worker finishes or fails by its own deadline (DEADLINE_SECONDS of the function's 300 s) and does not raise once
 it has a question id: a retried asynchronous invocation would call Bedrock, and bill, again (the stack sets the
 function's retries to 0 as well). The lambda context, when there is one, is a backstop for that deadline: the call is
 not started if the function's own clock leaves it less than the call needs (the function's timeout may be set lower).
@@ -42,11 +42,17 @@ from botocore.exceptions import ClientError, ConnectTimeoutError, ReadTimeoutErr
 
 import common
 
-DEADLINE_SECONDS = 170          # of the function's 180: the worker is done by then, records written, money settled
-FUNCTION_MARGIN_SECONDS = 10    # what the function's own clock keeps back at the call (the function's 180 - 170)
-BEDROCK_CONNECT_TIMEOUT = 10    # the Bedrock client's timeouts, with no retries (one more try would not fit)
-BEDROCK_READ_TIMEOUT = 140      # Converse waits for the whole answer: this is the longest the call can take (a full
-                                # MAX_OUTPUT_TOKENS of 12,000 at about 130 tokens a second is about 92 s)
+# The limits nest, inside out: the Bedrock call (connect + read, no retries: 5 + 280 = 285 s at the most) fits inside
+# the deadline (290 s) with 5 s to spare for what runs before the call (the record, the library: the call is refused
+# unless its whole connect + read still fits); the deadline is under the function's Timeout in infra/stack.yaml (300 s);
+# the page then waits longer than the function can run (js/assistant.js, 330 s) and the API expires a pending answer
+# and sweeps a stale reservation only after the function can no longer be running (query_api.ANSWER_TIMEOUT, 6 minutes).
+DEADLINE_SECONDS = 290          # of the function's 300: the worker is done by then, records written, money settled
+FUNCTION_MARGIN_SECONDS = 10    # what the function's own clock keeps back at the call (the function's 300 - 290)
+BEDROCK_CONNECT_TIMEOUT = 5     # the Bedrock client's timeouts, with no retries (one more try would not fit)
+BEDROCK_READ_TIMEOUT = 280      # Converse waits for the whole answer, so this is the longest the call can take
+                                # (thinking counts toward MAX_OUTPUT_TOKENS, and on a slow day a full answer takes
+                                # well over two minutes)
 CHARS_PER_TOKEN = 3             # the most characters one input token is assumed to hold: sizes the reservation
 TOOL_NAME = "answer"
 ANSWER_ENGINES = ("both", "duckdb", "athena")
