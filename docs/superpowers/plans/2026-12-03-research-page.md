@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Progress:** approved 2026-12-03. Done and reviewed: Tasks 1–14 (Task 12's comparison run: Binoy chose Opus 5.5). Task 15: lanes merged (864 tests pass); waiting on Binoy's deploy. Tasks 16–17 in progress alongside.
+**Progress:** approved 2026-12-03. Done and reviewed: Tasks 1–14 and 16 (Task 12's comparison run: Binoy chose Opus 5.5). Task 15: lanes merged (864 tests pass); waiting on Binoy's deploy. Task 17 in progress.
 
 **Goal:** The password-protected research page with a guided mode and a SQL mode (3.I), SQL-mode guidance (3.J) and a
 plain-English assistant on Bedrock (3.K), giving the laptop library's numbers in the browser and on Athena.
@@ -609,15 +609,15 @@ Stack changes:
   THEN dur_ms ELSE 0 END) / nullif(sum(dur_ms), 0)`); `completions(tablesJson) -> [{label, type, detail, info}]`;
   `sizePerDay(manifest, table) -> number`.
 
-- [ ] **Step 1: Write the failing tests:** `completions` lists every table and column once with its description as
+- [x] **Step 1: Write the failing tests:** `completions` lists every table and column once with its description as
   `info`; `sizePerDay` is the mean bytes per day over the manifest; "Start from a question" yields the library query
   filled with its defaults (same text as `fill`); each block's text, with the data range substituted for `${from}` and
   `${to}`.
-- [ ] **Step 2: Implement** as mocked: search box over tables and columns; "Start from a question"; building blocks
+- [x] **Step 2: Implement** as mocked: search box over tables and columns; "Start from a question"; building blocks
   (CodeMirror snippets with fields where available, plain inserts otherwise); the tables list with descriptions and
   sizes, a table expanding to its columns, click to insert; autocomplete with descriptions; checks under the editor
   (debounced 400 ms, from `checkSql`).
-- [ ] **Step 3–4:** run, commit — "Guidance: tables panel, starting points, building blocks, autocomplete, checks".
+- [x] **Step 3–4:** run, commit — "Guidance: tables panel, starting points, building blocks, autocomplete, checks".
 
 ### Task 17 (wave 2, lane S): Assistant screens
 
