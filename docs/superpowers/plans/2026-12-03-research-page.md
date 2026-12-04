@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Progress:** approved 2026-12-03. Done and reviewed: Tasks 1–7 and 9–14 (lanes S and G merged into `arch-redesign`); Task 12's model comparison run (Binoy chose Opus 5.5). In review: Task 8. Next: Task 15 (merge lane P, Binoy deploys, live checks), with Tasks 16–17 started alongside.
+**Progress:** approved 2026-12-03. Done and reviewed: Tasks 1–14 (Task 12's comparison run: Binoy chose Opus 5.5). Next: Task 15 (merge the lanes, Binoy deploys, live checks), with Tasks 16–17 started alongside.
 
 **Goal:** The password-protected research page with a guided mode and a SQL mode (3.I), SQL-mode guidance (3.J) and a
 plain-English assistant on Bedrock (3.K), giving the laptop library's numbers in the browser and on Athena.
@@ -389,11 +389,11 @@ tools/wasm/package.json        pinned DuckDB-WASM for Node (node_modules not com
 
 - [x] **Step 0 (Controller, before dispatch):** install Playwright in the venv and Chromium (`pip install
   playwright==<pinned>`; `playwright install chromium`; Binoy approves); add the pin to `requirements-dev.txt`.
-- [ ] **Step 1: Write the failing test** `tests/test_page_check.py::test_local_page_matches_laptop` (skip without
+- [x] **Step 1: Write the failing test** `tests/test_page_check.py::test_local_page_matches_laptop` (skip without
   Playwright or network): fixture store + a manifest written for it, bundle built to a temp folder, served locally; for
   Q1, Q3, Q9 and Q10 the page's result equals `library.run`'s (normalized); and an end-to-end check of the Review Focus
   "stale link" case (open `#guided/q99_nope` → Q1 shown with the dropped note).
-- [ ] **Step 2: Implement**, **Step 3: Run**, **Step 4: Commit** — "Page: headless-browser checks (local and live)".
+- [x] **Step 2: Implement**, **Step 3: Run**, **Step 4: Commit** — "Page: headless-browser checks (local and live)".
 
 ### Task 9 (lane S): The API function in a file: POST, ask, answer
 
