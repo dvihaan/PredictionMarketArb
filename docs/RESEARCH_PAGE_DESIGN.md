@@ -774,11 +774,11 @@ files, each with one source of truth:
 - `research/fill_cases.json`: the JS port of `parse`, `resolve_defaults` and `fill` must give the Python results on
   every case (including R5's empty text default, R4's date clamp, F2's `all` rejected for a required pair, R7's
   small numbers).
-- `research/tables.json` (new, 3.J): every table and column with type and a plain description, from §3.3 and the
-  results tables. 3.J's panel and autocomplete and 3.K's prompt read it; a Python test checks it names every column
-  of every table, so a new column can't go undescribed.
-- The library's lint rules (§5.4, `research/library.py`) as data that the JS checks reuse, so the page warns about
-  what the lint rejects.
+- `research/site_data/tables.json` (new, 3.J): every table and column with type and a plain description, from §3.3
+  and the results tables. 3.J's panel and autocomplete and 3.K's prompt read it; a Python test checks it names every
+  column of every table, so a new column can't go undescribed.
+- The library's lint rules (§5.4, `research/library.py`) as data in `research/site_data/lint_rules.json`, which the JS
+  checks reuse, so the page warns about what the lint rejects.
 
 **Publishing.** The deploy copies `infra/site/` and the library (`.sql` files plus a generated `library/index.json`)
 to the site. A new `update.sh site` publishes the page and library alone, without a stack deploy; Binoy runs it.
@@ -964,3 +964,44 @@ and run on Athena unless the user switches. The other library questions stay in 
 today; in SQL mode one day of `books` runs in the browser and two or more go to Athena; long ranges move to Athena on
 their own as the data grows. Rejected: keeping 250 MB (a SQL-mode `books` query over up to 5 days would run in the
 browser and may run out of memory) and 100 MB with only Q8 on Athena (Q6 takes 16–62 s in the browser).
+
+### 6.11 Rulings made in execution (3.I–3.K)
+
+Claude's calls where the plan was silent, wrong or in conflict, each with what it costs if wrong. R0 and R26 rest on
+Binoy's approval of the plan's parallel groups, and R25's facts about the models were measured on Bedrock; the
+decisions Binoy made himself are in TASKS.md's decisions log, not here. **→** marks the ones later stages must keep.
+These numbers are this stage's (§5.10 has its own R1–R16), so a reference reads "§6.11 R25".
+
+| # | Ruling | Cost if wrong |
+|---|---|---|
+| R0 | Work ran in parallel in separate worktrees on disjoint files (the plan's groups P, S and G, then G2 and S2), each group's tasks in order: Binoy invited parallel work and approved the groups, and disjoint files avoid the shared-file conflicts the usual rule against parallel implementers guards against | small merge conflicts at the merge (resolved by hand) |
+| R1 → | `release(table, id, actual_micros, now)` (the idempotent `ask#<id>` delete, then the month adjustment) lives in `infra/api/common.py`; `query_api` and the worker both call it | none (one shared function) |
+| R2 | The worker's request-size test uses the real library and `research/site_data/tables.json` if present, else a stand-in of realistic size (9 tables, 120 columns, 150-character descriptions); the real size was re-checked after the merge | a late size failure at the merge |
+| R3 | `tests/test_site.py` writes the Python `parse` of the 12 library files to a temporary JSON and passes its path to node in `PY_PARSE_JSON`; the node test skips that case when the variable is absent (the plan's step reference was wrong) | none |
+| R4 | Undo is tested on a pure history helper that the textarea fallback uses (node has no DOM) | the DOM wiring is covered only by the browser check (`research/page_check.py`) |
+| R5 → | The worker's Bedrock permission is exactly: the two application inference profiles, the two global system profiles they copy (Opus 5.5 and Sonnet 5.5, in us-east-2) and the two foundation models in any region; the test asserts no other Bedrock resource and no `*`. Bedrock needs the source profile and the models for cross-region routing | a failed first call, fixed in the deploy |
+| R6 → | `max_cost_usd` prices `MAX_INPUT_TOKENS` at the higher of the input and cache-write prices: a reservation must be an upper bound and a first call writes the cache (`infra/api/common.py`; the Opus maximum is $0.54 since R25) | $0.06 more held per question in flight |
+| R7 → | Abandoned questions must not hold slots: the worker finishes or fails by its own deadline and always releases in `finally`; `/api/ask`, when it refuses a question (in flight or cap), first releases `ask#` items older than the answer timeout (5 minutes when written), marking their records error, and tries once more | a stuck slot until the answer timeout |
+| R8 → | The worker checks `release`'s result and never overwrites a record the API already marked error (R12 makes the check atomic) | a late answer could replace the timeout error after its reservation was released |
+| R9 → | The worker's asynchronous invocation has `MaximumRetryAttempts: 0`; the API role can list the data bucket (a missing assistant record gives 404, not access denied) and scan the spend table (the sweep in R7); the worker role can list the bucket too (a missing `retry_of` record is tolerated) | a retry would bill one question twice |
+| R10 | The two minor text edits from the `tables.json` review rode with the rules-as-data task (same folder): the `profit_*ms` descriptions name the closed-market cause, and `coverage.event` says "asked for" fresh books, not "took" | a few lines in that task's diff |
+| R11 → | `ASK_ITEM_TTL` is 40 days (longer than any month), so an abandoned ask's item can't expire before a sweep releases it (`infra/api/query_api.py`) | none |
+| R12 → | A record leaves `pending` only through an S3 conditional put (`IfMatch` on the ETag just read), in the worker and in the API's expire path; a worker that finds the record no longer pending writes nothing to it but still charges its real cost to the month (adds to `committed_micros` and `spent_micros`, no change to `inflight`) and logs it | `IfMatch` must be supported by the Lambda runtime's boto3 (checked at deploy) |
+| R13 → | `greatest_least` is level `hint`, never `warn`, worded as a condition ("if an argument here can be empty, Athena returns empty where DuckDB ignores it; wrap it in `coalesce`"); `checkSql`'s levels are `ok`, `hint` and `warn`, and the page shows hints quietly. §5.4 rule 3 is about arguments that can be empty, which the page can't know | a real empty-value case shows only as a hint |
+| R14 | Block comments `/* */` are blanked in both `library._code` and `checks.sqlCode` (users type them); a `semicolon` warning fires when `;` is followed by more SQL (Athena rejects two statements; the API strips one trailing `;`) | a few lines |
+| R15 | The small fixes from the API review rode with the assistant eval task (same code): `expire` writes its timeout error when the record is still pending even after a lost release; the "could not be started" write is conditional (`IfMatch`); the prompt says "the version the page pins" instead of a DuckDB-WASM version; `parse_answer` strips one trailing `;` and reports a `max_tokens` stop as a cut-off answer | a few lines in that task's diff |
+| R16 → | `DUCKDB_WASM` is 1.33.1-dev57.0 (npm's `latest` tag, DuckDB 1.5.4), not 1.32.0 (DuckDB 1.4.3): both match the laptop on all 12 queries; the design's "newest stable 1.32.0" was an observation, the decision was "the newest that passes" | a dev-build browser bug, fixed by one line in `infra/site/js/versions.js` |
+| R17 | `tools/wasm/package-lock.json` is committed (public registry addresses only), which pins the transitive versions | none |
+| R18 → | `tools/wasm/run_queries.mjs` uses `data.js`'s `viewPlan` and `viewSql`, so the parity check tests the page's own view logic (one copy) | a parity check of a copy, not of the page |
+| R19 | `formatValue` (with its `// formatValue-begin/-end` markers) moved to `infra/site/js/results.js`, and `tests/test_infra.py`'s `FORMAT_TESTS` path line changed with it, because the new frame replaced `index.html` | none (keeps the suite green) |
+| R20 → | A CSV cell that starts with `=`, `+`, `-`, `@`, tab or CR and is not a number gets a leading `'` (numbers such as -12.5 stay): Excel evaluates such cells, and market titles come from third parties | a stray `'` on a handful of text cells after a re-import |
+| R21 | The assistant eval reads `research/site_data/tables.json` and `lint_rules.json`; fixtures of the same shape stand in for the unit tests, and the real run waited for the merge. Engine "both" by default (`--engine` to change); model ids come from `infra/stack.yaml`'s `CopyFrom`; the CSV gets a trailing blank `answered` column for the grader | the real run waited for the merge |
+| R22 → | The address always carries `from` and `to`, and other values only when they differ from their defaults: §6.4's "a link reproduces a result" outranks the plan's "only values that differ", since date defaults are relative | longer links |
+| R23 → | SQL mode reuses guided mode's `createRunSession` (values `{sql, from, to, engine}`, corrected by R24) instead of a second run lifecycle; its data range is the last 7 data days (the 7th-newest manifest date to the newest); `#sql` carries no SQL; a bundler, if needed, is one pinned `npx`/`npm` command in a scratch folder, which asks Binoy first (CodeMirror needed it: `infra/site/vendor/codemirror.js`, commands in its header) | a small refactor of the session's note text |
+| R24 → | SQL mode's stale values are `{sql, from, to}`, without the engine (the engines agree by design, as in guided mode); this corrects R23 | none |
+| R25 → | `toolChoice` is auto (the prompt already says to answer through the `answer` tool, and `parse_answer`'s `NO_SQL` covers a text-only reply) and `MAX_OUTPUT_TOKENS` is 12,000, not 4,000 (thinking counts toward it): Bedrock rejects forced tool use on Opus 5.5 and Sonnet 5.5. The most one question is held against the cap is $0.54 on Opus (was $0.38), $0.27 on Sonnet | a rare text-only reply shows "The assistant gave no SQL" |
+| R26 | Wave 2 (the SQL guidance and assistant screens) started alongside the deploy and the live checks, in separate worktrees from the merged base: both were unit-tested on fakes and need no deploy, and their live checks came after | a small re-merge if the live checks changed page code (threshold, engine notes) |
+| R27 → | The "Date filter" block is `date BETWEEN '${from}' AND '${to}'` (text), not a `DATE` literal: the curated `date` column is a VARCHAR on both engines (from paths and partitions), the library's own SQL compares text, and the plan's literal failed in DuckDB-WASM. `checks.js`'s date suggestion uses the same form | none (the library proves the text form on both engines) |
+| R28 → | An answer for engine "both" is checked with DuckDB `EXPLAIN` only: Auto runs in the browser unless the estimate passes `THRESHOLD_BYTES`, the prompt makes "both" SQL portable, and an Athena `EXPLAIN` on every answer would add a round trip | a rare "✓ compiles" answer fails on Athena when Auto moves it there; the run shows Athena's error |
+| R29 | `research.wasm_parity` on a warm cache was skipped in the live checks: the live page (real Chrome, DuckDB-WASM) gave the laptop's `library.run` hash on all 12 queries at defaults and 4 at the full range, which is the stronger check; the Node parity ran earlier | none (a Node-only difference would not reach the page) |
+| R30 → | The README items (the research page's Guided and SQL modes and the assistant, publishing with `infra/update.sh site`, reading the assistant's records with `infra/ops.sh assistant`) go into TASKS.md 7.1 (the README rewrite), not the old README body: the README is still the original with a banner, and §6 documents them now | the README lacks the page until 7.1 |

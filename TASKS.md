@@ -501,7 +501,7 @@ Goal: a **separate agent** that periodically compares Kalshi and Polymarket and 
 - [ ] 6.5 Activate cost-allocation tags in Billing (manual); check Cost Explorer after 24 h. `Project` is already active; `environment` and `owner` are optional.
 
 ## Stage 7 — Docs
-- [ ] 7.1 Rewrite README: architecture, Kalshi key setup, deploy, querying (Athena + DuckDB), cost, teardown
+- [ ] 7.1 Rewrite README: architecture, Kalshi key setup, deploy, querying (Athena + DuckDB), the research page (Guided and SQL modes, the assistant), publishing pages with `infra/update.sh site`, reading the assistant's records with `infra/ops.sh assistant`, cost, teardown
 - [ ] 7.2 Handoff notes for Vihaan (what changed and why)
 - [x] 7.3 `docs/KALSHI_API_KEY.md`: key-pair generation (macOS/Linux + Windows), read-only key creation, SSM storage, rotation. `*.pem` added to `.gitignore`.
   - [ ] Fill in the recorder's key flags/env vars once Stage 1 defines them; confirm the Windows steps on a Windows machine

@@ -262,7 +262,9 @@ tools/wasm/package.json        pinned DuckDB-WASM for Node (node_modules not com
   [first, last]` (days of `results/daily_quality`), `viewSql(table, urls, plan) -> string`. `engines.js`:
   `THRESHOLD_BYTES`, `chooseEngine({bytes, note, forced}) -> "browser" | "athena"`, `class Browser {init(); ensureViews(
   manifest, tables, from, to); run(sql) -> Result; explain(sql) -> string | null}`, `runAthena(sql, {fetch, onState,
-  signal}) -> Result`, `explainAthena(sql, {fetch}) -> string | null`, `sha256Hex(text) -> string`, `parseCsv(text) ->
+  signal}) -> Result`, `explainAthena(sql, {fetch}) -> string | null` [changed in execution (Task 17's fix): it returns
+  text only for a planning error (the API's 400 or a FAILED query) and throws for anything else (429, 5xx, polling or
+  network failure, cancel)], `sha256Hex(text) -> string`, `parseCsv(text) ->
   string[][]`, `class Runner {next() -> token; isCurrent(token) -> boolean}`. `Result = {columns, types, rows, engine,
   ms, scannedBytes}` (`types` are Arrow type names in the browser, `"text"` for Athena). `app.js`: `ctx = {manifest,
   library, dates, pairs, families, browser, runner, navigate(hash), mode}`.
@@ -412,7 +414,9 @@ tools/wasm/package.json        pinned DuckDB-WASM for Node (node_modules not com
 - `common.py`: `new_id(now) -> "YYYYMMDD-<32 hex>"`, `record_key(id) -> "assistant/YYYY/MM/DD/<id>.json"`,
   `PRICES = {"opus-5-5": {...}, "sonnet-5-5": {...}}` (Global Constraints values), `cost_usd(model, usage) -> float`
   (usage: `input`, `output`, `cache_read`, `cache_write` tokens), `MAX_INPUT_TOKENS = 60000`, `MAX_OUTPUT_TOKENS =
-  4000`, `max_cost_usd(model) -> float` (both maxima at the uncached input price: $0.32 for Opus 5.5), `micros(usd) ->
+  4000`, `max_cost_usd(model) -> float` (both maxima at the uncached input price: $0.32 for Opus 5.5) [changed in
+  execution: §6.11 R25 — 12,000 output tokens, Opus maximum $0.54, Sonnet $0.27; §6.11 R6 — the input is priced at the
+  higher of the input and cache-write prices], `micros(usd) ->
   int`.
 - Spend table (DynamoDB, key `pk`): item `month#YYYY-MM` with `committed_micros` (spent plus reserved), `spent_micros`,
   `inflight`; item `minute#YYYY-MM-DDTHH:MM` with `asks` and `ttl`; item `ask#<id>` with `max_micros` and `ttl`.
@@ -436,8 +440,8 @@ release(id, actual_micros or 0):   DeleteItem ask#id IF attribute_exists(pk) RET
   `handler(event, context, clients=None)`: `post_query_reads_json_body`; `query_rejects_two_statements_and_writes`
   (`DROP TABLE x`, `SELECT 1; SELECT 2` → 400, today's message); `ask_happy_path` (record written at `record_key(id)`
   with state pending, worker invoked with `{"id"}`, reservation equals `max_cost_usd`); `ask_rate_limit` (6th in one
-  minute → 429); `ask_two_in_flight` (3rd → 429); `ask_cap` (`committed` at $49.90 with max $0.32 → 402 with
-  `cap_usd` 50); `release_is_idempotent` (two releases of one id adjust the month once); `answer_pending_times_out`
+  minute → 429); `ask_two_in_flight` (3rd → 429); `ask_cap` (`committed` at $49.90 with max $0.32 [now $0.54, §6.11 R25] →
+  402 with `cap_usd` 50); `release_is_idempotent` (two releases of one id adjust the month once); `answer_pending_times_out`
   (pending for more than 5 minutes → state `error`, "The assistant did not answer in time", reservation released);
   `answer_unknown_id` → 404; `bad_body` (non-JSON, question too long, wrong engine) → 400.
 - [x] **Step 2: Run and see them fail.** **Step 3: Implement** (port today's inline code without behaviour change for
@@ -455,7 +459,9 @@ release(id, actual_micros or 0):   DeleteItem ask#id IF attribute_exists(pk) RET
 - Produces: `handler({"id"}, context, clients=None)`; `build_request(question, engine, editor_sql, retry, library,
   tables, rules, model_id) -> dict` (Converse request: `system` = static part ending with a `cachePoint`, `messages` =
   the question, `toolConfig` with one tool `answer` `{sql: string, explanation: string, engine: "both" | "duckdb" |
-  "athena"}` and `toolChoice` forcing it, `inferenceConfig.maxTokens` 4,000); `parse_answer(response) -> {sql,
+  "athena"}` and `toolChoice` forcing it, `inferenceConfig.maxTokens` 4,000 [changed in execution: §6.11 R25 —
+  `toolChoice` auto, since these models can't be forced to use a tool, and `maxTokens` 12,000, $0.54 for Opus]);
+  `parse_answer(response) -> {sql,
   explanation, engine}`; the model id for each name comes from the environment (`OPUS_PROFILE_ARN`,
   `SONNET_PROFILE_ARN`); other environment: `BUCKET`, `SPEND_TABLE`, `MODEL`, `CAP_USD`.
 - The static system part holds: the role (writes one SQL query for the research data, read-only); `tables.json`
