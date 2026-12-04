@@ -15,11 +15,12 @@ Status legend: `[ ]` not started · `[~]` in progress · `[x]` done · `[?]` blo
 | Folder | Contents |
 |---|---|
 | `recorder/` | Everything that runs on EC2: the live recorder (`python -m recorder.main`) and the nightly processing job (`python -m recorder.compact`), which share the book-rebuild code |
-| `analysis/` | Vihaan's edge/maker math and analyzers (`edge.py`, `maker.py`, `analyze_stream.py`, `analyze_maker.py`) |
+| `analysis/` | Vihaan's edge/maker math and analyzers (`edge.py`, `maker.py`, `analyze_stream.py`, `analyze_maker.py`), and the ported analysis that builds the research tables (`python -m analysis.run`) |
+| `research/` | The query library (`queries/`, `library.py`, `python -m research.query`), the engine checks, the page check and the assistant eval; `site_data/` holds the table descriptions and lint rules the page uses (Stages 3.H–3.K) |
 | `tools/` | One-off utilities, not part of the running system (`probe_ws.py`, `migrate_sqlite.py`) |
 | `tests/` | All tests, incl. Vihaan's `test_edge.py`/`test_maker.py`; captured messages in `tests/fixtures/` |
-| `infra/` | CloudFormation and deploy scripts (Stage 5) |
-| `docs/` | Architecture plan, Kalshi key guide |
+| `infra/` | CloudFormation, deploy/update/ops scripts (Stage 5), the job machines' scripts (`jobs/`), the API and assistant functions (`api/`) and the research page (`site/`) |
+| `docs/` | Architecture plan, Kalshi key guide, Stage 3 and research page designs, research questions, plans (`superpowers/plans/`) |
 | `deprecated/` | Original versions, reference only; see `deprecated/README.md` |
 | `data/` | Local data (SQLite recording, CSV outputs) |
 | root | `README.md`, `TASKS.md`, `requirements.txt`, `watchlist.json` (the pairs file) |
@@ -435,7 +436,7 @@ Goal: a **separate agent** that periodically compares Kalshi and Polymarket and 
     - Raw files land in S3 every 5 min (~850 KB per Polymarket file)
     - Memory: recorder RSS ~115 MB, 165 MB available, swap 24 MB used
   - [x] Alarms all OK except `nightly-job-missing` (the expected day-1 false alarm until the first 00:31 UTC run). Metrics flowing: e.g. 927 Kalshi and 8,521 Polymarket messages per 5 min, 0 upload failures.
-    - SNS: one subscription confirmed, one **PendingConfirmation**
+    - SNS: one subscription confirmed, one **PendingConfirmation** (both confirmed, checked 2026-12-04)
   - [x] Web checked with curl:
     - `/` redirects to login; `/login.html` is public
     - no password or wrong password → 401; right password via Bearer or Basic (any user) → 200
