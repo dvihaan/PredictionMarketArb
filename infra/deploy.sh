@@ -21,12 +21,12 @@
 # Note: `cloudformation deploy` keeps the STORED value of any stack parameter not passed below, even if the
 # template's default has changed. Pass every parameter whose value should follow this script (BudgetAmount does).
 #
-# The API functions' code is infra/api/ (the query API and the assistant worker, one package). The template says
-# `Code: api/`; `aws cloudformation package` zips that folder, uploads it to the data bucket under code/lambda/ and
-# writes a copy of the template that points at the upload, which is the template deployed. The zip is made from a clean
-# copy of the folder's .py files with a fixed modification time and mode (the zip stores both, and the upload's name is
-# its hash), so the upload's name, and so the functions' version, changes only with the code: an unchanged deploy ends
-# at "No changes to deploy".
+# The API functions' code is infra/api/ (the query API and the assistant worker, one package). This script zips its
+# .py files (infra/api_zip.py: sorted, at the zip's root, a fixed time and mode, so the zip's bytes depend only on the
+# code), uploads the zip to the data bucket as code/lambda/<its sha256>.zip and passes the bucket and key as the
+# template's ApiCodeBucket and ApiCodeKey parameters. The upload's name changes only with the code, so an unchanged
+# deploy ends at "No changes to deploy". The template itself is deployed exactly as written: do not run it through
+# `aws cloudformation package`, which re-serializes every !GetAtt and so changes (and would replace) the recorder.
 #
 # The recorder's machine image is pinned. The stack's AmiId parameter is an SSM-parameter type that CloudFormation
 # looks up again on every update; left at "latest Amazon Linux 2023", a newer image would change the recorder's
@@ -125,20 +125,17 @@ else
   fi
 fi
 
-echo "== Packaging the functions' code (infra/api/)"
+echo "== Uploading the functions' code (infra/api/)"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-mkdir "$WORK/api"
-cp "$HERE/stack.yaml" "$WORK/stack.yaml"
-cp "$HERE"/api/*.py "$WORK/api/"
-chmod 644 "$WORK"/api/*.py
-touch -t 202001010000 "$WORK"/api/*.py
-aws cloudformation package --region "$REGION" --template-file "$WORK/stack.yaml" \
-  --s3-bucket "$TEMPLATE_BUCKET" --s3-prefix code/lambda --output-template-file "$WORK/packaged.yaml" >/dev/null
+python3 "$HERE/api_zip.py" "$HERE/api" "$WORK/api.zip"
+API_CODE_KEY="code/lambda/$(shasum -a 256 "$WORK/api.zip" | cut -d' ' -f1).zip"
+aws s3 cp --region "$REGION" --only-show-errors "$WORK/api.zip" "s3://$TEMPLATE_BUCKET/$API_CODE_KEY"
+PARAM_OVERRIDES+=("ApiCodeBucket=$TEMPLATE_BUCKET" "ApiCodeKey=$API_CODE_KEY")
 
 echo "== Preparing the change set for $STACK in $REGION (branch $BRANCH, instance $INSTANCE_TYPE)"
 DEPLOY_OUT="$(aws cloudformation deploy --region "$REGION" --stack-name "$STACK" \
-  --template-file "$WORK/packaged.yaml" \
+  --template-file "$HERE/stack.yaml" \
   --s3-bucket "$TEMPLATE_BUCKET" --s3-prefix deploy \
   --capabilities CAPABILITY_IAM \
   --no-execute-changeset \

@@ -92,6 +92,13 @@ Parameters:
     Description: >-
       Whether the nightly and refresh schedules launch job machines. DISABLED until the switch-over (design §4.10);
       infra/deploy.sh passes it only when SCHEDULES_STATE is set, so a routine deploy keeps the current state.
+  ApiCodeBucket:
+    Type: String
+    Description: >-
+      The bucket holding the zip of infra/api/*.py that QueryFunction and AssistantWorker run (uploaded by infra/deploy.sh).
+  ApiCodeKey:
+    Type: String
+    Description: The key of that zip in ApiCodeBucket (code/lambda/<its sha256>.zip, set by infra/deploy.sh).
 
 Conditions:
   HasSecondEmail: !Not [!Equals [!Ref AlertEmail2, ""]]
@@ -1255,7 +1262,7 @@ Resources:
                 Resource: !GetAtt AssistantWorker.Arn
   QueryFunction:
     Type: AWS::Lambda::Function
-    # Code: api/ is a folder in this repository: infra/deploy.sh runs `aws cloudformation package` before deploying.
+    # The code is the zip of infra/api/*.py that infra/deploy.sh uploads; ApiCodeBucket and ApiCodeKey say where.
     Metadata:
       cfn-lint:
         config:
@@ -1279,9 +1286,9 @@ Resources:
           WORKER_FUNCTION: !Ref AssistantWorker
           CAP_USD: !Ref AssistantCapUsd
           MODEL: !Ref AssistantModel
-      # infra/api/ (query_api.py, assistant_worker.py, common.py): `aws cloudformation package` zips it, uploads it to
-      # the data bucket under code/lambda/ and puts the location here.
-      Code: api/
+      # infra/api/ (query_api.py, assistant_worker.py, common.py): infra/deploy.sh zips it, uploads it to the data bucket
+      # under code/lambda/ and passes the location as the two parameters.
+      Code: {S3Bucket: !Ref ApiCodeBucket, S3Key: !Ref ApiCodeKey}
   QueryFunctionLogs:
     Type: AWS::Logs::LogGroup
     Properties:
@@ -1401,7 +1408,7 @@ Resources:
         - {Key: owner, Value: !Ref OwnerTag}
   AssistantWorker:
     Type: AWS::Lambda::Function
-    # Code: api/ is a folder in this repository: infra/deploy.sh runs `aws cloudformation package` before deploying.
+    # The code is the zip of infra/api/*.py that infra/deploy.sh uploads; ApiCodeBucket and ApiCodeKey say where.
     Metadata:
       cfn-lint:
         config:
@@ -1423,7 +1430,7 @@ Resources:
           OPUS_PROFILE_ARN: !GetAtt AssistantOpusProfile.InferenceProfileArn
           SONNET_PROFILE_ARN: !GetAtt AssistantSonnetProfile.InferenceProfileArn
           CAP_USD: !Ref AssistantCapUsd
-      Code: api/    # the same package as QueryFunction (packaged by infra/deploy.sh)
+      Code: {S3Bucket: !Ref ApiCodeBucket, S3Key: !Ref ApiCodeKey}    # the same zip as QueryFunction
       Tags:
         - {Key: Project, Value: !Ref ProjectTag}
         - {Key: environment, Value: !Ref EnvironmentTag}

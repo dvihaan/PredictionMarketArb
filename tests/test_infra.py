@@ -1,12 +1,14 @@
 """Tests for infra/stack.yaml and the scripts that deploy it: the CloudFront password function (run in Node, skipped
 if Node isn't installed), the assistant's stack resources and permissions, deploy.sh, update.sh and ops.sh (each run
-against a fake AWS command), and the change-set guard. The API functions' own code is tested in test_api.py and
-test_worker.py.
+against a fake AWS command), the zip builder deploy.sh uses for the functions' code, and the change-set guard. The API
+functions' own code is tested in test_api.py and test_worker.py.
 
     .venv/bin/python -m unittest discover -s tests
 """
+import base64
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -16,7 +18,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from datetime import datetime
+import zipfile
 
 import yaml
 
@@ -233,10 +235,84 @@ class ChangeSetGuardTest(unittest.TestCase):
         self.assertIn("NightlySchedule", safe.stdout)
 
 
+API_ZIP = os.path.join(ROOT, "infra", "api_zip.py")
+
+
+class ApiZipTest(unittest.TestCase):
+    """infra/api_zip.py makes the functions' zip for deploy.sh. The upload's name is the zip's hash, so the bytes may
+    depend only on the files' names and contents."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+
+    def api(self, name, files, mtime=1_650_000_000, mode=0o644):
+        """A folder holding `files` ({name: text or None for a subfolder}), created in the order given."""
+        folder = os.path.join(self.tmp, name)
+        os.mkdir(folder)
+        for fname, text in files.items():
+            path = os.path.join(folder, fname)
+            if text is None:
+                os.mkdir(path)
+            else:
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(text)
+                os.chmod(path, mode)
+                os.utime(path, (mtime, mtime))
+        return folder
+
+    def build(self, folder, out="out.zip"):
+        out = os.path.join(self.tmp, out)
+        p = subprocess.run([sys.executable, API_ZIP, folder, out], capture_output=True, text=True)
+        return p, out
+
+    def built(self, folder, out="out.zip"):
+        p, out = self.build(folder, out)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        with open(out, "rb") as f:
+            return f.read()
+
+    FILES = {"query_api.py": "import common\n", "common.py": "X = 1\n", "assistant_worker.py": "import common\n"}
+
+    def test_the_bytes_do_not_depend_on_file_order_times_or_modes(self):
+        a = self.built(self.api("a", self.FILES, mtime=1_600_000_000, mode=0o600), "a.zip")
+        b = self.built(self.api("b", dict(reversed(self.FILES.items())), mtime=1_700_000_000, mode=0o755), "b.zip")
+        self.assertEqual(a, b)
+
+    def test_the_bytes_change_with_a_file_name_or_content(self):
+        base = self.built(self.api("a", self.FILES), "a.zip")
+        self.assertNotEqual(base, self.built(self.api("b", {**self.FILES, "common.py": "X = 2\n"}), "b.zip"))
+        self.assertNotEqual(base, self.built(self.api("c", {**self.FILES, "extra.py": "Y = 1\n"}), "c.zip"))
+
+    def test_entries_are_the_python_files_at_the_root_with_a_fixed_time_and_mode(self):
+        folder = self.api("a", {**self.FILES, "notes.txt": "x", ".hidden.py": "x", "__pycache__": None, "dir.py": None},
+                          mtime=1_600_000_000, mode=0o600)
+        with open(os.path.join(folder, "__pycache__", "common.cpython-312.pyc"), "wb") as f:
+            f.write(b"\0")
+        with zipfile.ZipFile(io.BytesIO(self.built(folder))) as z:
+            infos = z.infolist()
+            self.assertEqual([i.filename for i in infos], sorted(self.FILES))
+            for i in infos:
+                self.assertEqual(i.date_time, (2020, 1, 1, 0, 0, 0), i.filename)
+                self.assertEqual((i.external_attr >> 16) & 0o777, 0o644, i.filename)
+                self.assertEqual(i.compress_type, zipfile.ZIP_DEFLATED, i.filename)
+                self.assertEqual(z.read(i), self.FILES[i.filename].encode(), i.filename)
+            self.assertIsNone(z.testzip())
+
+    def test_no_python_files_or_no_folder_fails_and_leaves_no_zip(self):
+        for name, files in (("empty", {}), ("other", {"notes.txt": "x", "__pycache__": None})):
+            p, out = self.build(self.api(name, files), name + ".zip")
+            self.assertNotEqual(p.returncode, 0, name)
+            self.assertFalse(os.path.exists(out), name)
+        p, out = self.build(os.path.join(self.tmp, "missing"))
+        self.assertNotEqual(p.returncode, 0)
+        self.assertFalse(os.path.exists(out))
+
+
 FAKE_AWS = r'''#!/usr/bin/env python3
 """A stand-in for the AWS CLI: answers from the scenario in $FAKE_AWS_SCENARIO and logs each call to $FAKE_AWS_LOG
 (one shell-quoted line per call; a line starting "# " is a note about the call before it)."""
-import json, os, shlex, shutil, sys
+import base64, json, os, shlex, sys
 args = sys.argv[1:]
 sc = json.loads(os.environ["FAKE_AWS_SCENARIO"])
 with open(os.environ["FAKE_AWS_LOG"], "a") as f:
@@ -272,26 +348,15 @@ elif (svc, op) == ("cloudformation", "describe-stacks"):
         print(sc.get("bucket", "x") if "DataBucketName" in q else "x")
 elif (svc, op) == ("ec2", "describe-instances"):
     print("ami-0abc")
-elif (svc, op) == ("cloudformation", "package"):
-    if sc.get("package_fails"):
-        sys.stderr.write("Unable to upload artifact api/ referenced by Code parameter\n")
-        sys.exit(1)
-    template = arg("--template-file")
-    api = os.path.join(os.path.dirname(template), "api")
-    if not os.path.isdir(api):
-        sys.stderr.write("Parameter Code of resource QueryFunction refers to a file or folder that does not exist\n")
-        sys.exit(1)
-    note(api=sorted(os.listdir(api)),
-         files={n: [os.stat(os.path.join(api, n)).st_mtime_ns, os.stat(os.path.join(api, n)).st_mode & 0o777]
-                for n in sorted(os.listdir(api))})
-    shutil.copyfile(template, arg("--output-template-file"))
 elif (svc, op) == ("cloudformation", "deploy"):
+    with open(arg("--template-file"), "rb") as f:
+        note(deployed_template=base64.b64encode(f.read()).decode())     # the bytes CloudFormation would be sent
     if sc.get("changes") is None:
         print("\nNo changes to deploy. Stack s is up to date")
     else:
         print("\nWaiting for changeset to be created..\nChangeset created successfully. Run the following command to "
               "review changes:\naws cloudformation describe-change-set --change-set-name "
-              "arn:aws:cloudformation:us-east-2:000000000000:changeSet/awscli-cloudformation-package-deploy-1/abc\n")
+              "arn:aws:cloudformation:us-east-2:000000000000:changeSet/deploy-1/abc\n")
 elif (svc, op) == ("cloudformation", "describe-change-set"):
     changes = [{"Type": "Resource", "ResourceChange": c} for c in sc["changes"]]
     print(len(changes) if "length" in arg("--query") else json.dumps({"Status": "CREATE_COMPLETE", "Changes": changes}))
@@ -308,6 +373,12 @@ elif (svc, op) == ("s3", "ls"):
 elif (svc, op) == ("s3", "cp") and args[-1] == "-":
     key = [a for a in args if a.startswith("s3://")][0].split("/", 3)[3]
     sys.stdout.write(json.dumps(sc["records"][key]))
+elif (svc, op) == ("s3", "cp") and args[-1].startswith("s3://") and "/code/lambda/" in args[-1]:
+    if sc.get("upload_fails"):
+        sys.stderr.write("An error occurred (AccessDenied) when calling the PutObject operation: Access Denied\n")
+        sys.exit(1)
+    with open(args[-2], "rb") as f:
+        note(uploaded={"source": args[-2], "to": args[-1], "bytes": base64.b64encode(f.read()).decode()})
 '''
 
 
@@ -348,9 +419,9 @@ class FakeAwsMixin:
 class DeployScriptTest(FakeAwsMixin, unittest.TestCase):
     """infra/deploy.sh against a fake AWS CLI: which calls it makes in each situation (no real AWS)."""
 
-    def run_deploy(self, stack, changes=None, ami_param=True, package_fails=False, **env):
+    def run_deploy(self, stack, changes=None, ami_param=True, upload_fails=False, **env):
         return self.run_script("deploy.sh", scenario={"stack": stack, "changes": changes, "ami_param": ami_param,
-                                                      "package_fails": package_fails},
+                                                      "upload_fails": upload_fails},
                                ALERT_EMAILS="a@example.invalid", **env)
 
     REC = {"LogicalResourceId": "RecorderInstance", "Action": "Modify", "Replacement": "Conditional",
@@ -381,7 +452,9 @@ class DeployScriptTest(FakeAwsMixin, unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn("delete-change-set", calls)
         self.assertNotIn("execute-change-set", calls)
-        self.assertNotIn("s3 cp", calls)
+        self.assertNotIn("s3 sync", calls)              # the pages are not uploaded...
+        self.assertEqual([destination(c)[:len("s3://x/code/lambda/")] for c in self.calls_of(calls)
+                          if c[:2] == ["s3", "cp"]], ["s3://x/code/lambda/"])   # ...only the functions' zip is
 
     def test_failed_stack_check_stops_before_anything(self):
         """A throttled or failed describe-stacks must not be read as a first deploy (no pin, no guard)."""
@@ -424,60 +497,112 @@ class DeployScriptTest(FakeAwsMixin, unittest.TestCase):
         _, calls = self.run_deploy("UPDATE_COMPLETE", changes=safe, PLAN_ONLY="1", SCHEDULES_STATE="ENABLED")
         self.assertIn("SchedulesState=ENABLED", calls)
 
-    # ---- the functions' code is packaged, the parameters follow the script, the pages go up
+    # ---- the functions' code is uploaded as a zip, the template is sent as written, the parameters follow the script
 
     def first_call(self, calls, service, operation):
         return next(c for c in self.calls_of(calls) if c[:2] == [service, operation])
 
-    def test_the_function_code_is_packaged_into_the_data_bucket_before_the_deploy(self):
+    def zip_uploads(self, calls):
+        """What the fake saw uploaded under code/lambda/: [{"source", "to", "bytes" (base64)}]."""
+        return [n["uploaded"] for n in self.notes_of(calls) if "uploaded" in n]
+
+    def overrides(self, calls):
+        deploy = self.first_call(calls, "cloudformation", "deploy")
+        return deploy[deploy.index("--parameter-overrides") + 1:]
+
+    def test_there_is_no_cloudformation_package_call(self):
+        """`aws cloudformation package` re-serializes the template (every !GetAtt X.Y becomes Fn::GetAtt: [X, Y]), which
+        CloudFormation reads as a change to each resource holding one, the recorder's launch template among them: the
+        recorder machine would be replaced (2026-12-04). deploy.sh must not run it."""
+        for stack, extra in (("UPDATE_COMPLETE", {}), ("missing", {"DEPLOY_BUCKET": "staging"})):
+            _, calls = self.run_deploy(stack, changes=[self.SAFE], PLAN_ONLY="1", **extra)
+            self.assertNotIn("cloudformation package", calls)
+            self.assertNotIn("packaged", calls)
+
+    def test_cloudformation_receives_the_template_exactly_as_written(self):
+        """The regression test for the recorder-replacement bug above: the template `cloudformation deploy` is given has
+        the very bytes of infra/stack.yaml (the code's location arrives as parameters), so !GetAtt stays !GetAtt and the
+        change set shows only the intended changes."""
         _, calls = self.run_deploy("UPDATE_COMPLETE", changes=[self.SAFE], PLAN_ONLY="1")
-        package, deploy = self.first_call(calls, "cloudformation", "package"), \
-            self.first_call(calls, "cloudformation", "deploy")
+        (sent,) = [base64.b64decode(n["deployed_template"]) for n in self.notes_of(calls) if "deployed_template" in n]
+        with open(TEMPLATE, "rb") as f:
+            self.assertEqual(sent, f.read())
+        self.assertIn(b"!GetAtt", sent)
+        deploy = self.first_call(calls, "cloudformation", "deploy")
+        self.assertEqual((option(deploy, "--s3-bucket"), option(deploy, "--s3-prefix")), ("x", "deploy"))   # staged
+
+    def test_the_zip_is_uploaded_to_the_data_bucket_before_the_deploy_and_its_key_is_passed(self):
+        _, calls = self.run_deploy("UPDATE_COMPLETE", changes=[self.SAFE], PLAN_ONLY="1")
+        (upload,) = self.zip_uploads(calls)
+        key = re.fullmatch(r"s3://x/(code/lambda/[0-9a-f]{64}\.zip)", upload["to"])   # the fake returns "x" for the bucket
+        self.assertTrue(key, upload["to"])
+        key = key.group(1)
+        self.assertEqual(key, f"code/lambda/{hashlib.sha256(base64.b64decode(upload['bytes'])).hexdigest()}.zip")
         order = self.calls_of(calls)
-        self.assertLess(order.index(package), order.index(deploy))
-        self.assertEqual((option(package, "--s3-bucket"), option(package, "--s3-prefix")), ("x", "code/lambda"))
-        # the deploy takes the packaged template (Code: api/ rewritten to the uploaded zip), staged as before
-        self.assertEqual(option(deploy, "--template-file"), option(package, "--output-template-file"))
-        self.assertNotEqual(option(deploy, "--template-file"), TEMPLATE)
-        self.assertEqual((option(deploy, "--s3-bucket"), option(deploy, "--s3-prefix")), ("x", "deploy"))
+        cp = self.first_call(calls, "s3", "cp")
+        self.assertEqual(destination(cp), upload["to"])
+        self.assertLess(order.index(cp), order.index(self.first_call(calls, "cloudformation", "deploy")))
+        overrides = self.overrides(calls)
+        self.assertIn("ApiCodeBucket=x", overrides)
+        self.assertIn(f"ApiCodeKey={key}", overrides)
+        self.assertEqual(len([o for o in overrides if o.startswith("ApiCode")]), 2)
+        self.assertFalse(os.path.exists(upload["source"]))                       # the temporary zip is removed afterwards
 
-    def test_the_package_is_a_clean_copy_with_only_the_python_files(self):
-        """A __pycache__ in the zip would change its hash on every run and update the functions for nothing."""
-        _, calls = self.run_deploy("UPDATE_COMPLETE", changes=[self.SAFE], PLAN_ONLY="1")
-        api = os.path.join(ROOT, "infra", "api")
-        (note,) = self.notes_of(calls)
-        self.assertEqual(note["api"], sorted(n for n in os.listdir(api) if n.endswith(".py")))
-        self.assertTrue({"query_api.py", "assistant_worker.py", "common.py"} <= set(note["api"]))
-        package = self.first_call(calls, "cloudformation", "package")
-        self.assertFalse(os.path.exists(os.path.dirname(option(package, "--template-file"))))   # removed afterwards
-
-    def test_the_package_folder_is_the_same_on_every_run(self):
-        """`aws cloudformation package` hashes a zip that stores each file's modification time and mode, so the copies get
-        a fixed time and mode: the code/lambda/ key (and the functions' version) then changes only with the code, and an
-        unchanged deploy reaches "No changes to deploy"."""
-        runs = []
-        for _ in range(2):          # built one after the other: the copies are made at different moments
-            _, calls = self.run_deploy("UPDATE_COMPLETE", changes=[self.SAFE], PLAN_ONLY="1")
-            (note,) = self.notes_of(calls)
-            runs.append(note["files"])
-        self.assertEqual(runs[0], runs[1])
-        self.assertEqual(len({tuple(v) for v in runs[0].values()}), 1)               # one time and one mode for all
-        (mtime_ns, mode), = {tuple(v) for v in runs[0].values()}
-        self.assertEqual(mode, 0o644)
-        source = os.stat(os.path.join(ROOT, "infra", "api", "common.py")).st_mtime_ns
-        self.assertNotEqual(mtime_ns, source)           # a fixed date, not the checkout's: a git checkout changes nothing
-        self.assertEqual(datetime.fromtimestamp(mtime_ns / 1e9).strftime("%Y-%m-%d %H:%M"), "2020-01-01 00:00")
-
-    def test_a_first_deploy_packages_into_the_staging_bucket(self):
+    def test_a_first_deploy_uploads_the_zip_to_the_staging_bucket(self):
         _, calls = self.run_deploy("missing", changes=[self.SAFE], PLAN_ONLY="1", DEPLOY_BUCKET="staging")
-        package = self.first_call(calls, "cloudformation", "package")
-        self.assertEqual((option(package, "--s3-bucket"), option(package, "--s3-prefix")), ("staging", "code/lambda"))
+        (upload,) = self.zip_uploads(calls)
+        key = re.fullmatch(r"s3://staging/(code/lambda/[0-9a-f]{64}\.zip)", upload["to"]).group(1)
+        overrides = self.overrides(calls)
+        self.assertIn("ApiCodeBucket=staging", overrides)
+        self.assertIn(f"ApiCodeKey={key}", overrides)
 
-    def test_a_failed_package_deploys_nothing(self):
-        p, calls = self.run_deploy("UPDATE_COMPLETE", changes=[self.SAFE], package_fails=True)
+    def test_the_zip_holds_the_api_python_files_at_its_root(self):
+        """Only the *.py files of infra/api/ (a __pycache__ or an editor's backup file would change the key for nothing)."""
+        _, calls = self.run_deploy("UPDATE_COMPLETE", changes=[self.SAFE], PLAN_ONLY="1")
+        (upload,) = self.zip_uploads(calls)
+        api = os.path.join(ROOT, "infra", "api")
+        wanted = sorted(n for n in os.listdir(api) if n.endswith(".py"))
+        self.assertTrue({"query_api.py", "assistant_worker.py", "common.py"} <= set(wanted))
+        with zipfile.ZipFile(io.BytesIO(base64.b64decode(upload["bytes"]))) as z:
+            self.assertEqual(z.namelist(), wanted)                               # at the root, sorted
+            for name in wanted:
+                with open(os.path.join(api, name), "rb") as f:
+                    self.assertEqual(z.read(name), f.read(), name)
+
+    def test_the_key_depends_only_on_the_code(self):
+        """The functions' version changes with the key: an unchanged deploy must end at "No changes to deploy", whatever
+        the source files' modification times (a git checkout changes them)."""
+        api = os.path.join(ROOT, "infra", "api")
+        sources = [os.path.join(api, n) for n in os.listdir(api) if n.endswith(".py")]
+        saved = {p: os.stat(p) for p in sources}
+
+        def restore():
+            for p, st in saved.items():
+                os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns))
+        self.addCleanup(restore)
+        keys = []
+        for mtime in (1_600_000_000, 1_700_000_000):
+            for p in sources:
+                os.utime(p, (mtime, mtime))
+            _, calls = self.run_deploy("UPDATE_COMPLETE", changes=[self.SAFE], PLAN_ONLY="1")
+            (upload,) = self.zip_uploads(calls)
+            keys.append(upload["to"])
+        self.assertEqual(keys[0], keys[1])
+
+    def test_a_failed_zip_deploys_nothing(self):
+        p, calls = self.run_deploy("UPDATE_COMPLETE", changes=[self.SAFE], bundler_fails=True)   # python3 fails
         self.assertNotEqual(p.returncode, 0)
+        self.assertNotIn("s3 cp", calls)
         self.assertNotIn("cloudformation deploy", calls)
         self.assertNotIn("execute-change-set", calls)
+
+    def test_a_failed_upload_deploys_nothing(self):
+        p, calls = self.run_deploy("UPDATE_COMPLETE", changes=[self.SAFE], upload_fails=True)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("s3 cp", calls)                       # it was tried
+        self.assertNotIn("cloudformation deploy", calls)
+        self.assertNotIn("change-set", calls)
+        self.assertNotIn("s3 sync", calls)
 
     def test_the_budget_follows_the_script_and_the_assistant_parameters_only_when_set(self):
         """`cloudformation deploy` keeps a stored parameter unless it is passed: the new budget needs passing."""
@@ -496,11 +621,11 @@ class DeployScriptTest(FakeAwsMixin, unittest.TestCase):
     def test_the_pages_and_the_site_folders_go_up_after_a_deploy_through_update_sh_site(self):
         p, calls = self.run_deploy("UPDATE_COMPLETE", changes=[self.SAFE])
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        uploads = [c for c in self.calls_of(calls) if c[0] == "s3"]
+        uploads = [c for c in self.calls_of(calls) if c[0] == "s3" and "/code/lambda/" not in destination(c)]   # not the zip
         self.assertEqual(sorted(destination(c) for c in uploads if c[1] == "cp"), ["s3://x/index.html", "s3://x/login.html"])
         self.assertEqual({destination(c) for c in uploads if c[1] == "sync"}, {"s3://x/js/", "s3://x/library/", "s3://x/vendor/"})
         self.assertTrue(all(destination(c) != "s3://x/" for c in uploads))
-        order = [c for c in self.calls_of(calls) if c[:2] == ["cloudformation", "execute-change-set"] or c[0] == "s3"]
+        order = [c for c in self.calls_of(calls) if c[:2] == ["cloudformation", "execute-change-set"] or c in uploads]
         self.assertEqual(order[0][1], "execute-change-set")         # the stack first, then the pages
 
 
@@ -644,14 +769,26 @@ class AssistantStackTest(unittest.TestCase):
         self.assertEqual(config["DefaultCacheBehavior"]["AllowedMethods"], ["GET", "HEAD", "OPTIONS"])  # the data
         self.assertTrue(api["FunctionAssociations"])                               # the password is still checked
 
-    def test_both_functions_ship_from_the_api_folder(self):
+    def test_the_code_location_parameters_have_no_defaults(self):
+        """deploy.sh uploads the zip and passes where it is; a default would let a deploy start without it."""
+        params = self.template["Parameters"]
+        for name in ("ApiCodeBucket", "ApiCodeKey"):
+            self.assertEqual(params[name]["Type"], "String", name)
+            self.assertNotIn("Default", params[name], name)
+            self.assertTrue(params[name]["Description"].strip(), name)
+
+    def test_both_functions_ship_from_the_zip_deploy_sh_uploads(self):
         for name, handler, size, timeout in (("QueryFunction", "query_api.handler", 256, 15),
                                              ("AssistantWorker", "assistant_worker.handler", 512, 180)):
             p = self.res[name]["Properties"]
-            self.assertEqual(p["Code"], "api/", name)   # aws cloudformation package zips it (deploy.sh)
+            self.assertEqual(p["Code"], {"S3Bucket": "ApiCodeBucket", "S3Key": "ApiCodeKey"}, name)
             self.assertEqual((p["Runtime"], p["Architectures"], p["Handler"]), ("python3.12", ["arm64"], handler), name)
             self.assertEqual((p["MemorySize"], p["Timeout"]), (size, timeout), name)
             self.assertTrue(os.path.isfile(os.path.join(ROOT, "infra", "api", handler.split(".")[0] + ".py")), name)
+        with open(TEMPLATE, encoding="utf-8") as f:
+            text = f.read()
+        self.assertEqual(text.count("S3Bucket: !Ref ApiCodeBucket"), 2)         # each a !Ref, not a copy of the name
+        self.assertEqual(text.count("S3Key: !Ref ApiCodeKey"), 2)
 
     def test_the_environments_hold_every_variable_the_code_reads(self):
         query = self.res["QueryFunction"]["Properties"]["Environment"]["Variables"]
