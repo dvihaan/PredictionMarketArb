@@ -2,7 +2,8 @@
 
 How to do the research with the research page: why the project exists, what it tests, and a route through the page,
 one step of evidence at a time. It is written for a researcher who knows the project's aim but not the page. The route
-needs no SQL. The examples were run for this guide on 2026-12-04; your numbers will differ for other dates.
+needs no SQL (the language databases are queried in). The examples were run for this guide on 2026-12-04; your numbers
+will differ for other dates.
 
 **Contents:** [1. The research in one page](#1-the-research-in-one-page) · [2. Before you start](#2-before-you-start) ·
 [3. The route](#3-the-route) · [4. Reading results honestly](#4-reading-results-honestly) ·
@@ -31,21 +32,21 @@ capture it.
 
 - **Claim 1, gaps exist:** buying YES on one venue and NO on the other sometimes costs less than $1 after fees.
 - **Claim 2, they can be traded:** a real trader could buy at those prices in useful size, with time to react, at a
-  return that beats 3-month US Treasury bills (*T-bills*, the risk-free alternative) over the time the money is tied
+  return that beats 3-month US Treasury bills (**T-bills**, the risk-free alternative) over the time the money is tied
   up, which is until the market resolves (settles and pays out).
 
-There are two ways to trade a gap, so two routes to claim 2. A *taker* buys both sides at once from the posted offers.
-A *maker* rests a bid on one venue and, when someone sells into it, buys the other side on the other venue as a taker
-(the *hedge*). Along the route you also test two explanations of why gaps appear: one venue's price going *stale* (not
-updated) while the other moves, and the two venues' resolution *rules* differing, so that the two contracts are not
-quite the same bet.
+There are two ways to trade a gap, so two routes to claim 2. A **taker** buys both sides at once from the posted
+offers. A **maker** rests a bid on one venue and, when someone sells into it, buys the other side on the other venue as
+a taker (the **hedge**). Along the route you also test two explanations of why gaps appear: one venue's price going
+**stale** (not updated) while the other moves, and the two venues' resolution rules differing, so that the two
+contracts are not quite the same bet.
 
 **What we record, and why.** A recorder on a small server keeps, around the clock:
 
-- every change of both venues' *order books* (the lists of bids to buy and offers to sell), because gaps live for
+- every change of both venues' **order books** (the lists of bids to buy and offers to sell), because gaps live for
   seconds; Vihaan's first recorder ran on a laptop that slept and lost 51 of 62 hours, so recording moved to a server;
 - 25 price levels deep on each side, because the size you could buy before the price walks away matters as much as
-  the best price (the *depth*);
+  the best price (the **depth**);
 - every trade, because a maker's bid fills only when someone trades into it;
 - when the recorder was blind (disconnects, restarts, repairs), because otherwise a hole in the data looks like a gap;
 - 57 pairs matched by hand, each one Kalshi market and one Polymarket market, with their rules read on both venues
@@ -92,23 +93,24 @@ list on the left, set its filters, press **"Run"** and read a table. The whole r
 mode you write or change SQL yourself, with a panel of tables and checks, or ask an assistant in plain English
 ([step 9](#step-9-going-beyond-the-library)).
 
-**How this guide writes the page.** Words in bold quotes are the page's own, exactly as it shows them:
-**"Open in SQL mode"**. A filter's name is in italics, as its question labels it (*Rule status*). A value you pick or
-type, and a column of a result, are in code (`read-close`, `positive_pct`). A question is named as the list shows it:
-Q1 Gap overview, Q7b Maker results.
+**How this guide writes the page.** Words in bold quotes are the page's own, as its files spell them:
+**"Open in SQL mode"**; on screen, a few show in capitals (the list's group names, the card's labels, the tables
+panel's headings). A filter's name is in italics, as its question labels it (*Rule status*). A value you pick or type,
+and a column of a result, are in code (`read-close`, `positive_pct`). A term in plain bold, such as **taker**, is
+defined where it first appears. A question is named as the list shows it: Q1 Gap overview, Q7b Maker results.
 
 **Conventions every answer uses.**
 
 - **UTC.** Every time and date is UTC; a day runs from 00:00 to 24:00 UTC.
 - **Cents and dollars.** Gaps and edges are in cents per contract (¢); profits and capital are in dollars.
 - **YES terms.** Prices are those of the YES contract, from 0 to 1 dollar; a trade on the NO side is shown as the
-  mirror YES trade. A *direction* names what you buy: `P_YES+K_NO` is YES on Polymarket and NO on Kalshi, `P_NO+K_YES`
+  mirror YES trade. A **direction** names what you buy: `P_YES+K_NO` is YES on Polymarket and NO on Kalshi, `P_NO+K_YES`
   the reverse.
 - **The gap after fees.** $1 minus the two best offers (the lowest prices anyone is selling at) minus both venues'
-  taker fees, per contract, in cents: what buying one YES and one NO at the best prices would lock in. *Positive*
+  taker fees, per contract, in cents: what buying one YES and one NO at the best prices would lock in. **Positive**
   means above zero, or above the minimum you set. It is for the best prices only; how much you could buy there is a
   separate column, and Q3 walks the full books.
-- **A pair** is one Kalshi market matched to one Polymarket market by hand. Pairs come in *families*, topics such as
+- **A pair** is one Kalshi market matched to one Polymarket market by hand. Pairs come in **families**, topics such as
   `oscars` or `time_poy`.
 - **Rule status.** `read-close`: the resolution rules were read on this pair (or a same-event sibling) and judged close
   to equivalent. `template-read`: they were read on one pair of the family and assumed alike for the rest, so the hedge
@@ -117,13 +119,19 @@ Q1 Gap overview, Q7b Maker results.
   a check that matched and one that found a mismatch. Questions leave them out unless you set *Include suspect rows*
   to `yes`.
 - **Coverage holes and incomplete days.** Time when the recorder was not covering a market is left out, never counted
-  as "no gap". A day whose results were built from incomplete inputs is *incomplete*; every question except Q9 leaves
-  such days out unless you set *Include incomplete days* to `yes`.
-- **The data range.** Results start on 2026-11-16. Each day's results appear after the nightly job, which starts at
-  00:30 UTC the next day. The **"Data from"** line shows the range you can query.
+  as "no gap". A day whose results were built from incomplete inputs is **incomplete**; Q1 to Q8 leave such days out
+  unless you set *Include incomplete days* to `yes`, Q9 shows them, and Q10 (the list of pairs) has no such filter.
+- **The data range.** Results start on 2026-11-16; the **"Data from"** line shows the range you can query.
 - **Fees.** Every analysis uses each day's published taker fee rates. Polymarket changed most of its rates from
   2026-11-21 (29 pairs 0.05 → 0.01, 3 pairs 0.04 → 0.01, 25 pairs 0.04 → 0.05), so days before and after are not
   directly comparable. The days from 2026-11-21 on were rebuilt with the new rates on 2026-12-02.
+
+**Where the numbers come from.** The questions read the research tables, which a job builds each night, from 00:30 UTC,
+for the day before: a day appears the morning after (UTC). A refresh every 3 hours rebuilds only today's clean tables
+so far (`books`, `trades`, `coverage`) and runs no analyses. So today has no gaps, opportunities or fills yet, and the
+date filters stop at the last day with results. To look at today so far, write SQL on those three tables and run it on
+**"Athena"** with today's date (step 9); its numbers change as the day fills in, and Q9's counts for it come only with
+the nightly job.
 
 **Keeping and sharing a result.** The address in your browser holds the question and its filters, so it reproduces a
 result: copy it to come back later or to share. A table downloads as **"CSV"** or **"Excel"**.
@@ -159,7 +167,7 @@ right the **"SQL that will run"**, with the values you set highlighted, changing
 the filters; the results below.
 
 **Look at.** `rule_status` and `rule_note` (what was read, and any known difference between the venues), `family`,
-`est_resolution` (the expected resolution date, typed by hand; returns are *annualized* to it, turned into a rate per
+`est_resolution` (the expected resolution date, typed by hand; returns are **annualized** to it, turned into a rate per
 year), and `poly_fee_rate`. `still_recorded` only means the pair is still in the pairs file: whether its market had
 any recorded time is Q1's `hours_covered` (step 3).
 
@@ -173,7 +181,7 @@ question's own order. If you change a filter after a run, the table dims and the
 
 **Try it.** The week's dates, then **"Run"**: 57 rows, by family; the first is KXAKSENATE-26NOV03-MPEL
 (`alaska_statewide`, `read-close`). Set *Rule status* to `template-read` and **"Run"** again: 26 rows, the 18
-`oscars` pairs and the 8 `taiwan_mayors` pairs.
+`oscars` pairs and the 8 `taiwan_mayors` pairs. Your numbers will differ for other dates.
 
 **Next.** Before reading any gap, check which days the data can be trusted on.
 
@@ -183,21 +191,21 @@ question's own order. If you change a filter after a run, the table dims and the
 decides which days and pairs to trust before you draw conclusions.
 
 **Open.** Q9 Data quality (under **"Activity and data"**). *From* and *To* are date filters: every question has them,
-and they default to the last seven days with results. A date outside the data range is refused, with a message under
-the filters.
+and they default to the last seven days with results (Q2: the latest day only). A date outside the data range is
+refused, with a message under the filters.
 
 **Look at.** `complete` and `incomplete_reason`; `feed_up_hours` (24 minus the holes); `disconnects` and `restarts`;
 `suspect_pct` (the share of the day's book changes marked suspect) and `suspect_top_pct` (those whose best level is
 marked); `repairs` (books rebuilt after a mismatch or a missed message); `trades` and `untimed_pct` (trades with no
 receive time: on Polymarket, mostly its NO-side trades, which reach us only from its trade history).
 
-**Read it.** Choose ranges of complete days. Q9 is the only question that shows incomplete days; every other question
-leaves them out unless asked, so a range with an incomplete day quietly has fewer days in it. A day with fewer feed
+**Read it.** Choose ranges of complete days. Q9 is the only question that shows incomplete days; Q1 to Q8 leave them
+out unless asked, so a range with an incomplete day quietly has fewer days in it. A day with fewer feed
 hours, many disconnects or a high suspect share is a day whose gaps deserve doubt.
 
 **Try it.** The week: 14 rows, one per day and venue. `complete` is `true` on every row and `feed_up_hours` is 24.00.
 Polymarket's `suspect_pct` is highest on 2026-11-28 (4.4), which was also the busiest day: 9,077 trades on Kalshi and
-8,434 on Polymarket. Polymarket's `untimed_pct` runs from 30.8 to 41.1.
+8,434 on Polymarket. Polymarket's `untimed_pct` runs from 30.8 to 41.1. Your numbers will differ for other dates.
 
 **Next.** With trusted days chosen, look for gaps.
 
@@ -221,11 +229,12 @@ says little alone.
 **Try it (Q1).** The week: 57 rows. The first is KXFRENCHPRES-27-EPHI: `positive_pct` 99.2, `tradable_pct` 98.5,
 `max_gap_c` 3.03, `typical_size` 319. 48 of the 57 rows have a `positive_pct` above 0. Two pairs,
 KXAKSENATE-26NOV03-MPEL and KXGOVAK-26-JKRE, show `hours_covered` 0.00: nothing of them was counted that week, so their
-shares are empty.
+shares are empty. Your numbers will differ for other dates.
 
-**Choosing a pair (Q2).** Q2 needs a pair. Until you choose one, the SQL shows **"‹choose a pair›"** where the pair
-goes, the message under the filters ends in **"a value is required"**, and **"Run"** stays off. Choose a pair that Q1
-shows with counted hours in your dates: a pair with `hours_covered` 0.00, or a market that has closed, answers
+**Choosing a pair (Q2).** Q2 needs a pair, and its dates default to the latest day only. Until you choose a pair, the
+SQL shows **"‹choose a pair›"** where the pair goes, the message under the filters ends in **"a value is required"**,
+and **"Run"** stays off. Choose a pair with counted hours on Q2's day: run Q1 with *From* and *To* both set to that day
+and pick a pair whose `hours_covered` is above 0.00. A pair with none, or whose market has closed since, answers
 **"No rows."**
 
 **Try it (Q2).** *Pair* `KXTAIPEIMAYOR-26NOV28-CWAN` (Taipei's mayoral race, expected to resolve on 2026-11-28),
@@ -233,7 +242,7 @@ shows with counted hours in your dates: a pair with `hours_covered` 0.00, or a m
 is 2026-11-28 08:17, a gap of 4.65¢ with 461 contracts at the best prices, in a minute when Kalshi's best price changed
 70 times and Polymarket's 31. All 30 minutes with a positive gap in either direction fall between 08:10 and 10:51.
 Sort `kalshi_price_changes` descending: the top row is 08:22, with 810 changes. Here the gaps opened while prices were
-moving fast: the kind of pattern Q2 is for.
+moving fast: the kind of pattern Q2 is for. Your numbers will differ for other dates.
 
 **Links that reproduce a result.** The address now ends in
 `#guided/q02_gap_by_minute?pair=KXTAIPEIMAYOR-26NOV28-CWAN&from=2026-11-28&to=2026-11-28`. It holds the question and its
@@ -254,7 +263,7 @@ does the other follow? **Tests:** staleness, one explanation of gaps (Q5's card 
 after (s)* seconds while Polymarket's was not), `poly_stale_pct` (the reverse) and `either_stale_pct` (their sum). The
 rows come sorted by `either_stale_pct`.
 
-**Look at (Q6).** One row per pair and leading venue (`leader`). A *move* is a change of that venue's YES midpoint
+**Look at (Q6).** One row per pair and leading venue (`leader`). A **move** is a change of that venue's YES midpoint
 (halfway between its best bid and its best offer) of at least *Minimum move (¢)*. `followed_1s_pct`, `followed_10s_pct`
 and `followed_60s_pct` are the shares of moves the other venue followed the same way within that time;
 `median_delay_ms` is the typical delay of those followed; `not_followed_60s_pct` is the rest; `known_60s` counts the
@@ -270,9 +279,9 @@ small noise.
 **Try it (Q5).** The week, *Stale after (s)* at its default `60`: 57 rows. The top row, KXNEWTAIPEIMAYOR-26NOV28-SCHO,
 is 69.6% stale, but over only 0.85 gap hours. Sort `gap_hours` descending: KXFRENCHPRES-27-EPHI has 166.59 hours and
 is 4.5% stale; KXOSCARACTO-27-ANT has 154.24 hours and is 13.4% stale, all of it Kalshi's. A share means little
-without the hours under it.
+without the hours under it. Your numbers will differ for other dates.
 
-**Where a question runs.** A question runs in one of two *engines*. **"Your browser"** downloads the data files and
+**Where a question runs.** A question runs in one of two **engines**. **"Your browser"** downloads the data files and
 runs the SQL itself. **"Athena"** is Amazon's query service, which the page uses for heavier work. The line under the
 filters says which, and why. Automatically, a question runs in your browser when its files total up to 50 MB and on
 Athena above that; Q6 and Q8 go to Athena unless you switch, because a browser runs them too slowly or out of memory.
@@ -283,7 +292,7 @@ same numbers.
 KXTIME-26-ZOH with `leader` `kalshi`: 6,322 moves, 98.8% not followed within 60 s. KXLJUBLJANAMAYOR-26NOV15-LMES with
 `leader` `kalshi`: 45.8% followed within 1 s and 88.3% within 60 s, with a median delay of 912 ms. Over all pairs,
 79.6% of Kalshi-led moves and 66.1% of Polymarket-led moves were not followed within 60 s (each row weighted by its
-`known_60s`).
+`known_60s`, in a spreadsheet: step 8). Your numbers will differ for other dates.
 
 **Next.** Gaps that look real must last long enough to trade.
 
@@ -294,8 +303,8 @@ claim 2, they can be traded (Q3's card says both claims).
 
 **Open.** Q3 Opportunities and Q4 Survival (under **"Taker gaps"**).
 
-**Reading an opportunity (Q3).** An *episode* is one run of time in which buying both sides, walking the full books,
-locked in a profit after fees. An *opportunity* groups the episodes of one pair and direction that only a short
+**Reading an opportunity (Q3).** An **episode** is one run of time in which buying both sides, walking the full books,
+locked in a profit after fees. An **opportunity** groups the episodes of one pair and direction that only a short
 recorder gap or midnight split apart; one row is one opportunity. Its numbers are those of its start, what a trader
 acting then would get: `profit` and `size` within the *Capital budget* (default `1k`: at most $1,000 spent),
 `capital_kalshi` and `capital_poly` (the money needed on each venue to take the full books), `duration_s`, `episodes`,
@@ -316,11 +325,12 @@ placing real orders would add time.
 (counted in the CSV download, step 8). Now set *Actionable only* to `yes`: 13 rows, 12 of them on Time Person of the
 Year pairs (`KXTIME-…`) and one on KXFRENCHPRES-27-DLIS. The largest `profit` is KXTIME-26-JAM's, starting at
 2026-11-26 08:29:00: $11.45 on 1,011 contracts, over 2 episodes that lasted 32,835.3 s in all. The 13 profits add up
-to $65.41.
+to $65.41. Your numbers will differ for other dates.
 
 **Try it (Q4).** The week: 49 rows, the pair with the most opportunities first: KXOSCARPIC-27-ODY, 1,894
 opportunities, of which 1.4% were still profitable 1 s later. KXTIME-26-JAM: 504 opportunities, 47.8% after 1 s. Over
-all pairs, 33.9% of the opportunities were still profitable after 1 s (each row weighted by its `known_1s`).
+all pairs, 33.9% of the opportunities were still profitable after 1 s (each row weighted by its `known_1s`, in a
+spreadsheet: step 8). Your numbers will differ for other dates.
 
 **Next.** A profitable opportunity is not yet worth taking: check the return and the rules.
 
@@ -345,12 +355,13 @@ only on `template-read` pairs, or only below the T-bill, weakens it: the first i
 loses to a risk-free alternative. A pair that resolves in 2027 ties capital up for a long time, so even a good profit
 can be a poor return per year.
 
-**Try it.** Q3 for the week with *Minimum profit ($)* `1`: 132 rows. Sort `excess_pct` descending: 28 of them are
-above 0. Of those 28, 13 are `template-read` and so not actionable; of the 15 `read-close` ones, 13 are step 5's
-actionable opportunities, and the other two lasted 0.1 s and 0.4 s, too short for the 1 s test. The empty
-`excess_pct` rows are the Taiwan and Ljubljana pairs around their resolution dates. Then in Q10 read the `rule_note` of
-the `time_poy` family, which carries 12 of the 13: "Rule read on one pair. Both count people pictured with a group
-winner; wording differs slightly." Before treating such a pair as one bet, read both venues' rules yourself.
+**Try it.** Q3 for the week with *Actionable only* back at `no` and *Minimum profit ($)* `1`: 132 rows. Sort
+`excess_pct` descending: 28 are above 0. Of those 28, 13 are `template-read` and so not actionable; of the 15
+`read-close` ones, 13 are step 5's actionable opportunities, and the other two lasted 0.1 s and 0.4 s, too short for
+the 1 s test. The empty `excess_pct` rows are the Taiwan and Ljubljana pairs around their resolution dates. Then in
+Q10 read the `rule_note` of the `time_poy` family, which carries 12 of the 13: "Rule read on one pair. Both count
+people pictured with a group winner; wording differs slightly." Before treating such a pair as one bet, read both
+venues' rules yourself. Your numbers will differ for other dates.
 
 **Next.** A taker needs the gap to be there now; a maker waits for it.
 
@@ -376,34 +387,35 @@ This guide's headline settings are the defaults: `pessimistic` and `1000`.
 
 **Look at (Q7b).** One row per pair and resting venue (`maker_venue`): `fills`, `contracts`, `quoted_edge_c` (the edge
 per contract expected when the order was decided), `realized_edge_c` (what each hedged contract made), `profit`,
-`annualized_pct`, and the *markouts*: the resting venue's mid price 0 s, 1 s, 10 s and 60 s after the fill, minus our
+`annualized_pct`, and the **markouts**: the resting venue's mid price 0 s, 1 s, 10 s and 60 s after the fill, minus our
 price, in cents. A markout that falls from 0 s to 60 s means the price moved against us after we were filled.
 
 **Read it.** Profit with `realized_edge_c` close to `quoted_edge_c` and markouts that hold up, on several pairs,
 supports claim 2 for a maker. A realized edge far below the quoted one, with falling markouts, means being filled just
-before the price moves against you: the maker's main risk. Q6 shows why it happens: a bid resting on the slower venue
-is hit by traders reacting to the faster one.
+before the price moves against you: the maker's main risk. Is the resting venue the slower one, hit by traders who
+react to the faster one? Q6 can show which venue leads on that pair; compare it with `maker_venue`.
 
 **Try it (Q7b).** The week, defaults: 46 rows, by profit. The first, KXTIME-26-ZOH resting on `kalshi`: 252 fills,
 quoted 1.46¢, realized 1.43¢, profit $84.33, markouts 0.46¢ at 0 s and 0.20¢ at 60 s. Near the bottom,
 KXNEWTAIPEIMAYOR-26NOV28-SCHO resting on `kalshi`: 45 fills, quoted 1.15¢, realized −2.38¢, profit −$43.33, markout
-−2.12¢ at 60 s. Added up in a spreadsheet, bids resting on Kalshi made 1,124 fills and $262.15; bids resting on
-Polymarket made 246 fills and −$87.06.
+−2.12¢ at 60 s. Added up in a spreadsheet (step 8), bids resting on Kalshi made 1,124 fills and $262.15; bids resting
+on Polymarket made 246 fills and −$87.06. Your numbers will differ for other dates.
 
 **Try it (Q7a).** The same simulation fill by fill: 1,370 rows for the week. Type `KXNEWTAIPEIMAYOR-26NOV28-SCHO` in
 **"Filter rows…"** above the table: 65 of 1,370 rows, that pair's fills on both venues. (Here `stale` means a fill
-that came while our cancel was still on its way.)
+that came while our cancel was still on its way.) Your numbers will differ for other dates.
 
-**Try it (Q7c).** Vihaan's own maker simulation, run unchanged on our data as a *baseline*: no latency, no cancel
+**Try it (Q7c).** Vihaan's own maker simulation, run unchanged on our data as a **baseline**: no latency, no cancel
 model, the hedge bought at the next book update, and two fill models (`queue`, and the stricter `through`). The week:
 67 rows. The first is KXTIME-26-ZOH, `queue`, `kalshi`: 148 fills, $77.23. KXNEWTAIPEIMAYOR-26NOV28-SCHO, `queue`,
-`kalshi`: 68 fills and $44.50, where the live model lost $43.33. Much of that difference is what delay and adverse
-moves cost; the two simulations also track the queue differently (Q7c's caveats say how).
+`kalshi`: 68 fills and $44.50, where the live model lost $43.33. How much of that gap is the delay? Run Q7b again with
+*Latency (ms)* `250` and compare that pair's row; the two simulations also track the queue differently (Q7c's caveats
+say how). Your numbers will differ for other dates.
 
 **Maker and taker are not measured alike.** Q3's return counts the interest the venues pay and puts no limit on capital
 across opportunities. Q7 caps capital at $1,000 per pair and $10,000 per run, each day, and depends on its two
-settings. So compare each with its own yardstick: Q3 against the T-bill, Q7 against Q7c. Try *Latency (ms)* `250`, or
-*Cancel model* `pro-rata`, to see how much the answer leans on the settings.
+settings. So compare each with its own yardstick: Q3 against the T-bill, Q7 against Q7c. Try *Cancel model*
+`pro-rata` as well, to see how much the answer leans on the settings.
 
 **Next.** Whichever route pays, ask whether one pair carries it.
 
@@ -428,19 +440,21 @@ KXOSCARPIC-27-ODY holds 1,894 of the 4,625 opportunities (41%); its 1.4% pulls t
 without it the share is 56.5%. In Q1, 8 pairs had a positive gap more than half the time, 4 `read-close` and 4
 `template-read`. Q8 for the week (it runs on Athena): 770 rows, one per pair, day and venue. Type `KXTIME-26-ZOH` in
 **"Filter rows…"**: 14 of 770 rows. On 2026-11-24 it had 674 trades and $33,228.76 of volume on Kalshi, 159 trades
-and $7,991.37 on Polymarket, and a `typical_spread_c` of 1.00 on both.
+and $7,991.37 on Polymarket, and a `typical_spread_c` of 1.00 on both (the **spread**: the best YES offer minus the
+best YES bid, in cents). Your numbers will differ for other dates.
 
 **Next.** To ask what the library doesn't, go to SQL mode.
 
 ### Step 9. Going beyond the library
 
-Every question is SQL with blanks for its filters, so you can start from one and change it. Nothing on the page can
-change or delete data.
+**Question.** Whatever the library doesn't ask, in your own SQL or in plain English. **Tests:** the claim or
+explanation you name before you start (step 10). Every question is SQL with blanks for its filters, so you can start
+from one and change it; nothing on the page can change or delete data.
 
-**From a question.** In Guided mode, **"Open in SQL mode"** puts the question's filled SQL in the editor and sets SQL
-mode's data range to the question's dates (Q6 and Q8 keep Athena). **"Copy"** copies the SQL.
+**Open.** In Guided mode, **"Open in SQL mode"** puts the question's filled SQL in the editor and sets SQL mode's data
+range to the question's dates (Q6 and Q8 keep Athena); **"Copy"** copies the SQL. Or press the **"SQL"** tab.
 
-**SQL mode.** On the left, the tables panel: **"Search tables and columns…"**; **"Start from a question"**, a list
+**Look at.** On the left, the tables panel: **"Search tables and columns…"**; **"Start from a question"**, a list
 (**"Choose a question…"**) that loads a question's SQL with its default filters; the **"Building blocks"**
 (**"Date filter"**, **"Read-close pairs only"**, **"Pair names"**, **"Per-minute buckets"**, **"Share of time"**); and
 **"Tables · click a name to insert it"**, each table with its description and size a day, the four big ones tagged
@@ -450,14 +464,20 @@ autocomplete; **"Undo"** brings back the text from before any insert. Under it, 
 that only one engine can run, a division without `nullif`. Then **"Run"**, the engine buttons (Auto, which says what
 it would pick, **"Browser"** and **"Athena"**) and the data range, **"From"** and **"To"**.
 
-**The data range.** It decides what the browser reads, and the page says so beside it:
+The data range decides what the browser reads, and the page says so beside it:
 **"In your browser the large tables are read for these days only; Athena runs your SQL as written, so add a date filter."**
 The large tables are `pair_quotes`, `trades`, `coverage` and `books`; the small ones are always read whole. The range
 starts at the last seven days with data.
 
+**Read it.** Whether you wrote the SQL or the assistant did (below), "runs" is not "right". Read the checks first.
+Then check which tables it reads and their date conditions; what it assumes about suspect rows, incomplete days, rule
+status and direction; that a join to `pairs` (one row per pair per day) does not repeat rows (**"Pair names"** shows a
+safe way); and what each share is a share of. Compare its numbers with a library question over the same days.
+
 **Try it.** Open Q1 for the week in Guided mode, press **"Open in SQL mode"**, then **"Run"**: the same 57 rows. Now
 set the data range's **"To"** to `2026-11-26` without changing the SQL: the checks warn that a date of the SQL is
 **"outside the data range"**, and add **"your browser reads only those days; widen the data range or run on Athena."**
+Your numbers will differ for other dates.
 
 **The assistant.** Above the editor, **"Ask in plain English"**: type a question in words and press **"Ask"**. Claude,
 an AI model, writes SQL and a short explanation for the engine you chose. The page checks that the SQL compiles where
@@ -468,16 +488,13 @@ data range, putting it in the editor widens the range to cover them, and says so
 explanation. From Guided mode, **"Ask in plain English"** opens the box with the open question's SQL as its context.
 
 **Asking well.** Name the dates, the pairs or family, the measure and the direction; say "per pair" or "in total"; say
-whether suspect rows and incomplete days count; point to a library question ("like Q1, but per family").
-
-**Reviewing the SQL.** "Compiles" is not "right". Check which tables it reads and their date conditions; what it
-assumed about suspect rows, incomplete days, rule status and direction; that a join to `pairs` (one row per pair per
-day) does not repeat rows (**"Pair names"** shows a safe way); and what each share is a share of. Then compare its
-numbers with a library question over the same days.
+whether suspect rows and incomplete days count; point to a library question ("like Q1, but per family"). "Compiles" is
+not "right": read its SQL as above.
 
 **Try it (assistant).** Ask: "Which pairs had a tradable gap for more than an hour in total between 2026-11-24 and
 2026-11-30?" Q1 for that week implies 42 pairs (`hours_covered` × `tradable_pct` ÷ 100 above 1). If the answer
-differs, find out why: one direction instead of either, suspect rows included, another meaning of "tradable".
+differs, find out why: one direction instead of either, suspect rows included, another meaning of "tradable". Your
+numbers will differ for other dates.
 
 **Limits and cost.** The assistant has a budget of $50 a calendar month for everyone together; at the cap the box says
 **"The assistant's monthly budget"** is used up, and Guided and SQL modes keep working. At most 5 questions a minute and
@@ -485,26 +502,47 @@ differs, find out why: one direction instead of either, suspect rows included, a
 **"Cancel"** stops waiting, but the question still finishes and counts. Beside each answer's buttons, a line names
 **"Claude on Bedrock"**, the time it took and the month's spend so far.
 
+**Next.** Plan a question of your own.
+
 ### Step 10. Starter projects
 
-[RESEARCH_QUESTIONS.md §7](RESEARCH_QUESTIONS.md#7-additional-points-to-explore) lists five points the library does
-not answer yet. Each is a project:
+**Question.** What the library does not answer yet: the five points of
+[RESEARCH_QUESTIONS.md §7](RESEARCH_QUESTIONS.md#7-additional-points-to-explore), each a project. **Tests:** as the
+table says.
 
-| Project | Start from | Tables |
-|---|---|---|
-| How gaps close: which venue's move closes a gap? | Q2 for a busy pair, then Q6 | `pair_quotes` (`changed_venue` on the row where the gap ends) |
-| Gaps by topic: do politics, awards and rankings differ? | Q1 with *Family*, or Q1's CSV totalled by `family` | `pair_quotes`, `pairs` |
-| Gaps as resolution nears: do they shrink? Needs weeks of data | Q1 one week at a time; the Taiwan mayors' resolution date was 2026-11-28 | `pair_quotes`, `pairs` (`est_resolution`) |
-| Before and after Polymarket's fee change | Q1 for 2026-11-16 to 2026-11-20 and for 2026-11-21 on, as Q1's card suggests | `pair_quotes`, `pairs` (fee rates) |
-| Around big trades: what do both books do in the seconds after a large trade? | Q8 for the busiest days | `trades`, `pair_quotes`, `books` for depth |
+**Open.** The "Start from" column; **"Start from a question"** in SQL mode loads any of them.
 
-The fee-change comparison mixes the fee change with everything else that changed between those days: the news, the
-markets still open, the number of days. Say so in any finding.
+| Project | Tests | Start from | Tables |
+|---|---|---|---|
+| How gaps close: which venue's move closes a gap? | staleness | Q2 for a busy pair, then Q6 | `pair_quotes` (`changed_venue` on the row where the gap ends) |
+| Gaps by topic: do politics, awards and rankings differ? | how far a finding reaches | Q1 with *Family*, or Q1's CSV totalled by `family` | `pair_quotes`, `pairs` |
+| Gaps as resolution nears: do they shrink? Needs weeks of data | claim 2 (the return) | Q1 one week at a time; the Taiwan mayors' resolution date was 2026-11-28 | `pair_quotes`, `pairs` (`est_resolution`) |
+| Before and after Polymarket's fee change | claim 1 | Q1 for 2026-11-16 to 2026-11-20 and for 2026-11-21 on, as Q1's card suggests | `pair_quotes`, `pairs` (fee rates) |
+| Around big trades: what do both books do in the seconds after a large trade? | staleness, claim 2 | Q8 for the busiest days | `trades`, `pair_quotes`, `books` for depth |
 
-**Planning a new question.** Before you run anything, write down: the claim or explanation it tests; what one row of
-the answer is; which table holds that (the tables panel); the closest library question (start from it with
-**"Start from a question"**); a small date range to try first; and what result would support or weaken the claim. Then
-check the answer against a library question, or the other engine.
+**Look at.** Before you run anything, write down: the claim or explanation it tests; what one row of the answer is;
+which table holds that (the tables panel); the closest library question; a small date range to try first; and what
+result would support or weaken the claim.
+
+**Read it.** As in steps 1 to 8, against what you wrote down; then check it against a library question or the other
+engine. The fee-change comparison mixes the fee change with everything else that changed between those days (the
+news, the markets still open, the number of days): say so in any finding.
+
+**Try it (gaps by topic).** Q1 for the week with *Family* `time_poy`: 10 rows, the top one KXTIME-26-JAM at a
+`positive_pct` of 15.6; with `oscars`: 18 rows, the top one KXOSCARACTO-27-ANT at 91.9. To see every family at once,
+set *Family* back to `all`, press **"Open in SQL mode"**, and make a first change: replace the last `SELECT` (from
+`SELECT a.pair_id` to the end) with the lines below. **"Run"**: 9 rows, one per family, whose `n_pairs` add up to 57.
+Your numbers will differ for other dates.
+
+```sql
+SELECT p.family, count(*) AS n_pairs,
+       CAST(round(100.0 * sum(a.positive_ms) / nullif(sum(a.t_ms), 0), 1) AS DECIMAL(18, 1)) AS positive_pct
+FROM agg a LEFT JOIN p ON p.pair_id = a.pair_id
+GROUP BY p.family
+ORDER BY positive_pct DESC NULLS LAST
+```
+
+**Next.** Section 4, before you share anything.
 
 ## 4. Reading results honestly
 
@@ -594,24 +632,23 @@ this repository is public. Send:
 - **Family:** a pair's topic group, such as `oscars`, `french_president` or `time_poy`.
 - **Fill:** a simulated maker order being filled: `touch` (a trade at our price, after the queue ahead of us) or
   `through` (a trade past our price).
-- **Gap after fees:** $1 minus the two best offers minus both taker fees, in cents per contract; *positive* means above
+- **Gap after fees:** $1 minus the two best offers minus both taker fees, in cents per contract; positive means above
   zero or the minimum you set.
 - **Hedge:** buying the other side on the other venue, so that one of the two contracts pays $1 whatever happens.
-- **Incomplete day:** a day whose results were built from incomplete inputs (Q9's `complete` false); left out unless
-  included.
+- **Incomplete day:** results built from incomplete inputs (Q9's `complete` false); Q1 to Q8 leave it out by default.
 - **Latency** (Q7a, Q7b): the simulated maker's round trip, in ms.
 - **Maker, taker:** a maker rests a bid and waits to be filled; a taker buys from the posted offers at once.
 - **Markout** (Q7): the resting venue's mid price some seconds after a fill, minus our price; falling means the price
   moved against us.
 - **Move, follow** (Q6): a change of a venue's YES midpoint of at least the minimum; the other venue's first move the
   same way after it.
-- **Opportunity:** the episodes of one pair and direction split only by a short recorder gap or midnight; one row of
-  Q3.
+- **Opportunity:** episodes of one pair and direction split only by a short recorder gap or midnight; a row of Q3.
 - **Pair:** one Kalshi market matched by hand to one Polymarket market.
 - **Read-close, template-read:** rules read on the pair (or a same-event sibling) and judged close; rules read on one
   pair of the family and assumed alike.
 - **Resting venue:** where the simulated maker's bid waits (`maker_venue`).
 - **Return per year:** profit over capital, scaled to a year until the expected resolution date.
+- **Spread** (Q8): the best YES offer minus the best YES bid on one venue, in cents.
 - **Stale quote** (Q5): a best price older than the chosen number of seconds while the other venue's is fresh.
 - **Suspect row:** a book row whose best level may be wrong; left out unless included.
 - **T-bill:** the 3-month US Treasury bill yield, the hurdle a return must beat; `excess_pct` is the return above it.
@@ -645,15 +682,12 @@ The tables panel in SQL mode has every column and its description.
   gap after fees both ways. Q1, Q2, Q5, Q6, Q8.
 - `episodes` (small): one row per taker episode per day, priced through the full books, with budgets, returns, profit
   at each delay and `actionable`. Q3, Q4.
-- `maker_fills_live` (small): one row per fill of the live maker simulation, for each cancel model and latency. Q7a,
-  Q7b.
+- `maker_fills_live` (small): one row per fill of the live maker simulation, per cancel model and latency. Q7a, Q7b.
 - `maker_fills_baseline` (small): one row per fill of Vihaan's maker simulation, for each fill model. Q7c.
 - `pairs` (small): one row per pair per day: questions, family, rule status and note, fee rates, minimum order,
   resolution date, T-bill yield. Q10, and most others for names.
 - `daily_quality` (small): one row per day and venue: suspect rows, repairs, disconnects, holes, trades, `complete`.
-  Q9, and every question's incomplete-day filter.
+  Q9, and the incomplete-day filter of Q1 to Q8.
 - `trades` (large): one row per trade on either venue, in YES terms. Q8.
-- `coverage` (large): one row per recorder event (connections, resyncs, book mismatches, restarts): how to tell missing
-  data from no change. Q9.
-- `books` (large): one row per order-book change, the top 25 levels: the raw record, for detailed work. No question
-  reads it.
+- `coverage` (large): one row per recorder event (connections, resyncs, book mismatches, restarts): where holes are. Q9.
+- `books` (large): one row per order-book change, the top 25 levels: the raw record. No question reads it.
