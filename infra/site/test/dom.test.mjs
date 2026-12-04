@@ -16,13 +16,13 @@ function fakeDoc() {
   };
 }
 
-test("el: properties are properties, role and aria-* are attributes, children go in as given (text stays text)", () => {
+test("el: properties are properties, role, aria-* and data-* are attributes, children go in as given (text stays text)", () => {
   const doc = fakeDoc();
   const child = el(doc, "b", {}, "bold");
-  const e = el(doc, "div", { className: "x", hidden: true, role: "status", "aria-label": "Box" }, "a <b>not html</b>", child);
+  const e = el(doc, "div", { className: "x", hidden: true, role: "status", "aria-label": "Box", "data-check": "run" }, "a <b>not html</b>", child);
   assert.equal(e.tag, "div");
   assert.deepEqual([e.className, e.hidden], ["x", true]);
-  assert.deepEqual(e.attrs, { role: "status", "aria-label": "Box" });
+  assert.deepEqual(e.attrs, { role: "status", "aria-label": "Box", "data-check": "run" });
   assert.deepEqual(e.children, ["a <b>not html</b>", child]);
   assert.deepEqual(child.children, ["bold"]);
 });

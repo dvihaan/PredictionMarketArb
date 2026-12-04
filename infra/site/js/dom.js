@@ -1,11 +1,12 @@
 // Small helpers the modes share to build their screens. Text only: nothing here turns text into HTML.
 
 /** An element of `doc` with these properties and children (text or elements); text goes in as text. `role` and `aria-*` are
- *  attributes, the rest are properties (className, textContent, hidden, ...). */
+ *  attributes (so are `data-*`, the hooks of the headless page check, research/page_check.py), the rest are properties (className,
+ *  textContent, hidden, ...). */
 export function el(doc, tag, props = {}, ...children) {
   const e = doc.createElement(tag);
   for (const [name, value] of Object.entries(props)) {
-    if (name === "role" || name.startsWith("aria-")) e.setAttribute(name, value);
+    if (name === "role" || name.startsWith("aria-") || name.startsWith("data-")) e.setAttribute(name, value);
     else e[name] = value;
   }
   e.append(...children);

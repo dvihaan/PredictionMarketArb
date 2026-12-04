@@ -139,7 +139,7 @@ export async function mountSqlMode(root, ctx) {
   const host = el(doc, "div", { className: "sqleditor" });
   const undo = el(doc, "button", { type: "button", title: "Undo the last change to the SQL" }, "Undo");
   const copy = el(doc, "button", { type: "button" }, "Copy");
-  const run = el(doc, "button", { type: "submit", className: "primary", title: "Run (Ctrl+Enter)" }, "Run");
+  const run = el(doc, "button", { type: "submit", className: "primary", title: "Run (Ctrl+Enter)", "data-check": "run" }, "Run");
   const cancel = el(doc, "button", { type: "button", hidden: true }, "Cancel");
   const segment = el(doc, "span", { className: "seg", role: "group" });
   segment.setAttribute("aria-label", "Engine");
@@ -165,8 +165,8 @@ export async function mountSqlMode(root, ctx) {
   const box = el(doc, "div", { className: "box sqlbox" },
     el(doc, "div", { className: "row" }, el(doc, "b", {}, "SQL"), el(doc, "span", { className: "grow" }), undo, copy),
     host, slots.below, form);
-  const status = el(doc, "p", { className: "muted gstatus", role: "status" });
-  const results = el(doc, "div", { className: "gresults" });
+  const status = el(doc, "p", { className: "muted gstatus", role: "status", "data-check": "status" });
+  const results = el(doc, "div", { className: "gresults", "data-check": "results" });
   root.querySelector("#rail").replaceChildren(slots.left);
   root.querySelector("#main").replaceChildren(slots.above, box, status, results);
 

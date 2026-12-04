@@ -417,7 +417,7 @@ function mountQuestion(doc, main, ctx, parsed) {
     el(doc, "div", {}, model.asks, " ",
        el(doc, "span", { className: "muted" }, why.button, " · ", caveats.button, ` · One row = ${model.row}`)),
     why.body, caveats.body);
-  const notice = parsed.dropped.length === 0 ? [] : [el(doc, "p", { className: "notice", role: "status" },
+  const notice = parsed.dropped.length === 0 ? [] : [el(doc, "p", { className: "notice", role: "status", "data-check": "notice" },
     `Some of what this address asked for could not be used, so the defaults are shown: ${parsed.dropped.join("; ")}.`)];
 
   // The filters
@@ -431,29 +431,29 @@ function mountQuestion(doc, main, ctx, parsed) {
     });
     return [el(doc, "label", { htmlFor: control.id }, spec.label), control];
   });
-  const run = el(doc, "button", { type: "submit", className: "primary" }, "Run");
+  const run = el(doc, "button", { type: "submit", className: "primary", "data-check": "run" }, "Run");
   const reset = el(doc, "button", { type: "button" }, "Reset");
   const cancel = el(doc, "button", { type: "button", hidden: true }, "Cancel");
   const problem = el(doc, "p", { className: "bad", role: "alert" });
   const dot = el(doc, "span", { className: "dot" });
   const engineLabel = el(doc, "span");
-  const engineSwitch = el(doc, "button", { type: "button", className: "linkbtn" });
+  const engineSwitch = el(doc, "button", { type: "button", className: "linkbtn", "data-check": "engine-switch" });   // data-to: the engine it switches to
   const engineAuto = el(doc, "button", { type: "button", className: "linkbtn", hidden: true });
   const engine = el(doc, "div", { className: "engine muted" }, dot, engineLabel, " ", engineSwitch, engineAuto);
   const form = el(doc, "form", { className: "box gfilters" }, el(doc, "div", { className: "fields" }, ...fields),
                   el(doc, "div", { className: "row" }, run, reset, cancel), problem, engine);
 
   // The SQL
-  const sqlBox = el(doc, "pre", { className: "sql", tabIndex: 0 });
+  const sqlBox = el(doc, "pre", { className: "sql", tabIndex: 0, "data-check": "sql" });
   sqlBox.setAttribute("aria-label", "SQL that will run");
   const copy = el(doc, "button", { type: "button" }, "Copy");
-  const toSql = el(doc, "button", { type: "button" }, "Open in SQL mode");
+  const toSql = el(doc, "button", { type: "button", "data-check": "open-sql" }, "Open in SQL mode");
   const sqlSection = el(doc, "div", { className: "box gsql" },
     el(doc, "div", { className: "row" }, el(doc, "b", {}, "SQL that will run"), el(doc, "span", { className: "grow" }), copy, toSql), sqlBox);
 
   // The run
-  const status = el(doc, "p", { className: "muted gstatus", role: "status" });
-  const results = el(doc, "div", { className: "gresults" });
+  const status = el(doc, "p", { className: "muted gstatus", role: "status", "data-check": "status" });
+  const results = el(doc, "div", { className: "gresults", "data-check": "results" });
   main.replaceChildren(...notice, head, el(doc, "div", { className: "gcols" }, form, sqlSection), status, results);
 
   const setStatus = (text, bad = false) => {
@@ -500,6 +500,7 @@ function mountQuestion(doc, main, ctx, parsed) {
     const info = engineText(choice, entry);
     engineLabel.textContent = info.text;
     engineSwitch.textContent = info.switchText;
+    engineSwitch.setAttribute("data-to", info.switchTo);
     engineSwitch.hidden = false;
     engineSwitch.onclick = () => {                         // the engine is not a filter: a result already on screen stays good
       forced = info.switchTo;

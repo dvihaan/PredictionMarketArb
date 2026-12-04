@@ -304,6 +304,7 @@ export function renderResults(container, result, { onSort, onFilter, debounceMs 
   const tbody = el(doc, "tbody");
   const more = el(doc, "div", { className: "results-more" });
   const moreButton = el(doc, "button", {}, "Show more");
+  moreButton.setAttribute("data-check", "more");                       // the hook of the headless page check
   const wrap = el(doc, "div", { className: "tablewrap" }, el(doc, "table", {}, el(doc, "thead", {}, el(doc, "tr", {}, ...heads)), tbody));
 
   const rowEl = (row) => el(doc, "tr", {}, ...cellsOf(row, types).map((text, j) =>
