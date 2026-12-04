@@ -33,6 +33,16 @@ test("the tabs are the two modes, the side panel starts hidden, and the dark col
   assert.match(html, /--accent: #2b62d9/);
 });
 
+test("the header, shown in both modes, links to the researcher guide on GitHub in a new tab, with no inline handler", () => {
+  const header = html.match(/<header>([\s\S]*?)<\/header>/)[1];                    // the header is outside #main, so both modes show it
+  const link = header.match(/<a\b[^>]*>\s*Researcher guide\s*<\/a>/);
+  assert.ok(link, "the header has no 'Researcher guide' link");
+  assert.match(link[0], /\bhref="https:\/\/github\.com\/dvihaan\/PredictionMarketArb\/blob\/main\/docs\/RESEARCH_GUIDE\.md"/);
+  assert.match(link[0], /\btarget="_blank"/);
+  assert.match(link[0], /\brel="noopener"/);
+  assert.doesNotMatch(link[0], /\bon[a-z]+=/i);
+});
+
 // ---- reading the data index ----------------------------------------------------------------------------------------------
 // app.js starts the page only where there is a document, so it can be imported here for the parts that take `fetch`.
 

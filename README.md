@@ -1,3 +1,5 @@
+**Doing research?** Start with the [researcher guide](docs/RESEARCH_GUIDE.md).
+
 # PredictionMarketArb
 
 Records the public order books and trades of matched Kalshi and Polymarket markets, and measures whether
