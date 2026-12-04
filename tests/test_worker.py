@@ -181,6 +181,10 @@ class WorkerCase(unittest.TestCase):
     def no_ask_items(self):
         return not [k for k in self.table.items if k.startswith("ask#")]
 
+    def releases(self):
+        """How many releases went through: transactions that deleted an ask# item (common.release)."""
+        return len([t for t in self.table.transactions if "Delete" in t])
+
 
 # ----------------------------------------------------------------------------------------------- build_request
 
@@ -412,8 +416,7 @@ class HandlerTest(WorkerCase):
     def test_done(self):
         id = self.ask(editor_sql="SELECT 1")
         self.bedrock.hook = lambda: setattr(self, "t", self.t + 4.2)  # Bedrock takes 4.2 s
-        with mock.patch.object(self.table, "delete_item", wraps=self.table.delete_item) as deletes:
-            self.run_worker(id)
+        self.run_worker(id)
         record = self.record(id)
         self.assertEqual(record["state"], "done")
         self.assertEqual(record["answer"], {"sql": SQL, "explanation": "Counts the rows.", "engine": "both"})
@@ -426,7 +429,7 @@ class HandlerTest(WorkerCase):
         # the reservation (the most it could cost) is replaced by what it cost: charged once, released once
         self.assertEqual(self.month(), {"committed_micros": 29400, "spent_micros": 29400, "inflight": 0})
         self.assertTrue(self.no_ask_items())
-        self.assertEqual(deletes.call_count, 1)
+        self.assertEqual(self.releases(), 1)  # one transaction: the ask# item deleted with the month's update
         # the record was written over the version read as pending, before the release
         self.assertEqual(self.s3.if_match, [None, self.pending_etag])
         # the Bedrock call: Opus' profile, the answer tool offered with auto choice, the question in the messages
@@ -577,15 +580,14 @@ class HandlerTest(WorkerCase):
     def test_the_api_gave_up_during_the_call_the_worker_writes_nothing_and_charges_directly(self):
         id = self.ask()
         self.bedrock.hook = lambda: query_api.expire(self.api, id, self.now + timedelta(minutes=7))
-        with mock.patch.object(self.table, "delete_item", wraps=self.table.delete_item) as deletes:
-            logs = self.run_worker(id, logs="WARNING")
+        logs = self.run_worker(id, logs="WARNING")
         record = self.record(id)
         self.assertEqual((record["state"], record["error"], record["answer"], record["cost_usd"]),
                          ("error", "The assistant did not answer in time", None, None))  # the API's record stands
         self.assertEqual(len(self.s3.puts), 2)  # the ask's and the API's; the worker wrote nothing
         # the API released with nothing charged; the worker's real cost is added to the month directly
         self.assertEqual(self.month(), {"committed_micros": 29400, "spent_micros": 29400, "inflight": 0})
-        self.assertEqual(deletes.call_count, 1)  # the API's release only: nothing released twice
+        self.assertEqual(self.releases(), 1)  # the API's release only: nothing released twice
         self.assertTrue(any(id in line and "no longer pending" in line for line in logs), logs)
 
     def test_the_api_released_but_has_not_written_its_error_yet(self):
@@ -718,6 +720,28 @@ class HandlerTest(WorkerCase):
         self.run_worker(self.ask())
         self.assertEqual([k for k in reads if k.startswith("library/")], library_reads)  # none again
         self.assertEqual(len(self.bedrock.calls), 2)
+
+    def test_a_warm_container_reads_the_library_again_after_5_minutes(self):
+        """`update.sh site` publishes a new library: a container that has one already picks it up within 5 minutes."""
+        self.assertEqual(assistant_worker.LIBRARY_TTL_SECONDS, 300)
+        reads = []
+        real_get = self.s3.get_object
+        self.s3.get_object = lambda **kw: reads.append(kw["Key"]) or real_get(**kw)
+        index_reads = lambda: reads.count("library/index.json")  # noqa: E731
+        self.run_worker(self.ask())
+        self.assertEqual(index_reads(), 1)
+        changed = QUERY_FILES["q01_gap_overview.sql"].replace("SELECT", "SELECT /* changed */", 1)
+        self.s3.objects["library/q01_gap_overview.sql"] = changed.encode()   # only a query's SQL: index.json unchanged
+        self.t += assistant_worker.LIBRARY_TTL_SECONDS - 1
+        self.run_worker(self.ask())
+        self.assertEqual(index_reads(), 1)                                   # still the copy it has
+        self.assertNotIn("/* changed */", system_text(self.bedrock.calls[-1]))
+        self.t += 1
+        self.run_worker(self.ask())
+        self.assertEqual(index_reads(), 2)                                   # 5 minutes: read again
+        self.assertIn("/* changed */", system_text(self.bedrock.calls[-1]))
+        self.run_worker(self.ask())
+        self.assertEqual(index_reads(), 2)                                   # and kept for the next 5
 
     def test_the_library_is_read_from_the_data_bucket(self):
         buckets = []

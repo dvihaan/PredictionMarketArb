@@ -11,7 +11,9 @@ the question's most expensive cost in the spend table, written a "pending" recor
                                             the token limit is an error: CUT_OFF; the call is still charged)
 
 The library the prompt is made from is the site's published copy in the same bucket: library/index.json,
-library/<file>.sql, library/tables.json and library/lint_rules.json, read once per container.
+library/<file>.sql, library/tables.json and library/lint_rules.json, kept by a container for LIBRARY_TTL_SECONDS (5
+minutes) and then read again, so a warm container picks up `update.sh site` within 5 minutes. (Not keyed on
+index.json's ETag: a change to a query's SQL alone leaves index.json as it was.)
 
 Money, in the order that keeps the record and the spend agreeing (common.release's rules):
   - the record leaves "pending" only through a conditional put over the version just read;
@@ -56,6 +58,7 @@ BEDROCK_READ_TIMEOUT = 270      # Converse waits for the whole answer, so this i
                                 # (thinking counts toward MAX_OUTPUT_TOKENS, and on a slow day a full answer takes
                                 # well over two minutes)
 CHARS_PER_TOKEN = 3             # the most characters one input token is assumed to hold: sizes the reservation
+LIBRARY_TTL_SECONDS = 300       # how long a container keeps the library it read before reading it again
 TOOL_NAME = "answer"
 ANSWER_ENGINES = ("both", "duckdb", "athena")
 PROFILE_ENV = {"opus-5-5": "OPUS_PROFILE_ARN", "sonnet-5-5": "SONNET_PROFILE_ARN"}
@@ -69,7 +72,7 @@ UNEXPECTED = "The assistant failed unexpectedly; try again"
 ARN = re.compile(r"arn:aws[\w-]*:[^\s,;\"']+")
 
 _clients = None   # real clients, made once per container
-_library = None   # (library, tables, rules), read once per container
+_library = None   # (library, tables, rules, read_at): read_at is _clock() when the read began
 
 
 # ----------------------------------------------------------------------------------------------- the prompt
@@ -266,18 +269,20 @@ def usage_of(response):
 # ----------------------------------------------------------------------------------------------- the library
 
 def load_library(s3):
-    """(library, tables, rules) from the site's published copy in the data bucket, read once per container: library
-    is [{"id", "file", "text"}, ...] in index order, tables and rules are tables.json and lint_rules.json."""
+    """(library, tables, rules) from the site's published copy in the data bucket: library is [{"id", "file",
+    "text"}, ...] in index order, tables and rules are tables.json and lint_rules.json. A container keeps what it read
+    for LIBRARY_TTL_SECONDS (by its monotonic clock, from when the read began), then reads it again."""
     global _library
-    if _library is None:
+    if _library is None or _clock() - _library[3] >= LIBRARY_TTL_SECONDS:
         bucket = os.environ["BUCKET"]
+        read_at = _clock()
 
         def read(name):
             return s3.get_object(Bucket=bucket, Key="library/" + name)["Body"].read().decode("utf-8")
         library = [{"id": entry["id"], "file": entry["file"], "text": read(entry["file"])}
                    for entry in json.loads(read("index.json"))["queries"]]
-        _library = (library, json.loads(read("tables.json")), json.loads(read("lint_rules.json")))
-    return _library
+        _library = (library, json.loads(read("tables.json")), json.loads(read("lint_rules.json")), read_at)
+    return _library[:3]
 
 
 # ----------------------------------------------------------------------------------------------- clients

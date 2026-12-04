@@ -143,12 +143,24 @@ class Missing:
 
 
 class FakeTable:
-    """A boto3 DynamoDB Table over a dict, evaluating the expression subset the API uses."""
+    """A boto3 DynamoDB Table over a dict, evaluating the expression subset the API uses. Its `meta.client` has
+    transact_write_items (TransactWriteItems as the client of a boto3 resource takes it: plain Python values): every
+    item's condition is checked first, and then either all the writes happen or, when one condition fails, none, and a
+    TransactionCanceledException carries each item's reason in CancellationReasons, as DynamoDB sends them.
+    `transactions` lists each transaction asked for (the kinds of its items, in order); `conflicts` is how many of the
+    next transactions are cancelled for a TransactionConflict (another transaction on the same items)."""
+
+    name = "spend"
 
     def __init__(self):
         self.items = {}
         self.updates = []
         self.page_size = 1000  # items read per scan page, before the filter
+        self.transactions = []
+        self.conflicts = 0
+        # through the table at each call, so a test can patch the table's transact_write_items
+        self.meta = types.SimpleNamespace(client=types.SimpleNamespace(
+            transact_write_items=lambda **kw: self.transact_write_items(**kw)))
 
     @staticmethod
     def _check(expression, names, values):
@@ -187,9 +199,12 @@ class FakeTable:
         return bool(eval(python, {"__builtins__": {}},
                          {"item": item, "values": values or {}, "attr": lambda n: item.get(n, Missing())}))
 
-    def _guard(self, pk, condition, names, values):
+    def _holds(self, pk, condition, names, values):
         self._check(condition, names, values)
-        if not self._condition(condition, self.items.get(pk, {}), names or {}, values or {}):
+        return self._condition(condition, self.items.get(pk, {}), names or {}, values or {})
+
+    def _guard(self, pk, condition, names, values):
+        if not self._holds(pk, condition, names, values):
             raise client_error("ConditionalCheckFailedException", "UpdateItem")
 
     def get_item(self, Key, ConsistentRead=False):
@@ -202,12 +217,58 @@ class FakeTable:
                     kw.get("ExpressionAttributeValues"))
         self.items[Item["pk"]] = dict(Item)
 
+    def transact_write_items(self, TransactItems, **kw):
+        kinds = []
+        for entry in TransactItems:
+            [(kind, body)] = entry.items()
+            if kind not in ("Put", "Update", "Delete", "ConditionCheck") or body.get("TableName") != self.name:
+                raise client_error("ValidationException", "TransactWriteItems")
+            kinds.append((kind, body["Item"]["pk"] if kind == "Put" else body["Key"]["pk"], body))
+        self.transactions.append([kind for kind, _, _ in kinds])
+        if len({pk for _, pk, _ in kinds}) != len(kinds):  # DynamoDB refuses two actions on one item
+            raise client_error("ValidationException", "TransactWriteItems")
+        if self.conflicts:
+            self.conflicts -= 1
+            reasons = [{"Code": "TransactionConflict", "Message": "Transaction is ongoing for the item"}
+                       for _ in kinds]
+        else:
+            reasons = [{"Code": "None"} if self._holds(pk, body.get("ConditionExpression"),
+                                                       body.get("ExpressionAttributeNames"),
+                                                       body.get("ExpressionAttributeValues"))
+                       else {"Code": "ConditionalCheckFailed", "Message": "The conditional request failed"}
+                       for _, pk, body in kinds]
+        if any(r["Code"] != "None" for r in reasons):
+            raise ClientError({"Error": {"Code": "TransactionCanceledException",
+                                         "Message": "Transaction cancelled, please refer cancellation reasons for "
+                                                    "specific reasons [%s]" % ", ".join(r["Code"] for r in reasons)},
+                               "CancellationReasons": reasons}, "TransactWriteItems")
+        before = {pk: dict(item) for pk, item in self.items.items()}
+        try:
+            for kind, pk, body in kinds:
+                names, values = body.get("ExpressionAttributeNames"), body.get("ExpressionAttributeValues")
+                if kind == "Put":
+                    self._check(None, None, body["Item"])
+                    self.items[pk] = dict(body["Item"])
+                elif kind == "Update":
+                    self._update(pk, body["UpdateExpression"], names, values)
+                elif kind == "Delete":
+                    self.items.pop(pk, None)
+        except Exception:
+            self.items = before  # all or nothing
+            raise
+        return {}
+
     def update_item(self, Key, UpdateExpression, ConditionExpression=None, ExpressionAttributeNames=None,
                     ExpressionAttributeValues=None, **kw):
         self._check(UpdateExpression, ExpressionAttributeNames, ExpressionAttributeValues)
         self._guard(Key["pk"], ConditionExpression, ExpressionAttributeNames, ExpressionAttributeValues)
+        self._update(Key["pk"], UpdateExpression, ExpressionAttributeNames, ExpressionAttributeValues)
+        return {}
+
+    def _update(self, pk, UpdateExpression, ExpressionAttributeNames, ExpressionAttributeValues):
+        self._check(UpdateExpression, ExpressionAttributeNames, ExpressionAttributeValues)
         names, values = ExpressionAttributeNames or {}, ExpressionAttributeValues or {}
-        item = self.items.setdefault(Key["pk"], {"pk": Key["pk"]})
+        item = self.items.setdefault(pk, {"pk": pk})
         for verb, body in re.findall(r"\b(ADD|SET)\b(.*?)(?=\b(?:ADD|SET)\b|$)", UpdateExpression):
             for part in body.split(","):
                 if verb == "ADD":
@@ -217,8 +278,7 @@ class FakeTable:
                 else:
                     name, value = (p.strip() for p in part.split("="))
                     item[names.get(name, name)] = values[value]
-        self.updates.append((Key["pk"], UpdateExpression))
-        return {}
+        self.updates.append((pk, UpdateExpression))
 
     def scan(self, FilterExpression=None, ExpressionAttributeNames=None, ExpressionAttributeValues=None,
              ExclusiveStartKey=None, **kw):
@@ -392,6 +452,35 @@ class QueryTest(ApiCase):
                 self.assertEqual((code, body), (400, {"error": TOO_MANY_STATEMENTS}), sql)
         self.assertEqual(self.athena.started, [])
 
+    def test_query_accepts_leading_comments_before_the_keyword(self):
+        for sql in ("-- what this does\nSELECT 1", "/* a note */ WITH t AS (SELECT 1) SELECT * FROM t",
+                    "  \n-- one\n-- two\r\n/* three\n   lines */\n\tselect 2", "/**/SHOW TABLES", "--\nDESCRIBE pairs",
+                    "/* -- inside */ EXPLAIN SELECT 1", "-- x\nSELECT 3;"):
+            for code, body in (self.call("GET", "/api/query", {"sql": sql}),
+                               self.call("POST", "/api/query", body={"sql": sql})):
+                self.assertEqual((code, body), (200, {"id": QID}), sql)
+        # the SQL goes to Athena as written (but for the final ;), comments and all
+        self.assertEqual(self.athena.started[0]["QueryString"], "-- what this does\nSELECT 1")
+        self.assertEqual(self.athena.started[-1]["QueryString"], "-- x\nSELECT 3")
+
+    def test_query_still_refuses_what_hides_behind_a_comment(self):
+        for sql in ("-- a comment\nSELECT 1; SELECT 2", "-- looks harmless\nINSERT INTO pairs SELECT * FROM pairs",
+                    "/* SELECT */ DROP TABLE x", "/* unclosed SELECT 1", "-- SELECT 1", "SELECT 1; -- done\n",
+                    "-- note; with a semicolon\nSELECT 1", "SELECT 1 /* ; */ FROM t", "/* x */ CREATE TABLE y AS SELECT 1",
+                    "--\n--\n", "/* */"):
+            for code, body in (self.call("GET", "/api/query", {"sql": sql}),
+                               self.call("POST", "/api/query", body={"sql": sql})):
+                self.assertEqual((code, body), (400, {"error": TOO_MANY_STATEMENTS}), sql)
+        self.assertEqual(self.athena.started, [])
+
+    def test_a_text_of_many_comments_is_judged_quickly(self):
+        import time
+        started = time.monotonic()
+        for sql in ("/* */ " * 4000 + "DROP TABLE x", "-- x\n" * 4000 + "DROP TABLE x", "/*" * 8000):
+            self.assertIsNone(query_api.READ_ONLY.match(sql))
+        self.assertTrue(query_api.READ_ONLY.match("/* */ " * 4000 + "SELECT 1"))
+        self.assertLess(time.monotonic() - started, 2)  # linear: no backtracking into the comments
+
     def test_query_limits_concurrent_queries(self):
         self.athena.running_states = ["RUNNING", "QUEUED"]
         for code, body in (self.call("GET", "/api/query", {"sql": "SELECT 1"}),
@@ -408,11 +497,33 @@ class QueryTest(ApiCase):
     def test_status_results_and_cancel_are_unchanged(self):
         code, body = self.call("GET", "/api/status", {"id": QID})
         self.assertEqual((code, body), (200, {"state": "SUCCEEDED", "error": None, "scanned_bytes": 123, "ms": 456,
-                                              "csv": f"/athena-results/{QID}.csv"}))
+                                              "csv": f"/athena-results/{QID}.csv",
+                                              "output": f"/athena-results/{QID}.csv"}))
         self.assertEqual(self.call("GET", "/api/results", {"id": QID}),
                          (200, {"columns": ["n"], "rows": [["7"]], "truncated": False}))
         self.assertEqual(self.call("GET", "/api/cancel", {"id": QID}), (200, {"cancelled": QID}))
         self.assertEqual(self.athena.stopped, [QID])
+
+    def test_status_names_the_file_athena_wrote(self):
+        """A SELECT's result is a CSV; SHOW and DESCRIBE are written as tab-separated text (.txt). Only the file name of
+        Athena's OutputLocation is passed on: the location names the bucket."""
+        def status(location):
+            execution = {"WorkGroup": "wg", "Status": {"State": "SUCCEEDED"}, "Statistics": {}}
+            if location is not None:
+                execution["ResultConfiguration"] = {"OutputLocation": location}
+            self.athena.get_query_execution = lambda QueryExecutionId: {"QueryExecution": execution}
+            code, body = self.call("GET", "/api/status", {"id": QID})
+            self.assertEqual(code, 200)
+            self.assertNotIn("bucket-under-test", json.dumps(body))
+            return body["csv"], body["output"]
+        csv, txt = f"/athena-results/{QID}.csv", f"/athena-results/{QID}.txt"
+        self.assertEqual(status(f"s3://bucket-under-test/athena-results/{QID}.csv"), (csv, csv))
+        self.assertEqual(status(f"s3://bucket-under-test/athena-results/{QID}.txt"), (None, txt))
+        self.assertEqual(status(None), (csv, csv))                          # not named yet: the CSV's path
+        for odd in (f"s3://bucket-under-test/elsewhere/{QID}.csv", f"s3://bucket-under-test/athena-results/{QID}.json",
+                    "s3://bucket-under-test/athena-results/22222222-2222-3333-4444-555555555555.csv",
+                    f"s3://bucket-under-test/athena-results/x/{QID}.csv"):
+            self.assertEqual(status(odd), (None, None), odd)                # not this query's file: no path at all
 
     def test_ids_are_checked_and_unknown_endpoints_are_404(self):
         for id in ("../etc", "", "11111111-2222-3333-4444-55555555555G"):
@@ -477,6 +588,48 @@ class AskTest(ApiCase):
         self.assertEqual(query_api.ASK_ITEM_TTL, timedelta(days=40))
         self.assertEqual(self.table.items[f"ask#{id}"]["ttl"], int((T0 + timedelta(days=40)).timestamp()))
         self.assertEqual(self.table.items[f"ask#{id}"]["asked_ms"], int(T0.timestamp() * 1000))  # for the sweep
+        # the month's reservation and the ask# item are one transaction: both are written or neither is
+        self.assertEqual(self.table.transactions, [["Update", "Put"]])
+
+    def test_a_reservation_cancelled_by_a_conflict_with_another_transaction_is_tried_again(self):
+        self.table.conflicts = 2  # two asks at once: DynamoDB cancels one transaction on the month while the other runs
+        with mock.patch.object(common.time, "sleep") as pauses:
+            code, body = self.ask()
+        self.assertEqual(code, 200)
+        self.assertEqual(len(self.table.transactions), 3)
+        self.assertEqual(len(pauses.call_args_list), 2)
+        self.assertEqual((self.month()["committed_micros"], self.month()["inflight"]), (540000, 1))
+        self.assertIn(f"ask#{body['id']}", self.table.items)
+
+    def test_a_reservation_whose_transaction_fails_reserves_nothing(self):
+        failure = client_error("InternalServerError", "TransactWriteItems")
+        for _ in range(2):
+            with mock.patch.object(self.table, "transact_write_items", side_effect=failure), \
+                    self.assertLogs(level="ERROR"):
+                self.assertEqual(self.ask()[0], 500)
+        self.assertEqual(self.month(), {})  # the minute's count only: no reservation, no place taken, no ask# item
+        self.assertFalse([k for k in self.table.items if k.startswith("ask#")])
+        self.assertEqual((self.lam.calls, self.s3.objects), ([], {}))
+        self.assertEqual(self.ask()[0], 200)  # not locked out at "2 in flight"
+        self.assertEqual((self.month()["committed_micros"], self.month()["inflight"]), (540000, 1))
+
+    def test_a_reservation_written_but_reported_failed_is_swept_like_any_other(self):
+        # the transaction went through and the answer was lost: the place is taken, but its ask# item says so
+        real = self.table.transact_write_items
+
+        def lost(**kw):
+            real(**kw)
+            raise client_error("InternalServerError", "TransactWriteItems")
+        with mock.patch.object(self.table, "transact_write_items", side_effect=lost), self.assertLogs(level="ERROR"):
+            self.assertEqual(self.ask()[0], 500)
+        [leaked] = [k for k in self.table.items if k.startswith("ask#")]
+        self.assertEqual((self.month()["committed_micros"], self.month()["inflight"]), (540000, 1))
+        self.assertEqual(self.ask()[0], 200)
+        self.assertEqual(self.ask()[0], 429)  # two places taken
+        self.now += timedelta(minutes=7)
+        self.assertEqual(self.ask()[0], 200)  # the sweep found both by their ask# items and gave them back
+        self.assertNotIn(leaked, self.table.items)
+        self.assertEqual((self.month()["committed_micros"], self.month()["inflight"]), (540000, 1))
 
     def test_a_retry_keeps_the_previous_id_and_error(self):
         first = self.ask()[1]["id"]
@@ -597,17 +750,30 @@ class AskTest(ApiCase):
         self.assertEqual((self.month()["committed_micros"], self.month()["inflight"]), (0, 0))
         self.assertEqual(self.lam.calls, [])
 
-    def test_failure_to_write_the_ask_item_gives_the_month_its_reservation_back(self):
-        # release() finds no ask# item to delete, so the cleanup must reverse the month's reservation itself
-        for _ in range(2):
-            with mock.patch.object(self.table, "put_item",
-                                   side_effect=client_error("InternalServerError", "PutItem")), \
-                    self.assertLogs(level="ERROR"):
-                self.assertEqual(self.ask()[0], 500)
-            self.assertEqual((self.month()["committed_micros"], self.month()["inflight"]), (0, 0))
-        self.assertEqual(self.lam.calls, [])
-        self.assertEqual(self.ask()[0], 200)  # not locked out at "2 in flight"
-        self.assertEqual((self.month()["committed_micros"], self.month()["inflight"]), (540000, 1))
+    def test_a_worker_that_released_before_the_start_was_reported_failed_is_not_given_back_twice(self):
+        # the invoke call failed on our side after the event was queued: the worker ran, wrote its record and
+        # released with its cost before the failure reached the API. The API's cleanup must not reverse the month
+        # again (that would take its place and reservation away a second time, letting 3 questions in flight).
+        answer = {"sql": "SELECT 1", "explanation": "One.", "engine": "both"}
+
+        def invoke(**kw):
+            id = json.loads(kw["Payload"])["id"]
+            done = {**self.record(id), "state": "done", "answer": answer, "cost_usd": 0.0412}
+            self.s3.objects[common.record_key(id)] = json.dumps(done).encode()
+            self.assertTrue(common.release(self.table, id, 41_200, self.now))     # the worker: record, then release
+            raise RuntimeError("the invoke call timed out")
+        self.lam.invoke = invoke
+        with self.assertLogs(level="ERROR"):
+            self.assertEqual(self.ask()[0], 500)
+        self.assertEqual((self.month()["committed_micros"], self.month()["spent_micros"], self.month()["inflight"]),
+                         (41_200, 41_200, 0))                                        # charged once, released once
+        [raw] = self.s3.objects.values()
+        self.assertEqual(json.loads(raw)["state"], "done")                          # the worker's record stands
+        self.assertEqual([t for t in self.table.transactions if "Delete" in t], [["Delete", "Update"]])
+        del self.lam.invoke                                                          # the next starts work
+        self.assertEqual(self.ask()[0], 200)
+        self.assertEqual(self.ask()[0], 200)
+        self.assertEqual(self.ask()[0], 429)                                         # still two places, not three
 
     def test_the_could_not_be_started_error_is_written_only_over_the_pending_record(self):
         versions = []
@@ -785,13 +951,70 @@ class ReleaseTest(unittest.TestCase):
     def test_unknown_id_changes_nothing(self):
         table = FakeTable()
         self.assertFalse(common.release(table, "20261203-" + "b" * 32, 5, T0))
-        self.assertEqual(table.items, {})
+        self.assertEqual((table.items, table.transactions), ({}, []))
 
-    def test_other_errors_are_not_swallowed(self):
+    def test_the_delete_and_the_months_update_are_one_transaction(self):
         table, id = self.table_with_ask()
-        table.delete_item = mock.Mock(side_effect=client_error("ProvisionedThroughputExceededException", "DeleteItem"))
+        self.assertTrue(common.release(table, id, 41_200, T0))
+        self.assertEqual(table.transactions, [["Delete", "Update"]])
+
+    def test_a_release_that_fails_changes_nothing(self):
+        table, id = self.table_with_ask()
+        before = {pk: dict(item) for pk, item in table.items.items()}
+        table.transact_write_items = mock.Mock(side_effect=client_error("ProvisionedThroughputExceededException",
+                                                                        "TransactWriteItems"))
         with self.assertRaises(ClientError):
             common.release(table, id, 0, T0)
+        self.assertEqual(table.items, before)  # neither the ask# item gone nor the month changed: it can be tried again
+
+    def test_a_release_that_loses_between_its_read_and_its_delete_does_nothing(self):
+        table, id = self.table_with_ask()
+        real_get, raced = table.get_item, []
+
+        def get_item(**kw):
+            item = real_get(**kw)
+            if not raced:  # another caller releases right after our read
+                raced.append(1)
+                self.assertTrue(common.release(table, id, 0, T0))
+            return item
+        table.get_item = get_item
+        self.assertFalse(common.release(table, id, 41_200, T0))
+        self.assertEqual(table.items["month#2026-12"],
+                         {"pk": "month#2026-12", "committed_micros": 1_000_000, "spent_micros": 1_000_000,
+                          "inflight": 0})  # released once, by the other caller, with nothing charged
+
+    def test_a_conflict_with_another_transaction_is_tried_again_a_few_times(self):
+        table, id = self.table_with_ask()
+        table.conflicts = common.TRANSACTION_TRIES - 1
+        with mock.patch.object(common.time, "sleep"):
+            self.assertTrue(common.release(table, id, 0, T0))
+        self.assertEqual(len(table.transactions), common.TRANSACTION_TRIES)
+        table, id = self.table_with_ask()
+        table.conflicts = common.TRANSACTION_TRIES
+        with mock.patch.object(common.time, "sleep"), self.assertRaises(ClientError) as raised:
+            common.release(table, id, 0, T0)
+        self.assertEqual(raised.exception.response["Error"]["Code"], "TransactionCanceledException")
+        self.assertIn(f"ask#{id}", table.items)  # nothing written
+
+    def test_the_fake_transaction_is_all_or_nothing(self):
+        """The DynamoDB fake, as the tests above rely on it: a failed condition cancels every item, with a reason each."""
+        table, id = self.table_with_ask()
+        before = {pk: dict(item) for pk, item in table.items.items()}
+        with self.assertRaises(ClientError) as raised:
+            table.meta.client.transact_write_items(TransactItems=[
+                {"Update": {"TableName": "spend", "Key": {"pk": "month#2026-12"},
+                            "UpdateExpression": "ADD inflight :one", "ExpressionAttributeValues": {":one": 1}}},
+                {"Delete": {"TableName": "spend", "Key": {"pk": "ask#nothing"},
+                            "ConditionExpression": "attribute_exists(pk)"}}])
+        self.assertEqual(raised.exception.response["Error"]["Code"], "TransactionCanceledException")
+        self.assertEqual([r["Code"] for r in raised.exception.response["CancellationReasons"]],
+                         ["None", "ConditionalCheckFailed"])
+        self.assertEqual(table.items, before)
+        with self.assertRaises(ClientError):  # two actions on one item are refused, as DynamoDB refuses them
+            table.meta.client.transact_write_items(TransactItems=[
+                {"Delete": {"TableName": "spend", "Key": {"pk": f"ask#{id}"}}},
+                {"Put": {"TableName": "spend", "Item": {"pk": f"ask#{id}"}}}])
+        self.assertEqual(table.items, before)
 
 
 # ----------------------------------------------------------------------------------------------- answer

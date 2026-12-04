@@ -20,9 +20,14 @@ The spend table (DynamoDB, key "pk", amounts in millionths of a dollar):
     minute#YYYY-MM-DDTHH:MM  asks, ttl
     ask#<id>                 max_micros (the reservation), asked_ms (epoch ms; the API's sweep of questions nobody
                              polled), ttl; exists until released
+The month's reservation and the ask#<id> item are written together, and taken away together, in one DynamoDB
+transaction (query_api.reserve, release below): an ask# item exists exactly while its reservation is counted in the
+month, so a failure or a killed function between two writes can no longer leave the month holding a place that no
+ask# item (and so no sweep) can give back.
 """
 import json
 import re
+import time
 import uuid
 
 from botocore.exceptions import ClientError
@@ -31,6 +36,8 @@ MAX_INPUT_TOKENS = 60000
 MAX_OUTPUT_TOKENS = 12000  # the model's thinking counts toward it: an answer took 2,000 to 3,700 tokens in all
 LOST_WRITE = ("PreconditionFailed", "ConditionalRequestConflict")
 QUESTION_ID = re.compile(r"[0-9]{8}-[0-9a-f]{32}")  # what new_id makes
+TRANSACTION_TRIES = 3      # a transaction that collides with another one on the same items is tried this many times
+CONFLICT_PAUSE_SECONDS = 0.05
 
 # USD per million tokens (AWS Pricing API, 2026-12-03, global inference profiles)
 PRICES = {
@@ -77,6 +84,32 @@ def conditional_check_failed(error):
     return error.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException"
 
 
+def transact(table, items):
+    """Write `items` to the spend table as one DynamoDB transaction: all of them or none. Each item is {"Put" |
+    "Update" | "Delete": {...}} as TransactWriteItems takes it, without the TableName (the table's is used); values
+    are plain Python ones (`table` is a boto3 Table, whose client converts them, or a fake with the same parts).
+    Returns None when written. When DynamoDB cancelled the transaction because a condition did not hold, returns the
+    reason code of each item, in order ("ConditionalCheckFailed" for one whose condition failed, "None" for the
+    others): nothing was written. A collision with another transaction on the same items ("TransactionConflict") is
+    tried again, TRANSACTION_TRIES times in all; any other failure is raised.
+    The actions are authorised one by one (dynamodb:PutItem, UpdateItem, DeleteItem on the table): there is no IAM
+    action for the transaction itself."""
+    request = [{kind: {"TableName": table.name, **body}} for item in items for kind, body in item.items()]
+    for attempt in range(1, TRANSACTION_TRIES + 1):
+        try:
+            table.meta.client.transact_write_items(TransactItems=request)
+            return None
+        except ClientError as e:
+            if e.response.get("Error", {}).get("Code") != "TransactionCanceledException":
+                raise
+            codes = [reason.get("Code") or "None" for reason in e.response.get("CancellationReasons", [])]
+            if "ConditionalCheckFailed" in codes:
+                return codes
+            if "TransactionConflict" not in codes or attempt == TRANSACTION_TRIES:
+                raise
+        time.sleep(CONFLICT_PAUSE_SECONDS * attempt)
+
+
 def read_record(s3, bucket, id):
     """(record, etag) of a question's record in the data bucket; (None, None) if there is none."""
     try:
@@ -114,6 +147,9 @@ def release(table, id, actual_micros, now=None):
     spent_micros and takes the question out of inflight. The month is the one in the id, whenever this runs;
     `now` is accepted so callers pass their clock, and does not decide anything.
     `table` is a boto3 DynamoDB Table (or a fake with the same methods).
+    The reservation is read first (a consistent read of ask#<id>), then the delete of ask#<id> (on condition that it
+    is still there with that reservation) and the month's update are one transaction: both happen or neither, so a
+    failure between them cannot leave the month holding the question's place and reservation.
 
     Order, so that two callers never leave a record and the spend disagreeing:
       - a caller that has the result (the worker, done or error) writes the record FIRST (a conditional put, over
@@ -126,22 +162,21 @@ def release(table, id, actual_micros, now=None):
         cost and leaves the record pending; nothing else would ever finish it).
       - False means another caller already released: the money is settled, so release is not repeated and nothing
         is charged again; a record that is no longer pending is never overwritten (re-read it).
-    False also comes back for an id that never had an ask# item; the API reverses the month itself in that case
-    (query_api.ask, when writing the ask# item failed).
+    False also comes back for an id that never had an ask# item (its reservation was never made: query_api.ask
+    writes the two together), so there is nothing to give back.
     """
-    try:
-        old = table.delete_item(Key={"pk": ask_pk(id)}, ConditionExpression="attribute_exists(pk)",
-                                ReturnValues="ALL_OLD")["Attributes"]
-    except ClientError as e:
-        if conditional_check_failed(e):
-            return False
-        raise
+    item = table.get_item(Key={"pk": ask_pk(id)}, ConsistentRead=True).get("Item")
+    if item is None:
+        return False
+    reserved = int(item["max_micros"])
     actual = int(actual_micros or 0)
-    table.update_item(
-        Key={"pk": month_pk(f"{id[:4]}-{id[4:6]}")},
-        UpdateExpression="ADD committed_micros :delta, spent_micros :actual, inflight :minus_one",
-        ExpressionAttributeValues={":delta": actual - int(old["max_micros"]), ":actual": actual, ":minus_one": -1})
-    return True
+    failed = transact(table, [
+        {"Delete": {"Key": {"pk": ask_pk(id)}, "ConditionExpression": "attribute_exists(pk) AND max_micros = :max",
+                    "ExpressionAttributeValues": {":max": reserved}}},
+        {"Update": {"Key": {"pk": month_pk(f"{id[:4]}-{id[4:6]}")},
+                    "UpdateExpression": "ADD committed_micros :delta, spent_micros :actual, inflight :minus_one",
+                    "ExpressionAttributeValues": {":delta": actual - reserved, ":actual": actual, ":minus_one": -1}}}])
+    return failed is None  # cancelled: another caller released between the read and the delete
 
 
 def charge(table, id, actual_micros):

@@ -3,10 +3,14 @@
 Athena (read-only):
   GET  /api/query?sql=...   start a query            -> {"id"}
   POST /api/query           same, body {"sql"}       -> {"id"}
-  GET  /api/status?id=...   state, scanned bytes     -> {"state", "error", "scanned_bytes", "ms", "csv"}
+  GET  /api/status?id=...   state, scanned bytes     -> {"state", "error", "scanned_bytes", "ms", "csv", "output"}
   GET  /api/results?id=...  first rows (max 1000)    -> {"columns", "rows", "truncated"}
   GET  /api/cancel?id=...   stop a running query
-  The full result is a CSV under /athena-results/<id>.csv on the same address.
+  The full result is the file Athena wrote, on the same address: "output" is its path. For a SELECT (and WITH) that is
+  a CSV, /athena-results/<id>.csv, also given as "csv"; SHOW and DESCRIBE results are written as tab-separated text,
+  /athena-results/<id>.txt, and "csv" is then null. Before Athena names its file (a query not finished yet) both are
+  the CSV's path.
+  The statement may start with whitespace and -- or /* */ comments; then it must be one of the five above.
 
 Assistant (plain-English questions; the worker function writes the answer):
   POST /api/ask             body {"question", "engine", "editor_sql", "retry_of", "error"}
@@ -30,8 +34,12 @@ from botocore.exceptions import ClientError
 
 import common
 
-READ_ONLY = re.compile(r"^\s*(select|with|show|describe|explain)\b", re.I)
+# The first keyword, after any whitespace and -- or /* */ comments. The repetition is possessive (*+, Python 3.11 and
+# later; the functions run on 3.12): once the comments are passed it never backtracks into them, so a text of many
+# comments costs linear time, not exponential.
+READ_ONLY = re.compile(r"(?:\s+|--[^\n]*|/\*.*?\*/)*+(select|with|show|describe|explain)\b", re.I | re.S)
 ATHENA_ID = re.compile(r"[0-9a-f-]{36}")
+RESULT_FILE = re.compile(r"s3://[^/]+/athena-results/(?P<name>(?P<id>[0-9a-f-]{36})\.(?:csv|txt))")
 QUESTION_ID = common.QUESTION_ID
 ENGINES = ("both", "browser", "athena")
 MAX_QUESTION, MAX_EDITOR_SQL, MAX_ERROR = 2000, 20000, 2000
@@ -106,6 +114,18 @@ def start_query(athena, sql):
     return reply(200, {"id": qid})
 
 
+def result_path(qid, execution):
+    """The page's path of the file Athena wrote the result of `qid` to: /athena-results/<id>.csv for a SELECT,
+    /athena-results/<id>.txt for SHOW and DESCRIBE (Athena writes those as tab-separated text). From the execution's
+    OutputLocation, of which only the file name is kept (the location names the bucket); the CSV's path while Athena
+    has not named one; None for a location that is not this query's file under athena-results/."""
+    location = (execution.get("ResultConfiguration") or {}).get("OutputLocation")
+    if not location:
+        return f"/athena-results/{qid}.csv"
+    m = RESULT_FILE.fullmatch(location)
+    return f"/athena-results/{m['name']}" if m and m["id"] == qid else None
+
+
 def athena_endpoint(athena, path, q):
     workgroup = os.environ["WORKGROUP"]
     qid = q.get("id", "")
@@ -116,10 +136,12 @@ def athena_endpoint(athena, path, q):
         if e.get("WorkGroup") != workgroup:
             return reply(404, {"error": "unknown query"})
         st, stats = e["Status"], e.get("Statistics", {})
+        output = result_path(qid, e)
         return reply(200, {"state": st["State"], "error": st.get("StateChangeReason"),
                            "scanned_bytes": stats.get("DataScannedInBytes"),
                            "ms": stats.get("TotalExecutionTimeInMillis"),
-                           "csv": f"/athena-results/{qid}.csv"})
+                           "csv": output if output and output.endswith(".csv") else None,
+                           "output": output})
     if path.endswith("/results"):
         r = athena.get_query_results(QueryExecutionId=qid, MaxResults=1000)
         rows = [[c.get("VarCharValue") for c in row["Data"]] for row in r["ResultSet"]["Rows"]]
@@ -181,20 +203,23 @@ def over_budget(table, now, cap):
                        "cap_usd": cap, "month_spent_usd": month_spent_usd(table, now)})
 
 
-def reserve(table, month, max_micros, limit):
-    """Add one question's reservation to the month's committed total and take one of the in-flight places.
-    False if the month is at its cap (committed above `limit`) or MAX_IN_FLIGHT questions are in flight."""
-    try:
-        table.update_item(
-            Key={"pk": month}, UpdateExpression="ADD committed_micros :max, inflight :one",
-            ConditionExpression="(attribute_not_exists(committed_micros) OR committed_micros <= :limit)"
-                                " AND (attribute_not_exists(inflight) OR inflight < :in_flight)",
-            ExpressionAttributeValues={":max": max_micros, ":one": 1, ":limit": limit, ":in_flight": MAX_IN_FLIGHT})
-    except ClientError as e:
-        if not common.conditional_check_failed(e):
-            raise
+def reserve(table, month, max_micros, limit, id, now):
+    """Add one question's reservation to the month's committed total, take one of the in-flight places and write the
+    question's ask#<id> item, in one transaction (common.transact): all three or nothing. False, with nothing
+    written, if the month is at its cap (committed above `limit`) or MAX_IN_FLIGHT questions are in flight."""
+    failed = common.transact(table, [
+        {"Update": {"Key": {"pk": month}, "UpdateExpression": "ADD committed_micros :max, inflight :one",
+                    "ConditionExpression": "(attribute_not_exists(committed_micros) OR committed_micros <= :limit)"
+                                           " AND (attribute_not_exists(inflight) OR inflight < :in_flight)",
+                    "ExpressionAttributeValues": {":max": max_micros, ":one": 1, ":limit": limit,
+                                                  ":in_flight": MAX_IN_FLIGHT}}},
+        {"Put": {"Item": {"pk": common.ask_pk(id), "max_micros": max_micros, "asked_ms": int(now.timestamp() * 1000),
+                          "ttl": int((now + ASK_ITEM_TTL).timestamp())}}}])
+    if failed is None:
+        return True
+    if failed[0] == "ConditionalCheckFailed":  # the month's condition: the cap or the in-flight places
         return False
-    return True
+    raise RuntimeError(f"the reservation of {id} was cancelled for an unexpected reason: {failed}")
 
 
 def expire(clients, id, now):
@@ -263,35 +288,31 @@ def ask(clients, data):
         return reply(429, {"error": f"Too many questions in a minute ({ASKS_PER_MINUTE}); wait a little and try again."})
 
     month = common.month_pk(f"{now:%Y-%m}")
-    if not reserve(table, month, max_micros, limit):
+    id = common.new_id(now)
+    if not reserve(table, month, max_micros, limit, id, now):
         # Questions nobody polled keep their place and reservation (answer's timeout needs a poll): give back
         # the ones older than 6 minutes, then try once more.
         sweep(clients, now)
-        if not reserve(table, month, max_micros, limit):
+        if not reserve(table, month, max_micros, limit, id, now):
             item = table.get_item(Key={"pk": month}, ConsistentRead=True).get("Item", {})
             if int(item.get("committed_micros", 0)) > limit:
                 return over_budget(table, now, cap)
             return reply(429, {"error": f"{MAX_IN_FLIGHT} questions are already being answered; "
                                         "wait for one to finish."})
 
-    id = common.new_id(now)
+    # Reserved, with the ask# item: from here on the reservation is given back only by common.release, exactly once.
     record = {"id": id, "state": "pending", "created": now.strftime(TIME_FORMAT), **fields, "model": model,
               "answer": None, "error": None, "usage": None, "cost_usd": None, "ms": None}
     try:
-        table.put_item(Item={"pk": common.ask_pk(id), "max_micros": max_micros,
-                             "asked_ms": int(now.timestamp() * 1000),
-                             "ttl": int((now + ASK_ITEM_TTL).timestamp())})
         put_record(clients["s3"], record)
         clients["lambda_"].invoke(FunctionName=os.environ["WORKER_FUNCTION"], InvocationType="Event",
                                   Payload=json.dumps({"id": id}).encode())
     except Exception:
         logging.exception("could not start the assistant for %s", id)
         try:
-            if not common.release(table, id, 0, now):
-                # no ask# item was written, so release had nothing to delete: give the reservation back here
-                table.update_item(
-                    Key={"pk": month}, UpdateExpression="ADD committed_micros :minus_max, inflight :minus_one",
-                    ExpressionAttributeValues={":minus_max": -max_micros, ":minus_one": -1})
+            # False: the worker started after all (an invoke reported failed after the event was queued) and has
+            # released already, with its cost: the money is settled, and nothing is given back a second time.
+            common.release(table, id, 0, now)
             # the worker may have started after all (an invoke that timed out): only a record still pending is replaced
             current, etag = common.read_record(clients["s3"], os.environ["BUCKET"], id)
             if current is not None and current["state"] == "pending":
