@@ -117,7 +117,8 @@ an authorization error, check this notice first.
 
 **Running locally:** leave the private key at `~/.kalshi/kalshi_private.pem`
 (`C:\Users\<you>\.kalshi\kalshi_private.pem` on Windows) and give the recorder the Key ID.
-The exact flags or environment variables will be documented in the README when the recorder is built.
+Run it with both: `python -m recorder.main --kalshi-key-file ~/.kalshi/kalshi_private.pem --kalshi-key-id <key id>`
+(without `--kalshi-key-file` it reads both values from SSM, as on AWS; `--region` picks the region).
 
 **On AWS:** store both values as encrypted SecureString parameters in SSM Parameter Store, which is free.
 Run this from the folder containing the key, with AWS CLI credentials for the project account:
