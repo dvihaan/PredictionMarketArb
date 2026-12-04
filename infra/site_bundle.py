@@ -31,8 +31,12 @@ FOLDERS = ("js", "vendor")               # copied whole, when present
 PAGE_KEYS = ("short", "group", "tests")
 
 
+ENGINE_NOTES = ("athena",)               # the notes the page knows (js/engines.js chooseEngine)
+
+
 def _engine_notes(path, ids):
-    """The {id: note} of engine_notes.json ({} without the file); a ValueError for an id that is not a query."""
+    """The {id: note} of engine_notes.json ({} without the file); a ValueError for an id that is not a query or a
+    note the page does not know (a typo such as "Athena" would silently send the query back to the browser)."""
     if not os.path.isfile(path):
         return {}
     with open(path, encoding="utf-8") as f:
@@ -40,6 +44,10 @@ def _engine_notes(path, ids):
     unknown = sorted(set(notes) - set(ids))
     if unknown:
         raise ValueError("engine_notes.json names no such query: %s" % ", ".join(unknown))
+    bad = sorted(id for id, note in notes.items() if note not in ENGINE_NOTES)
+    if bad:
+        raise ValueError("engine_notes.json: the note of %s must be one of %s" % (
+            ", ".join("%s (%r)" % (id, notes[id]) for id in bad), ", ".join(repr(n) for n in ENGINE_NOTES)))
     return notes
 
 

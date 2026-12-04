@@ -205,6 +205,16 @@ class FakeRootTest(unittest.TestCase):
             self.build()
         self.assertIn("q05_nothing", str(ctx.exception))
 
+    def test_an_engine_note_the_page_does_not_know_fails(self):
+        # the page sends a query to Athena only for exactly "athena": a typo would silently put it back in the browser
+        for note in ('"Athena"', '"athena "', '"browser"', '""', "null", "1"):
+            with self.subTest(note):
+                write(self.root, "research/site_data/engine_notes.json", '{"q02_second": %s}' % note)
+                with self.assertRaises(ValueError) as ctx:
+                    self.build()
+                self.assertIn("q02_second", str(ctx.exception))
+                self.assertIn("'athena'", str(ctx.exception))
+
     def test_a_query_without_the_page_keys_fails(self):
         write(self.root, "research/queries/q03_third.sql",
               (QUERY % {"n": 3, "title": "Third", "short": "Third"}).replace("-- group: Quotes\n", ""))
