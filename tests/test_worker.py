@@ -731,7 +731,8 @@ class HandlerTest(WorkerCase):
 
 class TimeoutsTest(unittest.TestCase):
     """The limits nest: the Bedrock call fits inside the worker's deadline, which is under the function's Timeout in
-    infra/stack.yaml. (Whether the page and the API outwait the function: test_api.py and assistant.test.mjs.)"""
+    infra/stack.yaml. (That the API outwaits the function is pinned in test_api.py; assistant.test.mjs pins only the
+    page's own ANSWER_TIMEOUT_MS of 330_000.)"""
 
     def test_the_call_fits_inside_the_deadline_which_is_under_the_functions_timeout(self):
         connect, read = assistant_worker.BEDROCK_CONNECT_TIMEOUT, assistant_worker.BEDROCK_READ_TIMEOUT
@@ -740,10 +741,11 @@ class TimeoutsTest(unittest.TestCase):
         self.assertLess(deadline, function_timeout)
         # the margin the deadline leaves of the function's clock is the one the lambda-context backstop keeps back
         self.assertEqual(function_timeout - deadline, assistant_worker.FUNCTION_MARGIN_SECONDS)
-        # connect + read fits inside the deadline with room to spare: the record and the library are read before the
-        # call, and the call is refused unless its whole connect + read still fits in what is left of the deadline
-        self.assertGreaterEqual(deadline - (connect + read), 5)
-        self.assertEqual((read, deadline), (280, 290))
+        # connect + read fits inside the deadline with room to spare: the record and the library's S3 reads (and, on a
+        # cold start, the imports and clients, which the lambda context counts) come before the call, and the call is
+        # refused unless its whole connect + read still fits in what is left of the deadline
+        self.assertGreaterEqual(deadline - (connect + read), 15)
+        self.assertEqual((read, deadline), (270, 290))
 
 
 class ClientsTest(unittest.TestCase):
