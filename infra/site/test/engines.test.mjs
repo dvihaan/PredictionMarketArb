@@ -564,6 +564,24 @@ test("onlyReads: SELECT, WITH, FROM, SHOW, DESCRIBE, EXPLAIN and SUMMARIZE only,
   }
 });
 
+test("onlyReads: EXPLAIN ANALYZE runs what it explains, so it is not a read; a -- comment ends at \\r as in DuckDB", () => {
+  for (const sql of ["EXPLAIN ANALYZE SELECT 1", "explain analyze CREATE TABLE t AS SELECT 1", "EXPLAIN\nANALYZE SELECT 1",
+                     "EXPLAIN /* c */ ANALYSE SELECT 1", "SELECT 1; EXPLAIN ANALYZE SELECT 2", "-- x\rDROP VIEW pairs",
+                     "-- x\r\nDROP VIEW pairs /*\nSELECT 1 */", "SELECT 1; -- x\rDROP VIEW pairs"]) {
+    assert.equal(onlyReads(sql), false, JSON.stringify(sql));
+  }
+  for (const sql of ["EXPLAIN SELECT 1", "EXPLAIN analyzed_table", "-- x\rSELECT 1", "-- a\r\nSELECT 1"]) assert.equal(onlyReads(sql), true, JSON.stringify(sql));
+});
+
+test("Browser: after EXPLAIN ANALYZE the views are made again before the next query", async () => {
+  const { browser, queries } = fakeBrowser();
+  await browser.runWith(MANIFEST, ["pairs"], "2026-11-20", "2026-11-21", "SELECT 1");
+  await browser.run("EXPLAIN ANALYZE CREATE OR REPLACE VIEW pairs AS SELECT 1 AS pair_id");
+  queries.length = 0;
+  await browser.runWith(MANIFEST, ["pairs"], "2026-11-20", "2026-11-21", "SELECT 2");
+  assert.deepEqual(queries.map((q) => q.split(" AS ")[0]), ["CREATE OR REPLACE VIEW pairs", "SELECT 2"]);
+});
+
 test("Browser: after a statement that does not only read, every view is made again before the next query", async () => {
   const { browser, queries } = fakeBrowser();
   await browser.runWith(MANIFEST, ["trades", "pairs"], "2026-11-20", "2026-11-21", "SELECT 1");

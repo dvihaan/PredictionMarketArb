@@ -473,6 +473,22 @@ class QueryTest(ApiCase):
                 self.assertEqual((code, body), (400, {"error": TOO_MANY_STATEMENTS}), sql)
         self.assertEqual(self.athena.started, [])
 
+    def test_a_carriage_return_ends_a_line_comment_as_it_does_for_athena(self):
+        """Trino ends a -- comment at \\r as well as \\n: what follows a \\r is a statement to Athena, never a comment that
+        runs on to a later SELECT."""
+        for sql in ("-- x\rDROP TABLE t /*\nSELECT 1 */", "-- x\rUNLOAD (SELECT 1) TO 's3://b/p' WITH (format='TEXTFILE')",
+                    "/* a note */\rINSERT INTO pairs SELECT * FROM pairs", "-- x\r\nDROP TABLE t /*\nSELECT 1 */",
+                    "-- x\rCREATE TABLE y AS SELECT 1 -- \nSELECT 2",
+                    "-- x\rUNLOAD (SELECT 1) TO 's3://b/p' WITH (format='TEXTFILE') /*\nSELECT 1 */"):
+            for code, body in (self.call("GET", "/api/query", {"sql": sql}),
+                               self.call("POST", "/api/query", body={"sql": sql})):
+                self.assertEqual((code, body), (400, {"error": TOO_MANY_STATEMENTS}), repr(sql))
+        self.assertEqual(self.athena.started, [])
+        for sql in ("-- why this query\r\nSELECT 1", "-- why\rSELECT 1", "/* note */\r\nWITH t AS (SELECT 1) SELECT * FROM t"):
+            code, body = self.call("POST", "/api/query", body={"sql": sql})
+            self.assertEqual((code, body), (200, {"id": QID}), repr(sql))
+        self.assertEqual(self.athena.started[0]["QueryString"], "-- why this query\r\nSELECT 1")
+
     def test_a_text_of_many_comments_is_judged_quickly(self):
         import time
         started = time.monotonic()

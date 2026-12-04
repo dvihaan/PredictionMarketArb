@@ -44,6 +44,7 @@ test("namedTables ignores comments, string literals and longer words", () => {
   assert.deepEqual(namedTables("SELECT /* trades */ 1 FROM pairs /* and\n books */"), ["pairs"]);
   assert.deepEqual(namedTables("SELECT * FROM pair_quotes_old, my_books, pairs2"), []);
   assert.deepEqual(namedTables("SELECT 'unfinished books FROM trades"), []);               // an open string runs to the end
+  assert.deepEqual(namedTables("SELECT 1 -- pair_quotes\rFROM trades"), ["trades"]);       // a -- comment ends at \r as well
 });
 
 test("namedTables is case-insensitive, as SQL identifiers are, and names the table as the views do (lowercase)", () => {

@@ -59,9 +59,10 @@ export function formatBytes(bytes) {
   return `${Math.round(bytes)} bytes`;
 }
 
-// the SQL without comments (`--` to the end of the line, `/* ... */`, a quote or `--` inside a block comment means
-// nothing, and one with no end runs to the end of the text) and with the text of every string literal blanked, all as
-// spaces, so every index (and line) is the original's: library._code, which drops the `--` comments instead
+// the SQL without comments (`--` to the end of the line: a line feed or a carriage return, where DuckDB and Athena end it;
+// `/* ... */`, a quote or `--` inside a block comment means nothing, and one with no end runs to the end of the text) and
+// with the text of every string literal blanked, all as spaces, so every index (and line) is the original's:
+// library._code, which drops the `--` comments instead
 function sqlCode(sql) {
   let out = "";
   let i = 0;
@@ -75,8 +76,8 @@ function sqlCode(sql) {
       out += literal.length >= 2 ? "'" + blank(literal.slice(1, -1)) + "'" : literal;
       i = j + 1;
     } else if (sql.startsWith("--", i)) {
-      let j = sql.indexOf("\n", i);
-      if (j < 0) j = n;
+      let j = i + 2;
+      while (j < n && sql[j] !== "\n" && sql[j] !== "\r") j += 1;
       out += blank(sql.slice(i, j));
       i = j;
     } else if (sql.startsWith("/*", i)) {

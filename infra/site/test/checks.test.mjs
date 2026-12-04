@@ -605,6 +605,10 @@ test("extraStatement: the line of a ; with more SQL after it, in the code only",
   assert.deepEqual(extraStatement("SELECT 1;\nDROP VIEW pairs"), { line: 1 });
   assert.deepEqual(extraStatement("SELECT 1\nFROM t; SELECT 2"), { line: 2 });
   for (const sql of ["SELECT 1;", "SELECT 1;;  \n", "SELECT ';' AS s", "SELECT 1 -- a; b", "SELECT 1 /* ; x */", ""]) assert.equal(extraStatement(sql), null, sql);
+  // a -- comment ends at a carriage return too (DuckDB and Athena end it there): what follows it is code
+  assert.deepEqual(extraStatement("SELECT 1; -- x\rDROP VIEW pairs"), { line: 1 });
+  assert.deepEqual(extraStatement("SELECT 1 -- x\r; DROP VIEW pairs"), { line: 1 });
+  assert.equal(extraStatement("SELECT 1 -- a; b\r\n"), null);
 });
 
 test("conditionDays: the literal days of the date conditions on large tables, sorted, each once", () => {

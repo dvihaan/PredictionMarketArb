@@ -147,13 +147,15 @@ async function loadDuckDB() {
   return db.connect();
 }
 
-// A string literal ('' inside it, and "quoted identifiers"), a -- comment or a /* */ comment: not code (one left open runs to the end).
-const NOT_CODE = /'(?:[^']|'')*(?:'|$)|"(?:[^"]|"")*(?:"|$)|--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/g;
-// A statement that only reads: it cannot change the page's views.
-const READS = /^\s*(?:select|with|from|show|describe|explain|summarize)\b/i;
+// A string literal ('' inside it, and "quoted identifiers"), a -- comment (to a line feed or a carriage return, where DuckDB ends
+// it too) or a /* */ comment: not code (one left open runs to the end).
+const NOT_CODE = /'(?:[^']|'')*(?:'|$)|"(?:[^"]|"")*(?:"|$)|--[^\r\n]*|\/\*[\s\S]*?(?:\*\/|$)/g;
+// A statement that only reads: it cannot change the page's views. EXPLAIN ANALYZE runs the statement it explains, so it is not one.
+const READS = /^\s*(?:select|with|from|show|describe|explain(?!\s+analy[sz]e\b)|summarize)\b/i;
 
 /** Whether every statement of `sql` only reads (starts, after its comments, with SELECT, WITH, FROM, SHOW, DESCRIBE, EXPLAIN or
- *  SUMMARIZE). Anything else (CREATE, DROP, ALTER, ...) may have changed or dropped a view the page made. */
+ *  SUMMARIZE; not EXPLAIN ANALYZE, which runs what it explains). Anything else (CREATE, DROP, ALTER, ...) may have changed or
+ *  dropped a view the page made. */
 export function onlyReads(sql) {
   const code = sql.replace(NOT_CODE, " ");
   return code.split(";").every((statement) => statement.trim() === "" || READS.test(statement));

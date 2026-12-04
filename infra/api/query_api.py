@@ -34,10 +34,12 @@ from botocore.exceptions import ClientError
 
 import common
 
-# The first keyword, after any whitespace and -- or /* */ comments. The repetition is possessive (*+, Python 3.11 and
-# later; the functions run on 3.12): once the comments are passed it never backtracks into them, so a text of many
-# comments costs linear time, not exponential.
-READ_ONLY = re.compile(r"(?:\s+|--[^\n]*|/\*.*?\*/)*+(select|with|show|describe|explain)\b", re.I | re.S)
+# The first keyword, after any whitespace and -- or /* */ comments. A -- comment ends at a line feed or a carriage return,
+# as Athena's engine (Trino) ends it: "-- x\rDROP TABLE t" is a DROP to Athena, so it must not be read as a comment that
+# runs on to a later SELECT. What follows a comment (\r\n, \r or \n) is whitespace. The repetition is possessive (*+,
+# Python 3.11 and later; the functions run on 3.12): once the comments are passed it never backtracks into them, so a
+# text of many comments costs linear time, not exponential.
+READ_ONLY = re.compile(r"(?:\s+|--[^\r\n]*|/\*.*?\*/)*+(select|with|show|describe|explain)\b", re.I | re.S)
 ATHENA_ID = re.compile(r"[0-9a-f-]{36}")
 RESULT_FILE = re.compile(r"s3://[^/]+/athena-results/(?P<name>(?P<id>[0-9a-f-]{36})\.(?:csv|txt))")
 QUESTION_ID = common.QUESTION_ID

@@ -15,9 +15,10 @@ export const LARGE_TABLES = ["pair_quotes", "trades", "coverage", "books"];     
 const RESULT_TABLES = ["pair_quotes", ...SMALL_TABLES];   // published under curated/results/<table>; the rest curated/<table>
 const BY_VENUE = ["trades", "books"];                     // folders curated/<table>/venue=V/date=D; the others name the date only
 
-// A string literal ('' is a quote inside it; one left open runs to the end), a `--` comment or a /* */ comment, whichever
-// starts first, so a `--` inside a string is not a comment and a quote inside a comment does not open a string.
-const NOT_CODE = /'(?:[^']|'')*(?:'|$)|--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/g;
+// A string literal ('' is a quote inside it; one left open runs to the end), a `--` comment (to a line feed or a carriage
+// return, where DuckDB and Athena end it) or a /* */ comment, whichever starts first, so a `--` inside a string is not a
+// comment and a quote inside a comment does not open a string.
+const NOT_CODE = /'(?:[^']|'')*(?:'|$)|--[^\r\n]*|\/\*[\s\S]*?(?:\*\/|$)/g;
 
 /** The names, sorted, of the nine tables that appear as words in `sql` outside comments and string literals. Case does not
  *  matter (SQL identifiers do not distinguish it, so `FROM Trades` needs the view `trades`); the names are the views' own. */
