@@ -146,7 +146,7 @@ tools/wasm/package.json        pinned DuckDB-WASM for Node (node_modules not com
   file-name order; `engine_note` (`"athena"`) comes from `research/site_data/engine_notes.json` (`{"<id>": "athena"}`)
   when that file names the query (Task 15 writes it).
 
-- [ ] **Step 1: Write the failing tests.** In `tests/test_library.py`:
+- [x] **Step 1: Write the failing tests.** In `tests/test_library.py`:
   `test_every_query_has_short_group_and_tests`: for every query, `meta["short"]` is 1–3 words, `meta["group"]` in
   `("Taker gaps", "Quotes", "Maker", "Activity and data")`, `meta["tests"]` in `("claim 1", "claim 2", "both",
   "none")`; and the exact mapping below. `test_lint_requires_the_page_keys`: a query missing `group` gets a lint
@@ -171,14 +171,14 @@ tools/wasm/package.json        pinned DuckDB-WASM for Node (node_modules not com
 | q09 | Data quality | Activity and data | none |
 | q10 | Pairs | Activity and data | none |
 
-- [ ] **Step 2: Run them and see them fail.** `.venv/bin/python -m unittest tests.test_library tests.test_site_bundle`
-- [ ] **Step 3: Implement.** Add `short`, `group`, `tests` to `META_KEYS`; the three lines go right after `-- engines:`
+- [x] **Step 2: Run them and see them fail.** `.venv/bin/python -m unittest tests.test_library tests.test_site_bundle`
+- [x] **Step 3: Implement.** Add `short`, `group`, `tests` to `META_KEYS`; the three lines go right after `-- engines:`
   in each file (`-- short: Gap overview`); the lint reports a missing or invalid one. `site_bundle.build` copies files
   (creates `research/site_data/` handling for an empty or missing folder) and writes `index.json` with
   `json.dumps(..., indent=1, ensure_ascii=False)`.
-- [ ] **Step 4: Run** the two test files, the full suite and `.venv/bin/python -m research.query --lint` (12 files, 0
+- [x] **Step 4: Run** the two test files, the full suite and `.venv/bin/python -m research.query --lint` (12 files, 0
   problems).
-- [ ] **Step 5: Commit** `research/library.py research/queries/*.sql infra/site_bundle.py tests/test_library.py
+- [x] **Step 5: Commit** `research/library.py research/queries/*.sql infra/site_bundle.py tests/test_library.py
   tests/test_site_bundle.py` — "Page: header keys short/group/tests and the site bundle".
 
 ### Task 2 (lane P): The library in JavaScript
@@ -196,7 +196,7 @@ tools/wasm/package.json        pinned DuckDB-WASM for Node (node_modules not com
   joined `text` equals `fill(...)`); `pyNumber(x) -> string`; `async loadLibrary(fetchText) -> {index, queries:
   Map<id, Query>}` (`fetchText(path)` returns text; reads `library/index.json` then each file).
 
-- [ ] **Step 1: Write the failing tests** in `infra/site/test/library.test.mjs`: `every shared fill case` (for each case
+- [x] **Step 1: Write the failing tests** in `infra/site/test/library.test.mjs`: `every shared fill case` (for each case
   in `research/fill_cases.json`: `fill(parse(c.query), {...resolveDefaults(...), ...c.values}, c.dates, c.pairs,
   c.families)` equals `c.expected`, or throws `FillError` with message `c.error`, exactly as `tests/test_library.py`
   `test_shared_fill_cases` runs them); `pyNumber matches Python repr` (`0.00005 → "5e-05"`, `1e16 → "1e+16"`, `0.5 →
@@ -204,14 +204,14 @@ tools/wasm/package.json        pinned DuckDB-WASM for Node (node_modules not com
   file; `parse every library file` (12 files from `research/queries/`, titles and param names equal Python's, read from
   a JSON the Python test writes, see Step 3). In `tests/test_site.py`: `SiteJsTest.test_node_suite` runs
   `node --test infra/site/test/` and asserts exit 0 (skip without `node`).
-- [ ] **Step 2: Add the R7 case.** Add one case to `research/fill_cases.json`: Q1-style `min_gap_c` = `"0.00005"`,
+- [x] **Step 2: Add the R7 case.** Add one case to `research/fill_cases.json`: Q1-style `min_gap_c` = `"0.00005"`,
   expected text produced by the Python `fill` (so the Python test passes unchanged).
-- [ ] **Step 3: Run and see them fail.** `node --test infra/site/test/library.test.mjs`
-- [ ] **Step 4: Implement `library.js`.** Port the regexes and messages of `research/library.py` one for one.
+- [x] **Step 3: Run and see them fail.** `node --test infra/site/test/library.test.mjs`
+- [x] **Step 4: Implement `library.js`.** Port the regexes and messages of `research/library.py` one for one.
   `pyNumber`: shortest round-trip digits (JS `toString` digits), printed positionally when `1e-4 <= |x| < 1e16`, else as
   Python's `repr` (`d.ddde-05`, at least two exponent digits, `e+16`); integers without a decimal point.
-- [ ] **Step 5: Run** `node --test infra/site/test/` and `.venv/bin/python -m unittest tests.test_site tests.test_library`.
-- [ ] **Step 6: Commit** — "Page: the query library in JavaScript (same results as Python on every shared case)".
+- [x] **Step 5: Run** `node --test infra/site/test/` and `.venv/bin/python -m unittest tests.test_site tests.test_library`.
+- [x] **Step 6: Commit** — "Page: the query library in JavaScript (same results as Python on every shared case)".
 
 ### Task 3 (lane P): DuckDB-WASM parity and the version
 
@@ -227,22 +227,22 @@ tools/wasm/package.json        pinned DuckDB-WASM for Node (node_modules not com
   line per query `qNN  OK|DIFF ...` and exits 0 only when all match; `tools/wasm/run_queries.mjs STORE_DIR FROM TO
   [IDS]` prints JSON `{qid: {columns, rows}}` with rows as text in `check_engines.normalize` form.
 
-- [ ] **Step 0 (Controller, before dispatch):** `cd tools/wasm && npm install` for the candidates
+- [x] **Step 0 (Controller, before dispatch):** `cd tools/wasm && npm install` for the candidates
   `@duckdb/duckdb-wasm@1.32.0` and the npm `latest` tag as of the run (Binoy approves the install); record both in
   `package.json` under aliases `wasm-stable` and `wasm-latest`.
-- [ ] **Step 1: Write the failing test** `tests/test_wasm_parity.py::test_fixture_store_matches` (skip without node or
+- [x] **Step 1: Write the failing test** `tests/test_wasm_parity.py::test_fixture_store_matches` (skip without node or
   without `tools/wasm/node_modules`): build the hard-shapes fixture store used by `tests/test_queries_*` (enough rows for
   all 12 queries to return rows), run `research.wasm_parity` on it for each candidate, and assert every query matches
   for the version written in `versions.js`.
-- [ ] **Step 2: Implement** `run_queries.mjs` (Node blocking DuckDB-WASM build; views built the `library.views` way
+- [x] **Step 2: Implement** `run_queries.mjs` (Node blocking DuckDB-WASM build; views built the `library.views` way
   from the store's files: small tables all days, large `[from, to]`, `hive_partitioning`, `hive_types` and
   `union_by_name` as `READ_PARQUET`), and `wasm_parity.py` (laptop side via `library.run`; both sides normalized; first
   differing row printed like `check_engines`).
-- [ ] **Step 3: Choose the version.** Run both candidates; `DUCKDB_WASM` = the newest that matches on all 12. If neither
+- [x] **Step 3: Choose the version.** Run both candidates; `DUCKDB_WASM` = the newest that matches on all 12. If neither
   matches, report each difference (do not change any `.sql` file); the controller rules on it (a §5.4 rule or a
   version).
-- [ ] **Step 4: Run** the test and the full suite.
-- [ ] **Step 5: Commit** — "Page: DuckDB-WASM parity check and the chosen version".
+- [x] **Step 4: Run** the test and the full suite.
+- [x] **Step 5: Commit** — "Page: DuckDB-WASM parity check and the chosen version".
 
 ### Task 4 (lane P): Page frame, data and engines
 
@@ -267,7 +267,7 @@ tools/wasm/package.json        pinned DuckDB-WASM for Node (node_modules not com
   ms, scannedBytes}` (`types` are Arrow type names in the browser, `"text"` for Athena). `app.js`: `ctx = {manifest,
   library, dates, pairs, families, browser, runner, navigate(hash), mode}`.
 
-- [ ] **Step 1: Write the failing tests** (node, fake manifests and a fake `fetch`): `namedTables` (`"SELECT * FROM
+- [x] **Step 1: Write the failing tests** (node, fake manifests and a fake `fetch`): `namedTables` (`"SELECT * FROM
   pair_quotes q JOIN pairs p ON ..."` → `["pair_quotes", "pairs"]`; a name inside `-- pair_quotes` or `'books'` is not
   counted); `viewPlan` small tables over all days, large over range, and **empty range** (from/to before the first day:
   `pair_quotes` gets `empty: true` and one key); `estimateBytes` sums only named tables in range; `chooseEngine`
@@ -277,14 +277,14 @@ tools/wasm/package.json        pinned DuckDB-WASM for Node (node_modules not com
   `/athena-results/<id>.csv`; **zero rows** (CSV with only the header) → `rows.length === 0`; **large** (CSV of 4,320
   rows) → all 4,320 rows; `FAILED` → error with the API's reason; `parseCsv` handles quotes, doubled quotes, commas and
   newlines inside quotes; **`Runner` stale token**: a result for an older token reports `isCurrent === false`.
-- [ ] **Step 2: Run and see them fail.**
-- [ ] **Step 3: Implement.** `Browser` loads DuckDB-WASM from jsDelivr at `DUCKDB_WASM` (as today's page does), builds
+- [x] **Step 2: Run and see them fail.**
+- [x] **Step 3: Implement.** `Browser` loads DuckDB-WASM from jsDelivr at `DUCKDB_WASM` (as today's page does), builds
   views from `viewSql` with absolute URLs on `location.origin`, rebuilds only when the plan changes; `explain` runs
   `EXPLAIN <sql>` and returns the error text or null. `app.js` loads the manifest (401 → `/login.html`), the library
   (`loadLibrary`), the data dates, then the pair and family lists from the `pairs` view (latest row per pair), and
   starts the mode named in the address (default Guided).
-- [ ] **Step 4: Run** `node --test infra/site/test/` and the full suite.
-- [ ] **Step 5: Commit** — "Page: frame, data views and both engines (Athena by POST)".
+- [x] **Step 4: Run** `node --test infra/site/test/` and the full suite.
+- [x] **Step 5: Commit** — "Page: frame, data views and both engines (Athena by POST)".
 
 ### Task 5 (lane P): Results table
 
@@ -299,13 +299,13 @@ tools/wasm/package.json        pinned DuckDB-WASM for Node (node_modules not com
   `filterRows(rows, text, types) -> rows`, `toCsv(columns, rows, types) -> string`, `toXlsx(columns, rows, types) ->
   Promise<Blob>`, `renderResults(container, result, {onSort, onFilter})`; pages of 1,000 rows with "Show more".
 
-- [ ] **Step 1: Write the failing tests:** `sortRows` sorts numbers as numbers whether they arrive as numbers, BigInt,
+- [x] **Step 1: Write the failing tests:** `sortRows` sorts numbers as numbers whether they arrive as numbers, BigInt,
   Arrow decimals or Athena text (`"10.5"` after `"9.25"`), with empty values last in both directions; text sorts
   case-insensitively; `filterRows("oscar")` keeps rows where any formatted cell contains it, case-insensitive;
   `toCsv` quotes commas, quotes and newlines; existing `FORMAT_TESTS` pass against `results.js`.
-- [ ] **Step 2: Run and see them fail.** **Step 3: Implement**; `toXlsx` imports SheetJS from
+- [x] **Step 2: Run and see them fail.** **Step 3: Implement**; `toXlsx` imports SheetJS from
   `https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs` on first use and writes formatted values (numbers as numbers).
-- [ ] **Step 4: Run** node tests and `tests.test_infra`. **Step 5: Commit** — "Page: results table (sort, filter,
+- [x] **Step 4: Run** node tests and `tests.test_infra`. **Step 5: Commit** — "Page: results table (sort, filter,
   pages, CSV, Excel)".
 
 ### Task 6 (lane P): Guided mode and question details
@@ -325,14 +325,14 @@ tools/wasm/package.json        pinned DuckDB-WASM for Node (node_modules not com
   tests, row, filters: string[], caveats: string[], data, engines}`; `splitSentences(text) -> string[]`;
   `mountDetails(root, ctx)`; `ctx.openInSql(sql)` is called by "Open in SQL mode".
 
-- [ ] **Step 1: Write the failing tests:** `groupQueries` on the real `library/index.json` gives 4 groups with 4, 2, 3, 3
+- [x] **Step 1: Write the failing tests:** `groupQueries` on the real `library/index.json` gives 4 groups with 4, 2, 3, 3
   items; `hashFor`/`parseHash` round-trip Q1 with two changed filters; **fallbacks**: an unknown id opens Q1 with
   `dropped` naming it, an invalid value (a pair no longer in the list, a date outside the data, `min_gap_c=abc`) opens
   the question with that filter at its default and `dropped` naming the filter; `cardModel` on Q4 gives `tests: "claim
   2"`, `row: "one pair"`, 10 caveat sentences, filters listing the six labels; `splitSentences` does not split on
   decimals (`"0.5¢"`) or `"e.g."`.
-- [ ] **Step 2: Run and see them fail.**
-- [ ] **Step 3: Implement** the screens as mocked (layout A): the rail; the question's title, asks, "Why it matters ▸",
+- [x] **Step 2: Run and see them fail.**
+- [x] **Step 3: Implement** the screens as mocked (layout A): the rail; the question's title, asks, "Why it matters ▸",
   "Caveats (n) ▸", "One row = ..."; a filter form generated from the params (date inputs limited to the data dates,
   `choice` selects, `number` inputs with lo/hi, pair and family selects with "all" only when the default is `all`, text
   inputs); "SQL that will run" built from `fillSegments` with filled values in `<mark>`, updated on every change (a
@@ -342,7 +342,7 @@ tools/wasm/package.json        pinned DuckDB-WASM for Node (node_modules not com
   pinned panel (everything, follows the hovered or open question, ✕ closes); ⓘ opens the panel on touch screens; "All
   questions" page with every card and a search over title, asks and why. Results draw only if
   `ctx.runner.isCurrent(token)`.
-- [ ] **Step 4: Run** node tests and the full suite. **Step 5: Commit** — "Page: guided mode and question details".
+- [x] **Step 4: Run** node tests and the full suite. **Step 5: Commit** — "Page: guided mode and question details".
 
 ### Task 7 (lane P): SQL mode and the editor
 
@@ -360,16 +360,16 @@ tools/wasm/package.json        pinned DuckDB-WASM for Node (node_modules not com
   {doc, onChange}) -> {getDoc, setDoc, insert, undo, setCompletionSource}` (a textarea with the same methods if
   CodeMirror fails to load).
 
-- [ ] **Step 1: Write the failing tests** for the pure parts: the data range defaults to the last 7 data days;
+- [x] **Step 1: Write the failing tests** for the pure parts: the data range defaults to the last 7 data days;
   `setSql` then `undo` restores the previous text (on the textarea fallback, run in node); the engine control's Auto
   choice follows `chooseEngine` with the named tables of the current SQL.
-- [ ] **Step 2: Spike the editor load:** load CodeMirror 6 (`codemirror`, `@codemirror/lang-sql`,
+- [x] **Step 2: Spike the editor load:** load CodeMirror 6 (`codemirror`, `@codemirror/lang-sql`,
   `@codemirror/autocomplete`) as pinned `+esm` modules; if the browser console shows a duplicate `@codemirror/state`
   error, make `vendor/codemirror.js` once (`npx esbuild --bundle --format=esm`, exact versions) and note the command
   at the top of the file. Record the pins in `versions.js`.
-- [ ] **Step 3: Implement** the SQL tab as mocked: slots left / above / below, the editor, data range (From/To), Run,
+- [x] **Step 3: Implement** the SQL tab as mocked: slots left / above / below, the editor, data range (From/To), Run,
   engine control (Auto / Browser / Athena), results; "Open in SQL mode" lands here.
-- [ ] **Step 4: Run** node tests and the full suite. **Step 5: Commit** — "Page: SQL mode with the editor and its
+- [x] **Step 4: Run** node tests and the full suite. **Step 5: Commit** — "Page: SQL mode with the editor and its
   extension slots".
 
 ### Task 8 (lane P): Page checks in a headless browser
@@ -387,7 +387,7 @@ tools/wasm/package.json        pinned DuckDB-WASM for Node (node_modules not com
   athena` runs Q3 and Q6 on Athena. `serve_local(store_dir, bundle_dir) -> url` serves a bundle plus a store over HTTP
   with no password, for tests.
 
-- [ ] **Step 0 (Controller, before dispatch):** install Playwright in the venv and Chromium (`pip install
+- [x] **Step 0 (Controller, before dispatch):** install Playwright in the venv and Chromium (`pip install
   playwright==<pinned>`; `playwright install chromium`; Binoy approves); add the pin to `requirements-dev.txt`.
 - [ ] **Step 1: Write the failing test** `tests/test_page_check.py::test_local_page_matches_laptop` (skip without
   Playwright or network): fixture store + a manifest written for it, bundle built to a temp folder, served locally; for
@@ -432,7 +432,7 @@ release(id, actual_micros or 0):   DeleteItem ask#id IF attribute_exists(pk) RET
         winner: UpdateItem month#(id's month) ADD committed_micros (actual - max), spent_micros actual, inflight -1
 ```
 
-- [ ] **Step 1: Write the failing tests** with fake Athena, S3, DynamoDB and Lambda clients injected into a
+- [x] **Step 1: Write the failing tests** with fake Athena, S3, DynamoDB and Lambda clients injected into a
   `handler(event, context, clients=None)`: `post_query_reads_json_body`; `query_rejects_two_statements_and_writes`
   (`DROP TABLE x`, `SELECT 1; SELECT 2` → 400, today's message); `ask_happy_path` (record written at `record_key(id)`
   with state pending, worker invoked with `{"id"}`, reservation equals `max_cost_usd`); `ask_rate_limit` (6th in one
@@ -440,7 +440,7 @@ release(id, actual_micros or 0):   DeleteItem ask#id IF attribute_exists(pk) RET
   `cap_usd` 50); `release_is_idempotent` (two releases of one id adjust the month once); `answer_pending_times_out`
   (pending for more than 5 minutes → state `error`, "The assistant did not answer in time", reservation released);
   `answer_unknown_id` → 404; `bad_body` (non-JSON, question too long, wrong engine) → 400.
-- [ ] **Step 2: Run and see them fail.** **Step 3: Implement** (port today's inline code without behaviour change for
+- [x] **Step 2: Run and see them fail.** **Step 3: Implement** (port today's inline code without behaviour change for
   the GET endpoints). **Step 4: Run** `tests.test_api` and the full suite. **Step 5: Commit** — "Assistant: API
   function in a file with POST queries, ask and answer, spend and rate limits".
 
@@ -463,14 +463,14 @@ release(id, actual_micros or 0):   DeleteItem ask#id IF attribute_exists(pk) RET
   engine ("both": the §5.4 portable subset). The question part holds the question, the engine, the editor's SQL if
   any, and for a retry the previous SQL and its error.
 
-- [ ] **Step 1: Write the failing tests** (fake S3, DynamoDB, Bedrock): `build_request` puts the `cachePoint` after the
+- [x] **Step 1: Write the failing tests** (fake S3, DynamoDB, Bedrock): `build_request` puts the `cachePoint` after the
   static part and the question only in `messages`; on the real library and `tables.json` the whole request is at most
   `MAX_INPUT_TOKENS` × 3 characters; includes the retry's SQL and error when given; `handler_done`
   (record becomes `done` with the answer, usage, `cost_usd = cost_usd(model, usage)`, and the release adjusts the month
   by actual minus max); `handler_bedrock_error` (record `error` with the message, reservation released, nothing
   charged); `handler_no_tool_use` (a text-only reply → `error`, "The assistant gave no SQL"); the worker never calls
   Athena (the fake Athena client must stay unused).
-- [ ] **Step 2: Run and see them fail.** **Step 3: Implement.** **Step 4: Run.** **Step 5: Commit** — "Assistant: the
+- [x] **Step 2: Run and see them fail.** **Step 3: Implement.** **Step 4: Run.** **Step 5: Commit** — "Assistant: the
   worker (prompt, Bedrock, records, spend)".
 
 ### Task 11 (lane S): Stack, deploy and ops
@@ -504,16 +504,16 @@ Stack changes:
 - `/api/*` behaviour: `AllowedMethods: [GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE]`, `CachedMethods: [GET, HEAD]`.
 - `AuthFunction`: a request whose path starts with `/assistant/` gets 403 whatever the password.
 
-- [ ] **Step 0 (Controller, before dispatch):** check that an application inference profile can copy the global Opus
+- [x] **Step 0 (Controller, before dispatch):** check that an application inference profile can copy the global Opus
   5.5 profile in us-east-2 (create one with the CLI, call it once, delete it; Binoy approves the create and delete).
   If it can't, the task uses the fallback in design §6.2 (a Bedrock budget) and the worker calls the global profile.
-- [ ] **Step 1: Write the failing tests** in `tests/test_infra.py`: `/api/*` allows POST and caches only GET/HEAD;
+- [x] **Step 1: Write the failing tests** in `tests/test_infra.py`: `/api/*` allows POST and caches only GET/HEAD;
   `AuthFunction` (node, existing harness) answers 403 for `/assistant/2026/12/03/x.json` with a good password and
   still passes `/curated/...`; the worker's Bedrock permission names only the two profiles and the two foundation
   models; `BudgetAmount` default 70; `AssistantCapUsd` default 50; every new taggable resource carries the project
   tags; `deploy.sh` runs `cloudformation package`; `update.sh site` never passes `--delete` with the bucket root as the
   destination (text check on the script); `cfn-lint infra/stack.yaml` passes.
-- [ ] **Step 2: Run and see them fail.** **Step 3: Implement.** **Step 4: Run** `tests.test_infra`, cfn-lint and the full
+- [x] **Step 2: Run and see them fail.** **Step 3: Implement.** **Step 4: Run** `tests.test_infra`, cfn-lint and the full
   suite. **Step 5: Commit** — "Assistant and page: stack, deploy, update.sh site and ops.sh assistant".
 
 ### Task 12 (lane S): Model comparison script
@@ -532,11 +532,11 @@ Stack changes:
   fees last week?"), the five points of RESEARCH_QUESTIONS.md §7, and five of the shapes in §6.4's mockup ("Which pairs
   had a tradable gap for more than an hour in total last week, and how big did it get?").
 
-- [ ] **Step 1: Write the failing test** with a fake Bedrock client returning a fixed tool answer: the CSV has one row
+- [x] **Step 1: Write the failing test** with a fake Bedrock client returning a fixed tool answer: the CSV has one row
   per question and model, a failing `EXPLAIN` triggers exactly one retry carrying the error, costs come from
   `common.cost_usd`.
-- [ ] **Step 2–4:** implement, run, commit — "Assistant: model comparison script and questions".
-- [ ] **Step 5 (Controller):** run it on the warm local cache for both models (about $2–5); read every SQL and mark
+- [x] **Step 2–4:** implement, run, commit — "Assistant: model comparison script and questions".
+- [x] **Step 5 (Controller):** run it on the warm local cache for both models (about $2–5); read every SQL and mark
   whether it answers its question; write the table (compile first try, after retry, answered, median seconds, cost per
   question, per model) into design §6 and bring the model choice to Binoy.
 
@@ -551,11 +551,11 @@ Stack changes:
   docs (one sentence each; units and edge cases stated, e.g. "`gap_pyes_kno_c`: gap after fees in cents per contract
   for Polymarket YES + Kalshi NO; empty when either side is missing").
 
-- [ ] **Step 1: Write the failing test** `test_tables_json_covers_glue`: parse `infra/stack.yaml`'s Glue tables (the
+- [x] **Step 1: Write the failing test** `test_tables_json_covers_glue`: parse `infra/stack.yaml`'s Glue tables (the
   existing YAML loader in `tests/test_infra.py`); every table's columns and partition keys appear in `tables.json` with
   the same type family and a non-empty description; no extra tables or columns; `size` is `large` exactly for
   `pair_quotes`, `trades`, `coverage`, `books`.
-- [ ] **Step 2–4:** write the file, run, commit — "Guidance: table and column descriptions".
+- [x] **Step 2–4:** write the file, run, commit — "Guidance: table and column descriptions".
 
 ### Task 14 (lane G): Lint rules as data and the page's checks
 
@@ -572,12 +572,12 @@ Stack changes:
   (alias used in `HAVING`, `QUALIFY`, `::`, and the §5.4 rule-1 list: warn that Athena can't run it), `frame`,
   `nullif`, `greatest_least` (an argument not wrapped in `coalesce`).
 
-- [ ] **Step 1: Write the failing tests:** Python lint still reports 0 problems on all 12 library files and the same
+- [x] **Step 1: Write the failing tests:** Python lint still reports 0 problems on all 12 library files and the same
   problems as before on every existing lint test; the new `nullif` rule flags `x / y` and passes `x / 3600000.0` and
   `x / nullif(y, 0)`; node tests run each `checkSql` rule on the mockup's SQL (alias in `HAVING` → warn on line 9;
   `greatest(gap_pyes_kno_c, gap_pno_kyes_c)` → warn on line 5; `pair_quotes` with `date BETWEEN` → ok) and on a
   `books` query without a date filter → warn.
-- [ ] **Step 2–4:** implement, run (node tests and the full suite), commit — "Guidance: lint rules as data, the page's
+- [x] **Step 2–4:** implement, run (node tests and the full suite), commit — "Guidance: lint rules as data, the page's
   SQL checks".
 
 ### Task 15 (Controller with Binoy): Deploy, publish and check the base page
