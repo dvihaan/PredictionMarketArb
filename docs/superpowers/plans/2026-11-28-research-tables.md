@@ -2,6 +2,8 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+**Progress:** done 2026-11-29: Tasks 1–5 (bcae517, df8ac71, 9e7810a, 99e5db5; real-data checks eeca2cb), final review fixes 70ddcec and 289844f; results in TASKS.md 3.F and design §3. The steps below were not ticked as the work went.
+
 **Goal:** Build `pair_quotes`, `pairs` and `daily_quality` for live days from the curated tables, with a command that writes them as daily Parquet partitions and checks them against `edge.py` and the episodes.
 
 **Architecture:** `analysis/research.py`. DuckDB reduces each venue's book file to the rows where a market's best level (or suspect state) changed; a Python `QuoteBuilder` merges both venues and the coverage events per pair, using `edge.walk` on the top level for the gap and tradable flag. `analysis/run.py` gets a `research` command.

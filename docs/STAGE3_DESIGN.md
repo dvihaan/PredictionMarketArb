@@ -1,7 +1,13 @@
 # Stage 3 — Analysis design
 
-> **Status:** draft for Binoy's approval, 2026-11-17. Decisions come from the 2026-11-16/17 design
-> rounds (recorded in [TASKS.md](../TASKS.md)). Builds on [ARCHITECTURE_PLAN.md](ARCHITECTURE_PLAN.md).
+> **Status:** written for Binoy's approval, 2026-11-17; its decisions come from the 2026-11-16/17 design
+> rounds (recorded in [TASKS.md](../TASKS.md)) and were built as stages 3.A–3.E. Builds on
+> [ARCHITECTURE_PLAN.md](ARCHITECTURE_PLAN.md).
+>
+> **Note, 2026-12-04:** this document is history. Stages 3.F onward are designed in
+> [RESEARCH_PAGE_DESIGN.md](RESEARCH_PAGE_DESIGN.md), which replaces §3.6's three tables with `pair_quotes` and
+> library queries and §3.7's nightly run with transient job machines (3.G); the daily report page (§3.8) is now 3.M,
+> not built. Current status is in TASKS.md.
 
 ## 1. Goal
 

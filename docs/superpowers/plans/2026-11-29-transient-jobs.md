@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Progress:** Tasks 1–8 of 9 done, final review fixes in eaa1097; Task 9 Steps 1–4 of 5 done (deployed, proof run, switched 02:37 UTC, backfill Nov 16–29 complete 05:36 UTC, 2026-11-30); Step 5 done (Nov 30 incomplete → cache race fixed in 5c58b70, day rebuilt complete 2026-12-02; Dec 1 complete). **Plan complete.**
+**Progress:** done 2026-12-02: all 9 tasks. Tasks 1–8 reviewed, final review fixes in eaa1097; Task 9 Steps 1–4 on 2026-11-30 (deployed, proof run, switched 02:37 UTC, backfill Nov 16–29 complete 05:36 UTC); Step 5 (Nov 30 incomplete → cache race fixed in 5c58b70, day rebuilt complete 2026-12-02; Dec 1 complete). **Plan complete.**
 
 **Goal:** Move all processing off the recorder machine: scheduled EC2 machines run the nightly processing and analyses (00:30 UTC) and the 3-hourly refresh, publish results to `curated/results/`, catch up and flag incomplete days, and delete themselves when done; then backfill Nov 16 onward and switch over.
 

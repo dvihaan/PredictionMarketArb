@@ -4,6 +4,24 @@
 > Progress, decisions and open questions are tracked in [`../TASKS.md`](../TASKS.md).
 > This document records the baseline analysis and agreed design; changes to the design are logged
 > in the TASKS.md decisions log and reflected here.
+>
+> **Note, 2026-12-04 (what changed since this plan was written).** The plan below is kept as approved. The current
+> state is in [`../TASKS.md`](../TASKS.md) (stages and decisions log), [STAGE3_DESIGN.md](STAGE3_DESIGN.md) and
+> [RESEARCH_PAGE_DESIGN.md](RESEARCH_PAGE_DESIGN.md). The main differences:
+> - **Region and sizes:** us-east-2 (next to Kalshi's servers), not us-east-1; the recorder machine is a t4g.micro
+>   (1 GB), not a nano; the tag key is `Project`; the budget is $70 a month (the plan said $15). Cost estimate, 2026-11-17:
+>   about $13.50 a month for the recorder machine (the plan said ~$9).
+> - **Recording:** WebSocket on both venues from the start (Polymarket YES tokens only, checked against its REST
+>   books every 30 s); raw files are partitioned by `stream=`, not `venue=`.
+> - **Deployment and access:** the code reaches the server by `git clone` of the public repository, not an S3 bundle;
+>   researchers read the data through CloudFront with a password, with no AWS credentials.
+> - **Processing:** since 2026-11-30 the nightly processing, the 3-hourly refresh and the daily analyses run on
+>   transient EC2 job machines that delete themselves (Stage 3.G, ~$2 a month); the recorder machine runs only the
+>   recorder.
+> - **Analysis:** the analyzers were ported to `analysis/` and publish daily results tables; a password-protected
+>   research page (guided and SQL modes, plus a plain-English assistant that calls Claude on Bedrock, capped at $50 a
+>   month) queries them (Stages 3.F–3.K).
+> - **Matching helper:** step 5 below became Stage 4, a separate pair-discovery agent; not started.
 
 ## Context
 Vihaan's project (`PredictionMarketArb/`) records public Kalshi + Polymarket order books and trades for
