@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Progress:** plan approved 2026-12-02 (Binoy: subagent-driven; Q6 default 0.5¢); Tasks 10 of 10 done (1 parser and fill, 2 views/run/lint, 3 Q9 Q10, 4 Q1 Q2, 5 Q5, 6 Q6, 7 Q3 Q4, 8 Q7 Q8, 9 engine check, 10 cross-checks and real-data checks: 12 of 12 queries identical in both engines, design §5.10); final review fixes in (2026-12-03).
+**Progress:** done 2026-12-03, merged to `main`: all 10 tasks, final review fixed; results in design §5.10 and TASKS.md 3.H. plan approved 2026-12-02 (Binoy: subagent-driven; Q6 default 0.5¢); Tasks 10 of 10 done (1 parser and fill, 2 views/run/lint, 3 Q9 Q10, 4 Q1 Q2, 5 Q5, 6 Q6, 7 Q3 Q4, 8 Q7 Q8, 9 engine check, 10 cross-checks and real-data checks: 12 of 12 queries identical in both engines, design §5.10); final review fixes in (2026-12-03).
 
 **Goal:** The ten research questions as a library of readable `.sql` files with headers and `{{blank}}` filters,
 giving identical answers in DuckDB (browser, laptop) and Athena, with tests, a lint, an engine check and a laptop command.
@@ -124,7 +124,7 @@ must parse and lie in `[lo, hi]`, rendered as an integer when whole (`1`) else P
 listed; `pair`/`family` must be `all` or in the given set; `text` must not contain `;`, single quotes doubled. Values
 other than numbers are rendered as `'…'`. Unknown names in `values` and missing required values fail.
 
-- [ ] **Step 1: Write the failing tests** in `tests/test_library.py`, class `ParseFillTest`:
+- [x] **Step 1: Write the failing tests** in `tests/test_library.py`, class `ParseFillTest`:
   - `test_parses_header`: a sample with a title, all six keys, a two-line `caveats`, and one param of each type →
     `title == "Q9. Sample"`, `meta["caveats"]` joined with one space, `params[1].kind == "number"`, `lo == 0`, `hi == 100`,
     `params[2].choices == ("all", "read-close", "template-read")`, body starts with `SELECT`.
@@ -136,11 +136,11 @@ other than numbers are rendered as `'…'`. Unknown names in `values` and missin
     value missing; an unknown name `zzz`.
   - `test_shared_fill_cases`: every case in `research/fill_cases.json` (`{"query": text, "values": {…},
     "dates": [first, last], "pairs": […], "families": […], "expected": sql}` or `"error": label`) gives its result.
-- [ ] **Step 2: Run** `.venv/bin/python -m unittest tests.test_library -v` → errors: `No module named 'research'`.
-- [ ] **Step 3: Implement** `research/library.py` (parse, load, load_all, resolve_defaults, fill) and write
+- [x] **Step 2: Run** `.venv/bin/python -m unittest tests.test_library -v` → errors: `No module named 'research'`.
+- [x] **Step 3: Implement** `research/library.py` (parse, load, load_all, resolve_defaults, fill) and write
   `research/fill_cases.json` with at least eight cases covering every type and three errors.
-- [ ] **Step 4: Run** the same command → all pass; then the full suite → all pass.
-- [ ] **Step 5: Commit** `git add research tests/test_library.py && git commit -m "Query library: header parser and blank filling"`
+- [x] **Step 4: Run** the same command → all pass; then the full suite → all pass.
+- [x] **Step 5: Commit** `git add research tests/test_library.py && git commit -m "Query library: header parser and blank filling"`
 
 ### Task 2: DuckDB views, run, lint and the laptop command
 
@@ -184,7 +184,7 @@ other than numbers are rendered as `'…'`. Unknown names in `values` and missin
   to NULL, `covered` true, `suspect` false), `day_ms(date) -> int`, and `as_plain(rows) -> list[tuple]` (Decimal →
   float) so tests compare plain numbers.
 
-- [ ] **Step 1: Write the failing tests** (`ViewsLintTest`):
+- [x] **Step 1: Write the failing tests** (`ViewsLintTest`):
   - `test_views_by_range`: pair_quotes and episodes on 11-19, 11-20, 11-21; `views(con, data, "2026-11-20",
     "2026-11-20")` → `SELECT DISTINCT date FROM pair_quotes` = `[("2026-11-20",)]`, episodes has 3 dates,
     `typeof(date)` = `VARCHAR`.
@@ -197,10 +197,10 @@ other than numbers are rendered as `'…'`. Unknown names in `values` and missin
   - `test_encoded_length`: `encoded_length("a b'") == 6`.
   - `test_query_command`: `research.query.main(["q99", "--sql", ...])` with the temporary folder prints a body
     containing `'2026-11-20'`.
-- [ ] **Step 2: Run** `.venv/bin/python -m unittest tests.test_library -v` → the new tests fail.
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** the tests, then the full suite → all pass.
-- [ ] **Step 5: Commit** `git commit -m "Query library: DuckDB views, run, lint and the research.query command"`
+- [x] **Step 2: Run** `.venv/bin/python -m unittest tests.test_library -v` → the new tests fail.
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Run** the tests, then the full suite → all pass.
+- [x] **Step 5: Commit** `git commit -m "Query library: DuckDB views, run, lint and the research.query command"`
 
 ### Task 3: Q9 data quality and Q10 pairs reference
 
@@ -223,7 +223,7 @@ other than numbers are rendered as `'…'`. Unknown names in `values` and missin
     Search: `lower(pair_id || ' ' || coalesce(kalshi_question, '') || ' ' || coalesce(poly_question, '')) LIKE
     '%' || lower({{search}}) || '%'`. Order `family, pair_id`.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `test_q09`: daily_quality on 11-20: kalshi `markets 47, book_rows 1000, suspect_rows 10, suspect_top_rows 5,
     repairs 0, disconnects 1, hole_min 30.0, trades 200, trades_untimed 0, complete true`; poly `45, 2000, 100, 20, 7, 2,
     90.0, 300, 60, false, 'refetch failed'`; coverage: two `recorder`/`started` rows on 11-20. Expected rows
@@ -235,10 +235,10 @@ other than numbers are rendered as `'…'`. Unknown names in `values` and missin
     `still_recorded True`; B: `last_date '2026-11-19'`, `still_recorded False`. `search="o'brien"` → only A;
     `search="50%"` → no row and no error; `rule_status=template-read` with `from=to=2026-11-19` → A and B.
   - `test_lint_clean`: `lint()` of both files is `[]`.
-- [ ] **Step 2: Run** `.venv/bin/python -m unittest tests.test_queries_reference -v` → fail (files missing).
-- [ ] **Step 3: Write** the two `.sql` files.
-- [ ] **Step 4: Run** the tests and the full suite → pass.
-- [ ] **Step 5: Commit** `git commit -m "Query library: Q9 data quality, Q10 pairs reference"`
+- [x] **Step 2: Run** `.venv/bin/python -m unittest tests.test_queries_reference -v` → fail (files missing).
+- [x] **Step 3: Write** the two `.sql` files.
+- [x] **Step 4: Run** the tests and the full suite → pass.
+- [x] **Step 5: Commit** `git commit -m "Query library: Q9 data quality, Q10 pairs reference"`
 
 ### Task 4: Q1 gap overview and Q2 gap by minute
 
@@ -268,7 +268,7 @@ other than numbers are rendered as `'…'`. Unknown names in `values` and missin
     that venue and its `*_age_ms = 0`). Minutes with no counted time are left out. Order `minute_utc`. (Both
     directions are always columns, so Q2 has no direction filter.)
 
-- [ ] **Step 1: Write the failing tests** (fixture day 2026-11-20, pair P, times from `day_ms`):
+- [x] **Step 1: Write the failing tests** (fixture day 2026-11-20, pair P, times from `day_ms`):
   - `test_q01_shares`: rows `r1` 0–1 h gap_pyes 1.5, size 100, tradable; `r2` 1–2 h gaps −1/−2; `r3` 2–3 h
     hole; `r4` 3–5 h gap_pyes 0.5, size 10, not tradable; `r5` 5–6 h suspect, gap_pyes 5.0. Expected
     `hours_covered 4.0, positive_pct 75.0, tradable_pct 25.0, max_gap_c 1.50, typical_size 10, suspect_pct 20.0`;
@@ -283,10 +283,10 @@ other than numbers are rendered as `'…'`. Unknown names in `values` and missin
     Expected `("2026-11-20 00:00", 30.0, 1.0, None, 5.0, None, 0, 0)`, `("2026-11-20 00:01", 60.0, 1.0, None, 5.0, None,
     0, 0)`, `("2026-11-20 00:02", 40.0, 2.0, None, 7.0, None, 1, 1)`.
   - `test_lint_clean` for both files.
-- [ ] **Step 2: Run** `.venv/bin/python -m unittest tests.test_queries_quotes -v` → fail.
-- [ ] **Step 3: Write** the two files.
-- [ ] **Step 4: Run** the tests and the full suite → pass.
-- [ ] **Step 5: Commit** `git commit -m "Query library: Q1 gap overview, Q2 gap by minute"`
+- [x] **Step 2: Run** `.venv/bin/python -m unittest tests.test_queries_quotes -v` → fail.
+- [x] **Step 3: Write** the two files.
+- [x] **Step 4: Run** the tests and the full suite → pass.
+- [x] **Step 5: Commit** `git commit -m "Query library: Q1 gap overview, Q2 gap by minute"`
 
 ### Task 5: Q5 stale quotes
 
@@ -304,13 +304,13 @@ other than numbers are rendered as `'…'`. Unknown names in `values` and missin
   (percent of positive-gap time), `suspect_pct` (as Q1; design §5.4 — added in execution). Order
   `either_stale_pct DESC NULLS LAST, pair_id`.
 
-- [ ] **Step 1: Write the failing tests:** `test_q05_interval` with rows (gap positive): `D 100 s, a_k 50 s, a_p 5 s`
+- [x] **Step 1: Write the failing tests:** `test_q05_interval` with rows (gap positive): `D 100 s, a_k 50 s, a_p 5 s`
   and `D 20 s, a_k 0, a_p 70 s`, plus a no-gap row and a hole row → `gap_hours 0.03`, `kalshi_stale_pct 37.5`,
   `poly_stale_pct 16.7`, `either_stale_pct 54.2`; `n_s=10` → `kalshi_stale_pct 4.2` (5 s: Kalshi already older than
   10 s, Polymarket fresh for its first 5 s), `poly_stale_pct 8.3` (10 s of the second row), `either_stale_pct 12.5`;
   `test_lint_clean`.
-- [ ] **Step 2: Run** → fail. **Step 3: Write** the file. **Step 4: Run** tests and suite → pass.
-- [ ] **Step 5: Commit** `git commit -m "Query library: Q5 stale quotes"`
+- [x] **Step 2: Run** → fail. **Step 3: Write** the file. **Step 4: Run** tests and suite → pass.
+- [x] **Step 5: Commit** `git commit -m "Query library: Q5 stale quotes"`
 
 ### Task 6: Q6 which venue moves first
 
@@ -337,7 +337,7 @@ other than numbers are rendered as `'…'`. Unknown names in `values` and missin
   median_delay_ms, not_followed_60s_pct` (each share over that window's known moves; the median over moves followed
   within 60 s, unweighted). Order `pair_id, leader`.
 
-- [ ] **Step 1: Write the failing tests** (`test_q06_follows`; mids built from bids; data ends at 220 s):
+- [x] **Step 1: Write the failing tests** (`test_q06_follows`; mids built from bids; data ends at 220 s):
   t = 0 both mids 0.50; 10 s K → 0.52; 10.5 s P → 0.51; 30 s K → 0.525; 40 s P → 0.49; 45 s K → 0.50;
   200 s K → 0.52 (row lasts 20 s).
   With `min_move_c=1` (the 30 s change of 0.5¢ is not a move): `kalshi: moves 3, known_60s 2, followed_1s 33.3,
@@ -351,8 +351,8 @@ other than numbers are rendered as `'…'`. Unknown names in `values` and missin
   midpoints gives no move. `test_q06_same_ms_not_a_follow`: a K move and a P move in the same direction with the same
   `ts_ms` (the K row has `dur_ms` 0) → the P move is not a follow of the K move, and the result is the same with the two
   rows written in either order. `test_lint_clean`.
-- [ ] **Step 2: Run** → fail. **Step 3: Write** the file. **Step 4: Run** tests and suite → pass.
-- [ ] **Step 5: Commit** `git commit -m "Query library: Q6 which venue moves first"`
+- [x] **Step 2: Run** → fail. **Step 3: Write** the file. **Step 4: Run** tests and suite → pass.
+- [x] **Step 5: Commit** `git commit -m "Query library: Q6 which venue moves first"`
 
 ### Task 7: Q3 opportunities and Q4 survival
 
@@ -389,7 +389,7 @@ other than numbers are rendered as `'…'`. Unknown names in `values` and missin
     `profit_5000ms`): `known_<d>`, `still_<d>_pct` (profit > 0 among known), `profit_left_<d>_pct` (sum of profit at
     the delay ÷ sum of `start_profit` over the known). Order `opportunities DESC, pair_id`.
 
-- [ ] **Step 1: Write the failing tests** (pair A, direction P_YES+K_NO):
+- [x] **Step 1: Write the failing tests** (pair A, direction P_YES+K_NO):
   11-20: e1 10:00:00, 30 s, edge_gone, id `A|P_YES+K_NO|2026-11-20 10:00:00`, start_profit 5, profit_1k 4, actionable
   true, profit_1000ms 0; e2 same second and id, 0.1 s, start_profit 3; e3 23:00:00, 3600 s, `midnight`, start_profit
   10, profit_1k 8, actionable false, profit_1000ms 9. 11-21: e4 `continues`, 00:00:00, 86400 s, `midnight`. 11-22: e5
@@ -404,10 +404,10 @@ other than numbers are rendered as `'…'`. Unknown names in `values` and missin
   - `test_q04_survival`: pair A over 11-20..11-24: `opportunities 4` (e1, e3, e6, e9; not the e8 continues piece),
     `known_1s 3`, `still_1s_pct 66.7`, `profit_left_1s_pct 57.9` (11 ÷ 19, the unknown e9 left out).
   - `test_lint_clean` for both.
-- [ ] **Step 2: Run** `.venv/bin/python -m unittest tests.test_queries_episodes -v` → fail.
-- [ ] **Step 3: Write** the two files.
-- [ ] **Step 4: Run** tests and suite → pass.
-- [ ] **Step 5: Commit** `git commit -m "Query library: Q3 opportunities, Q4 survival by reaction time"`
+- [x] **Step 2: Run** `.venv/bin/python -m unittest tests.test_queries_episodes -v` → fail.
+- [x] **Step 3: Write** the two files.
+- [x] **Step 4: Run** tests and suite → pass.
+- [x] **Step 5: Commit** `git commit -m "Query library: Q3 opportunities, Q4 survival by reaction time"`
 
 ### Task 8: Q7 maker results and Q8 market activity
 
@@ -441,7 +441,7 @@ other than numbers are rendered as `'…'`. Unknown names in `values` and missin
     rows with both bids), `both_sides_pct` (time with both bids ÷ counted time); missing counts are 0. Order
     `date, pair_id, venue`.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `test_q07b_weights`: two kalshi fills of pair A (pessimistic, 1000 ms): size 10, quoted 2.0, realized 1.0, profit
     0.10, capital 5, annualized 10, markout_1s −1.0; size 30, quoted 1.0, realized 2.0, profit 0.60, capital 15,
     annualized 20, markout_1s NULL; plus one pro-rata fill (excluded) → `fills 2, contracts 40, quoted_edge_c 1.25,
@@ -452,10 +452,10 @@ other than numbers are rendered as `'…'`. Unknown names in `values` and missin
     contracts 15, dollar_volume 6.00`; quotes: 1 h with k_yes 0.40 / k_no 0.55 (5¢), 3 h with 0.40 / 0.50 (10¢), 1 h
     with k_no NULL → `typical_spread_c 10.00, both_sides_pct 80.0`; the poly row has `trades 0`.
   - `test_lint_clean` for all four.
-- [ ] **Step 2: Run** `.venv/bin/python -m unittest tests.test_queries_maker -v` → fail.
-- [ ] **Step 3: Write** the four files.
-- [ ] **Step 4: Run** tests and suite → pass.
-- [ ] **Step 5: Commit** `git commit -m "Query library: Q7 maker results, Q8 market activity"`
+- [x] **Step 2: Run** `.venv/bin/python -m unittest tests.test_queries_maker -v` → fail.
+- [x] **Step 3: Write** the four files.
+- [x] **Step 4: Run** tests and suite → pass.
+- [x] **Step 5: Commit** `git commit -m "Query library: Q7 maker results, Q8 market activity"`
 
 ### Task 9: Engine check
 
@@ -481,16 +481,16 @@ other than numbers are rendered as `'…'`. Unknown names in `values` and missin
     `… DIFF 3 of 57 rows` with the first three differences; ends with the total scanned MB and cost (`$5` per TB).
     Exit 0 when all match, 1 otherwise.
 
-- [ ] **Step 1: Write the failing tests:** `test_normalize_and_compare` (`Decimal("1.50")` vs `"1.50"` equal; `True`
+- [x] **Step 1: Write the failing tests:** `test_normalize_and_compare` (`Decimal("1.50")` vs `"1.50"` equal; `True`
   vs `"true"`; `None` vs `""`; one differing cell reported with its index; an extra Athena row reported);
   `test_athena_rows_pages` (a fake client: QUEUED then SUCCEEDED, two result pages, header only on the first →
   three data rows, scanned bytes from the execution); `test_athena_failure` (FAILED with a reason → raises with it);
   `test_main_with_fakes` (fixture data with a q99 sample folder; the fake Athena returns the DuckDB rows as strings →
   output contains `OK`, exit 0; a changed cell → `DIFF`, exit 1).
-- [ ] **Step 2: Run** `.venv/bin/python -m unittest tests.test_check_engines -v` → fail.
-- [ ] **Step 3: Implement** `research/check_engines.py`.
-- [ ] **Step 4: Run** tests and suite → pass.
-- [ ] **Step 5: Commit** `git commit -m "Query library: engine check (DuckDB vs Athena)"`
+- [x] **Step 2: Run** `.venv/bin/python -m unittest tests.test_check_engines -v` → fail.
+- [x] **Step 3: Implement** `research/check_engines.py`.
+- [x] **Step 4: Run** tests and suite → pass.
+- [x] **Step 5: Commit** `git commit -m "Query library: engine check (DuckDB vs Athena)"`
 
 ### Task 10: Real-data checks, speed and docs
 
@@ -509,12 +509,12 @@ other than numbers are rendered as `'…'`. Unknown names in `values` and missin
   followed_60s`); `count_opportunities(episode_rows) -> int` (distinct groups from `_summary_groups`); CLI
   `python -m research.crosscheck --date D --pair P [--source S]` printing SQL and Python values side by side.
 
-- [ ] **Step 1: Write the failing tests** `tests/test_crosscheck.py`: each function on the Task 4–7 fixture scenarios
+- [x] **Step 1: Write the failing tests** `tests/test_crosscheck.py`: each function on the Task 4–7 fixture scenarios
   gives the same numbers as the SQL tests (Q1 75.0/25.0; Q5 37.5/16.7 within 0.2; Q6 moves 3 and 2 at 1¢, 4 and 2
   at 0.5¢; opportunities 5).
-- [ ] **Step 2: Run** → fail. **Step 3: Implement.** **Step 4: Run** tests and suite → pass. **Commit**
+- [x] **Step 2: Run** → fail. **Step 3: Implement.** **Step 4: Run** tests and suite → pass. **Commit**
   `git commit -m "Query library: Python cross-checks for real data"`.
-- [ ] **Step 5: Real data (after the Nov 21 fee rebuild).** With AWS credentials:
+- [x] **Step 5: Real data (after the Nov 21 fee rebuild).** With AWS credentials:
   - `python -m research.query --lint` → no problems; record the largest encoded length.
   - `python -m research.check_engines --from 2026-11-24 --to 2026-11-26` → every query OK (fix any difference in the
     query, with a test, before going on); record the cost.
@@ -523,6 +523,6 @@ other than numbers are rendered as `'…'`. Unknown names in `values` and missin
     fills, contracts and profit equal the sums over Q7a's rows for the same filters.
   - Speed: each query with defaults on 7 days in DuckDB on the laptop: seconds and peak memory
     (`resource.getrusage`), recorded as the first input to 3.I's engine rule.
-- [ ] **Step 6: Docs.** Design §5.10 Results (checks, costs, speed, anything learned); TASKS.md 3.H done with the
+- [x] **Step 6: Docs.** Design §5.10 Results (checks, costs, speed, anything learned); TASKS.md 3.H done with the
   commits; README paragraph; this plan's Progress line. Commit
   `git commit -m "3.H done: query library checked on real data"`.

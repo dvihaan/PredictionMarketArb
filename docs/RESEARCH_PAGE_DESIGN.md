@@ -17,17 +17,17 @@ web page:
 
 ## 2. Stages
 
-| Stage | What |
-|---|---|
-| 3.F | Research tables: `pair_quotes`, `pairs`, `daily_quality` (this document, §3) |
-| 3.G | Nightly publishing on transient machines: processing and analyses off the recorder, results tables, Glue, backfill (§4) |
-| 3.H | Query library: the research questions as explained SQL, both engines where possible |
-| 3.I | Research page: guided mode and SQL mode |
-| 3.J | SQL-mode guidance |
-| 3.K | Plain-English assistant |
-| 3.L | Researcher guide |
-| 3.M | Pair explorer and daily report page |
-| 3.N | Move the old analyzer scripts to `deprecated/` |
+| Stage | What | Status |
+|---|---|---|
+| 3.F | Research tables: `pair_quotes`, `pairs`, `daily_quality` (this document, §3) | done 2026-11-29 |
+| 3.G | Nightly publishing on transient machines: processing and analyses off the recorder, results tables, Glue, backfill (§4) | done 2026-12-02 |
+| 3.H | Query library: the research questions as explained SQL, both engines where possible | done 2026-12-03 |
+| 3.I | Research page: guided mode and SQL mode | done 2026-12-04 |
+| 3.J | SQL-mode guidance | done 2026-12-04 |
+| 3.K | Plain-English assistant | done 2026-12-04 |
+| 3.L | Researcher guide | in progress (§7) |
+| 3.M | Pair explorer and daily report page | not started |
+| 3.N | Move the old analyzer scripts to `deprecated/` | not started |
 
 ## 3. Stage 3.F: research tables (approved by Binoy, 2026-11-28)
 
@@ -1056,7 +1056,7 @@ These numbers are this stage's (§5.10 has its own R1–R16), so a reference rea
 | P2 | Parked: the date warning also fires on exclusive bounds (`< '2026-12-03'` when the range ends on 12-02) and on `<>`, `NOT IN`, `NOT BETWEEN` | a needless warning; never blocks a run |
 | P3 | Parked: the browser stops reading at the row cap but does not cancel DuckDB's result, which is dropped at the next statement | memory no worse than before the cap |
 
-## 7. Stage 3.L: researcher guide (for Binoy's approval, 2026-12-04)
+## 7. Stage 3.L: researcher guide (approved by Binoy, 2026-12-04)
 
 ### 7.1 Why
 

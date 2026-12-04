@@ -1,5 +1,9 @@
 # Research questions for discussion
 
+> **Status, 2026-12-04:** written 2026-11-28 for discussion, before the research page existed. The questions became the
+> query library (3.H) and the page (3.I–3.K) is built, so §3's numbers (Nov 16–17) and §4's future tense are history.
+> How to use the page for the research is the researcher guide, [RESEARCH_GUIDE.md](RESEARCH_GUIDE.md) (3.L, in progress).
+
 ## 1. Purpose
 
 The recorder captures every order-book change and every trade for the matched pairs on Kalshi and

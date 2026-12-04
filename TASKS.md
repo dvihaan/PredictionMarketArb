@@ -2,6 +2,8 @@
 
 Branch: `arch-redesign` · Foundational plan: [docs/ARCHITECTURE_PLAN.md](docs/ARCHITECTURE_PLAN.md)
 
+**Now (2026-12-04):** Stages 0, 2 and 5 done; Stage 1 done except watching Polymarket's book-mismatch rate; Stage 6 done except 6.4's re-verify method and 6.5's Cost Explorer check; 3.A–3.K done (merged to `main` 2026-12-04, deployed and checked live). **In progress:** 3.L researcher guide ([plan](docs/superpowers/plans/2026-12-04-researcher-guide.md)). **Next:** 3.M, 3.N, Stage 4 (pair discovery), 7.2 (handoff notes). **Open follow-ups:** Cost Explorer shows Bedrock under the `Project` tag (3.K, 6.5); a Content-Security-Policy for the page; the final review's parked items (3.K); open questions below.
+
 Status legend: `[ ]` not started · `[~]` in progress · `[x]` done · `[?]` blocked on a decision
 
 **Working rules**
