@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Progress:** approved 2026-12-03. Done and reviewed: Tasks 1–14 (Task 12's comparison run: Binoy chose Opus 5.5). Next: Task 15 (merge the lanes, Binoy deploys, live checks), with Tasks 16–17 started alongside.
+**Progress:** approved 2026-12-03. Done and reviewed: Tasks 1–14 (Task 12's comparison run: Binoy chose Opus 5.5). Task 15: lanes merged (864 tests pass); waiting on Binoy's deploy. Tasks 16–17 in progress alongside.
 
 **Goal:** The password-protected research page with a guided mode and a SQL mode (3.I), SQL-mode guidance (3.J) and a
 plain-English assistant on Bedrock (3.K), giving the laptop library's numbers in the browser and on Athena.
@@ -582,7 +582,7 @@ Stack changes:
 
 ### Task 15 (Controller with Binoy): Deploy, publish and check the base page
 
-- [ ] **Step 1:** merge `lane-p`, `lane-s` and `lane-g` into `arch-redesign`; full suite green; remove the three
+- [x] **Step 1:** merge `lane-p`, `lane-s` and `lane-g` into `arch-redesign`; full suite green; remove the three
   worktrees.
 - [ ] **Step 2 (Binoy):** `PLAN_ONLY=1 infra/deploy.sh` to see the change set, then `infra/deploy.sh`.
 - [ ] **Step 3:** `infra/update.sh site`; open the page; then `research.page_check` on the live page (password from SSM in
