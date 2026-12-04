@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Progress:** approved 2026-12-03. Done and reviewed: Tasks 1–17; Task 18 Steps 1, 2 and 4 (lanes merged and published; guidance and assistant checked live; long answers allowed up to 5 minutes, Binoy 2026-12-04; cap and rate limit refuse as designed; design §6.10 and §6.11). Step 3 (Cost Explorer tag) waits a day; Step 5 (final review) next.
+**Progress:** done 2026-12-04. All 18 tasks done and reviewed; deployed and checked live; the final whole-branch review's findings fixed and checked live (design §6.10, rulings §6.11). Task 18 Step 3 (Cost Explorer shows Bedrock's cost under the project tag) is a TASKS.md follow-up for 2026-12-05.
 
 **Goal:** The password-protected research page with a guided mode and a SQL mode (3.I), SQL-mode guidance (3.J) and a
 plain-English assistant on Bedrock (3.K), giving the laptop library's numbers in the browser and on Athena.
@@ -661,4 +661,4 @@ Stack changes:
   tag; if not, bring the fallback (a separate Bedrock budget) to Binoy.
 - [x] **Step 4:** docs: design §6 results (checks, measurements, model, costs), TASKS.md (3.I, 3.J, 3.K done, decisions),
   README (the page's two modes, `update.sh site`, `ops.sh assistant`), the plan's progress line.
-- [ ] **Step 5:** whole-branch review and finishing (subagent-driven development's final review).
+- [x] **Step 5:** whole-branch review and finishing (subagent-driven development's final review).

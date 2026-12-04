@@ -992,6 +992,15 @@ the longest inputs the API allows a question can need more, and the reservation 
 month may end that much over $50 as the library grows. Rejected: holding $0.64 a question (80,000 tokens) and
 cutting the editor SQL sent with a question to 8,000 characters.
 
+**Final review (2026-12-04, Opus, whole branch).** Ready to merge with fixes: one critical race (two runs building the
+browser's views at once could draw one date range's numbers under another's filters; reproduced), and the fixes in
+§6.11 R34, R36 and R37; Binoy chose to keep the reservation size (above) and the blank for Q2's pair (TASKS.md
+decisions log). Checked live after the deploy: SHOW TABLES and DESCRIBE on Athena (Athena writes them as `.txt`); a
+leading comment runs; `EXPLAIN ANALYZE` and a statement hidden behind `\r` are refused; `/assistant/` is 403; Q2 shows
+its SQL with a blank where the pair goes and Run, Copy and Open in SQL mode off; a date outside the data range warns;
+`SELECT * FROM pair_quotes` stops at "first 200,000 of more than 200,000 rows" (4 s); all 12 library queries on Auto
+equal the laptop's (Q6 and Q8 on Athena).
+
 **Left open:** that Bedrock's cost carries the project tag in Cost Explorer (it shows a day later; TASKS.md 3.K;
 the `Project` cost allocation tag is active and the inference profiles carry it). A Content-Security-Policy for the
 page (TASKS.md 3.K follow-ups).
@@ -1036,3 +1045,13 @@ These numbers are this stage's (§5.10 has its own R1–R16), so a reference rea
 | R28 → | An answer for engine "both" is checked with DuckDB `EXPLAIN` only: Auto runs in the browser unless the estimate passes `THRESHOLD_BYTES`, the prompt makes "both" SQL portable, and an Athena `EXPLAIN` on every answer would add a round trip | a rare "✓ compiles" answer fails on Athena when Auto moves it there; the run shows Athena's error |
 | R29 | `research.wasm_parity` on a warm cache was skipped in the live checks: the live page (real Chrome, DuckDB-WASM) gave the laptop's `library.run` hash on all 12 queries at defaults and 4 at the full range, which is the stronger check; the Node parity ran earlier | none (a Node-only difference would not reach the page) |
 | R30 → | The README items (the research page's Guided and SQL modes and the assistant, publishing with `infra/update.sh site`, reading the assistant's records with `infra/ops.sh assistant`) go into TASKS.md 7.1 (the README rewrite), not the old README body: the README is still the original with a banner, and §6 documents them now | the README lacks the page until 7.1 |
+| R31 → | The worker's Bedrock connect timeout is 5 s (not 10): connect + read must fit inside the worker's deadline with room for the reads before the call, and 10 + 280 = 290 would have refused every question | a connect slower than 5 s fails the question with an error |
+| R32 → | The Bedrock read timeout is 270 s (not 280), leaving 15 s inside the 290 s deadline for the work before the call, a cold start included; still far above any answer seen (longest 74 s) and within Binoy's "up to 5 minutes" | an answer taking 270–280 s fails as before |
+| R33 | The Cost Explorer check of Bedrock's tag is a TASKS.md follow-up (Cost Explorer lags a day) and does not hold the merge; the `Project` cost allocation tag is active and the inference profiles carry it | an untagged Bedrock cost escapes the project budget until a separate budget is added |
+| R34 → | The final review's fixes: one lock across "build the views + run" and "+ explain" in `Browser`; at most 200,000 rows loaded (an Athena result over 50 MB offered as a download); a warning for literal dates outside SQL mode's data range on the browser engine, and "Put in the editor" widens the range; the spend reservation and its `ask#` item written in one DynamoDB transaction, and `release` likewise (so the manual reversal in `ask` is gone); `/api/query` accepts leading comments; `assistant/` denied to CloudFront in the bucket policy and an undecodable path is 403; Q6/Q8's engine note carried into SQL mode; SHOW/DESCRIBE results read from Athena's `.txt`; the browser rebuilds its views after a statement that is not a read, and the self-check refuses a `;` with more SQL; the worker's library cache expires after 5 minutes; a refused ask keeps guided mode's context; SQL mode's text and range kept in the browser's storage; DOM tests of the guide and assistant screens; the bundle refuses an engine note other than "athena". Not built: an ops repair command for the spend item (the transactions remove the leak) | a leak from a future bug would need a manual fix of the month item |
+| R35 | The review's Content-Security-Policy suggestion is a TASKS.md follow-up, not part of 3.K: outside the design, and it can break DuckDB-WASM's blob worker, CodeMirror and SheetJS loading | no defense in depth against a compromised pinned CDN script until then |
+| R36 → | A `--` comment ends at a carriage return as well as a line feed in the API's read-only check (and the page's copies), as Athena's engine ends it; `EXPLAIN ANALYZE` does not count as a read for the browser's views | none |
+| R37 → | `/api/query` refuses `EXPLAIN ANALYZE` (Athena runs its statement; the API role can write under its result and record folders); plain `EXPLAIN` stays | a user can't EXPLAIN ANALYZE on Athena from the page |
+| P1 | Parked: `common.charge` (a plain update of the month) can fail against a transaction in flight; the worker retries once, so a cost is lost only on two collisions in a row | a question's cost uncounted, rarely |
+| P2 | Parked: the date warning also fires on exclusive bounds (`< '2026-12-03'` when the range ends on 12-02) and on `<>`, `NOT IN`, `NOT BETWEEN` | a needless warning; never blocks a run |
+| P3 | Parked: the browser stops reading at the row cap but does not cancel DuckDB's result, which is dropped at the next statement | memory no worse than before the cap |
