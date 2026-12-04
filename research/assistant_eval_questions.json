@@ -12,7 +12,7 @@
   {"n": 11, "source": "§7 how gaps close", "question": "When a gap closes, which venue's price move closes it, Kalshi's or Polymarket's?"},
   {"n": 12, "source": "§7 gaps by topic", "question": "Do politics, awards and rankings pairs behave differently: how often do they have a gap after fees, and how big does it get?"},
   {"n": 13, "source": "§7 time to resolution", "question": "Do gaps get smaller as a pair gets closer to its expected resolution date?"},
-  {"n": 14, "source": "§7 fee change", "question": "Polymarket lowered its fees for some categories from November 20. Did the gaps after fees change between before and after that date?"},
+  {"n": 14, "source": "§7 fee change", "question": "Polymarket announced it would lower its fees for some categories from November 20. Did the gaps after fees change between before and after that date?"},
   {"n": 15, "source": "§7 big trades", "question": "What do both venues' prices do in the 10 seconds after a large trade on either venue?"},
   {"n": 16, "source": "§6.4 mockup", "question": "Which pairs had a tradable gap for more than an hour in total last week, and how big did it get?"},
   {"n": 17, "source": "§6.4 mockup", "question": "At which hours of the day were gaps after fees most common last week?"},
