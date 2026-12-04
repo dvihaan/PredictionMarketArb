@@ -834,6 +834,27 @@ values). Checks warn; they never block Run.
   DynamoDB counter). Records are never deleted.
 - Model: Claude Opus 5.5 by default; the build measures Opus 5.5 against Sonnet 5.5 on real questions (right answers,
   time, cost) and brings the choice to Binoy.
+- Measured 2026-12-03 (`research/assistant_eval.py`, 20 questions: Q1–Q10 in plain words, the five §7 points, five
+  free questions; engine "both"; the laptop's DuckDB over the latest 7 data days). The answers were graded blind
+  (A/B shuffled per question) against the library's definitions:
+
+  | | Opus 5.5 | Sonnet 5.5 |
+  |---|---|---|
+  | Compiled first try | 20 / 20 | 20 / 20 |
+  | Ran without error | 20 / 20 | 20 / 20 |
+  | Answered (yes / partly / no) | 20 / 0 / 0 | 19 / 1 / 0 |
+  | Better answer of the two | 6 questions | 1 question (13 even) |
+  | Median seconds (slowest) | 21.7 (48.7) | 13.3 (30.2) |
+  | Cost per question, prompt cached | $0.075 | $0.034 |
+  | First question in 5 minutes (writes the cache) | $0.28 | $0.14 |
+
+  Opus's better answers kept the literal question (any stale quote, not either; days with zero shown; per-pair rows
+  where pairs differ). Sonnet's one was a tighter summary (Q15). The prompt is about 45,000 tokens.
+- Forced tool use is not available on these models (Bedrock rejects `toolChoice` "tool" and "any" for Opus 5.5 and
+  Sonnet 5.5), so the worker offers the `answer` tool with `toolChoice` auto and the prompt tells it to answer
+  through it; a reply without the call is shown as "The assistant gave no SQL" (none in the 40 answers). Thinking is
+  always on with these models and counts toward the output limit, so the limit is 12,000 tokens (answers used 1,000
+  to 5,600); the most one question is held against the cap is then $0.54 on Opus, $0.27 on Sonnet (ruling R25).
 - Self-check (Binoy's decision): the page plans the SQL where it will run (DuckDB `EXPLAIN` in the browser, which
   reads only file footers; or Athena `EXPLAIN`, which scans no data). On an error it sends one retry with the error
   message; the answer then shows "✓ compiles" or "⚠ did not compile" with the error. Nothing the assistant writes
