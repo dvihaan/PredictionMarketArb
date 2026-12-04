@@ -38,8 +38,13 @@ import common
 # as Athena's engine (Trino) ends it: "-- x\rDROP TABLE t" is a DROP to Athena, so it must not be read as a comment that
 # runs on to a later SELECT. What follows a comment (\r\n, \r or \n) is whitespace. The repetition is possessive (*+,
 # Python 3.11 and later; the functions run on 3.12): once the comments are passed it never backtracks into them, so a
-# text of many comments costs linear time, not exponential.
+# text of many comments costs linear time, not exponential. EXPLAIN is allowed only in its plain form: EXPLAIN ANALYZE
+# executes the statement it explains (so EXPLAIN ANALYZE UNLOAD ... would write files), and EXPLAIN_ANALYZE refuses it.
 READ_ONLY = re.compile(r"(?:\s+|--[^\r\n]*|/\*.*?\*/)*+(select|with|show|describe|explain)\b", re.I | re.S)
+# EXPLAIN then ANALYZE, with whitespace or comments between them (and so also EXPLAIN ANALYZE VERBOSE). Same comment and
+# repetition rules as READ_ONLY.
+EXPLAIN_ANALYZE = re.compile(r"(?:\s+|--[^\r\n]*|/\*.*?\*/)*+explain\b(?:\s+|--[^\r\n]*|/\*.*?\*/)*+analyze\b",
+                             re.I | re.S)
 ATHENA_ID = re.compile(r"[0-9a-f-]{36}")
 RESULT_FILE = re.compile(r"s3://[^/]+/athena-results/(?P<name>(?P<id>[0-9a-f-]{36})\.(?:csv|txt))")
 QUESTION_ID = common.QUESTION_ID
@@ -107,7 +112,7 @@ def running(athena, workgroup):
 def start_query(athena, sql):
     workgroup, database, max_running = os.environ["WORKGROUP"], os.environ["DATABASE"], int(os.environ["MAX_RUNNING"])
     sql = (sql or "").strip().rstrip(";").strip()
-    if not READ_ONLY.match(sql) or ";" in sql:
+    if not READ_ONLY.match(sql) or ";" in sql or EXPLAIN_ANALYZE.match(sql):
         return reply(400, {"error": "Only one SELECT, WITH, SHOW, DESCRIBE or EXPLAIN statement is allowed."})
     if running(athena, workgroup) >= max_running:
         return reply(429, {"error": f"{max_running} queries are already running; try again shortly."})

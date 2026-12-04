@@ -489,6 +489,22 @@ class QueryTest(ApiCase):
             self.assertEqual((code, body), (200, {"id": QID}), repr(sql))
         self.assertEqual(self.athena.started[0]["QueryString"], "-- why this query\r\nSELECT 1")
 
+    def test_explain_analyze_is_refused_because_it_runs_its_statement(self):
+        """EXPLAIN ANALYZE executes the statement it explains, so an UNLOAD inside it would write files: refused, as any
+        statement that is not allowed is; plain EXPLAIN stays."""
+        for sql in ("EXPLAIN ANALYZE SELECT 1", "explain  analyze verbose SELECT 1",
+                    "EXPLAIN /* c */ ANALYZE UNLOAD (SELECT 1) TO 's3://b/x/' WITH (format='TEXTFILE')",
+                    "-- c\nEXPLAIN\nANALYZE SELECT 1"):
+            for code, body in (self.call("GET", "/api/query", {"sql": sql}),
+                               self.call("POST", "/api/query", body={"sql": sql})):
+                self.assertEqual((code, body), (400, {"error": TOO_MANY_STATEMENTS}), sql)
+        self.assertEqual(self.athena.started, [])
+        for sql in ("EXPLAIN SELECT 1", "EXPLAIN (TYPE DISTRIBUTED) SELECT 1", "SELECT 'explain analyze' AS x"):
+            code, body = self.call("POST", "/api/query", body={"sql": sql})
+            self.assertEqual((code, body), (200, {"id": QID}), sql)
+        self.assertEqual([s["QueryString"] for s in self.athena.started],
+                         ["EXPLAIN SELECT 1", "EXPLAIN (TYPE DISTRIBUTED) SELECT 1", "SELECT 'explain analyze' AS x"])
+
     def test_a_text_of_many_comments_is_judged_quickly(self):
         import time
         started = time.monotonic()
