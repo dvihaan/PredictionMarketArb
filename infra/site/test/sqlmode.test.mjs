@@ -13,7 +13,7 @@ import { Runner, THRESHOLD_BYTES } from "../js/engines.js";
 import { CHANGED_NOTE, createRunSession, queryFailedText } from "../js/guided.js";
 import { CODEMIRROR } from "../js/versions.js";
 import {
-  SQL_CHANGED_NOTE, defaultRange, engineView, openInSqlMode, rangeProblem, sqlEngineChoice, takePending,
+  SQL_CHANGED_NOTE, defaultRange, engineView, openInSqlMode, rangeProblem, runValues, sqlEngineChoice, takePending,
 } from "../js/sqlmode.js";
 
 // ---- a manifest -------------------------------------------------------------------------------------------------------------
@@ -161,20 +161,32 @@ function fakeUi() {
   return ui;
 }
 
-const RUN = { sql: "SELECT 1", from: "2026-11-23", to: "2026-11-29", engine: "auto" };
+// What the page holds: the SQL, the data range and the engine the user chose (null for Auto).
+const STATE = { sql: "SELECT 1", from: "2026-11-23", to: "2026-11-29", forced: null };
 
-test("run session for SQL mode: editing the SQL, the range or the engine after a run marks the result, with SQL mode's own note", async () => {
+test("runValues: what makes a result out of date is the SQL and the data range, not the engine (both engines give the same numbers)", () => {
+  assert.deepEqual(runValues(STATE), { sql: "SELECT 1", from: "2026-11-23", to: "2026-11-29" });
+  assert.deepEqual(runValues({ ...STATE, forced: "athena" }), runValues(STATE));
+  assert.deepEqual(runValues({ ...STATE, forced: "browser" }), runValues(STATE));
+});
+
+test("run session for SQL mode: editing the SQL or the range after a run marks the result, with SQL mode's own note; switching engine does not", async () => {
   const ui = fakeUi();
   const s = createRunSession({ runner: new Runner(), ui, changedNote: SQL_CHANGED_NOTE });
-  assert.equal((await s.start(RUN, async () => "rows")).outcome, "done");
+  assert.equal((await s.start(runValues(STATE), async () => "rows")).outcome, "done");
   assert.deepEqual([ui.stale, ui.status], [false, ""]);
-  s.edited({ ...RUN, sql: "SELECT 2" });
+  s.edited(runValues({ ...STATE, sql: "SELECT 2" }));
   assert.deepEqual([ui.stale, ui.status], [true, SQL_CHANGED_NOTE]);
-  s.edited({ ...RUN });                                       // typed back: current again
+  s.edited(runValues(STATE));                                 // typed back: current again
   assert.deepEqual([ui.stale, ui.status], [false, ""]);
-  s.edited({ ...RUN, from: "2026-11-24" });
+  s.edited(runValues({ ...STATE, from: "2026-11-24" }));
   assert.equal(ui.stale, true);
-  s.edited({ ...RUN, engine: "athena" });
+  s.edited(runValues({ ...STATE, to: "2026-11-28" }));
+  assert.equal(ui.stale, true);
+  s.edited(runValues(STATE));
+  s.edited(runValues({ ...STATE, forced: "athena" }));        // the engine control: the result stays as it is
+  assert.deepEqual([ui.stale, ui.status], [false, ""]);
+  s.edited(runValues({ ...STATE, forced: "browser", sql: "SELECT 2" }));   // an engine switch does not hide an edit made with it
   assert.equal(ui.stale, true);
   assert.match(SQL_CHANGED_NOTE, /SQL/);
   assert.notEqual(SQL_CHANGED_NOTE, CHANGED_NOTE);
@@ -183,8 +195,8 @@ test("run session for SQL mode: editing the SQL, the range or the engine after a
 test("run session: without a note of its own it says what guided mode says", async () => {
   const ui = fakeUi();
   const s = createRunSession({ runner: new Runner(), ui });
-  await s.start(RUN, async () => "rows");
-  s.edited({ ...RUN, sql: "SELECT 2" });
+  await s.start(runValues(STATE), async () => "rows");
+  s.edited(runValues({ ...STATE, sql: "SELECT 2" }));
   assert.equal(ui.status, CHANGED_NOTE);
 });
 

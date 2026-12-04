@@ -61,6 +61,13 @@ export function sqlEngineChoice({ manifest, sql, from, to, forced }) {
   return { tables, from, to, bytes, auto: chooseEngine({ bytes }), engine: chooseEngine({ bytes, forced: choice }), forced: choice };
 }
 
+/** The values a result is judged by (`createRunSession`): the SQL and the data range. Not the engine: both engines give the same
+ *  numbers, so choosing the other one leaves a result on screen as good as it was (as in guided mode). `state` is {sql, from, to,
+ *  forced}; only the first three count. */
+export function runValues({ sql, from, to }) {
+  return { sql, from, to };
+}
+
 /** What the engine control shows: `segments` [{value, label, pressed}] for Auto (which says what it would pick), Browser and Athena,
  *  and `text`, where it will run and how much it reads, worded as guided mode words it. */
 export function engineView(choice) {
@@ -133,7 +140,7 @@ export async function mountSqlMode(root, ctx) {
     const button = el(doc, "button", { type: "button" });
     button.addEventListener("click", () => {
       kept.forced = value === "auto" ? null : value;
-      changed();
+      refresh();                                          // the next Run, the label and the size line: not a change of SQL or range
     });
     return button;
   });
@@ -164,7 +171,7 @@ export async function mountSqlMode(root, ctx) {
   let ranEngine = null;                                   // where the latest run went
   const listeners = new Set();
   const sqlText = () => (editor === null ? kept.sql : editor.getDoc());
-  const values = () => ({ sql: sqlText(), from: kept.from, to: kept.to, engine: kept.forced ?? "auto" });
+  const values = () => runValues({ ...kept, sql: sqlText() });
 
   const session = createRunSession({
     runner: ctx.runner,
