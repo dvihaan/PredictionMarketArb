@@ -610,6 +610,8 @@ Goal: a **separate agent** that periodically compares Kalshi and Polymarket and 
 | 2026-12-03 | 3.I–3.K design approved (design §6), with the builder check's answers folded in | Binoy |
 | 2026-12-03 | 3.K assistant model: Claude Opus 5.5 (measured against Sonnet 5.5 on 20 questions, graded blind: 20/20 right vs 19/20, better on 6 vs 1; $0.075 vs $0.034 a question; design §6.4) | Binoy |
 | 2026-12-03 | A late hedge (episodes `profit_50ms`…`profit_5000ms`) keeps its small loss (−$0.01 in 681 of 12,933 rows) rather than being clamped to 0; the column descriptions and Q4's caveat now say so | Binoy |
+| 2026-12-04 | Deploys send the stack template as written: `deploy.sh` uploads the functions' code itself (a fixed-content zip, `code/lambda/<sha256>.zip`, passed as `ApiCodeBucket`/`ApiCodeKey`) instead of `aws cloudformation package`, whose rewrite of `!GetAtt` made CloudFormation want to replace the recorder (the guard stopped it; ed42482) | Binoy |
+| 2026-12-04 | Research page engine rule (measured on the live page): Auto runs in the browser up to 50 MB of files and on Athena above; Q6 and Q8 always on Athena unless the user switches (Q8 needs 2 GB of browser memory over 18 days, Athena 11 s; Q6 62 s in the browser, 9 s on Athena); design §6 | Binoy |
 
 ## Open questions
 1. **Recorded data is in git.** `data/books.sqlite` (86 MB) and its `-wal`/`-shm` files are committed. GitHub warns on files over 50 MB and blocks files over 100 MB. Proposal: stop tracking `data/` on this branch (`git rm --cached` + `.gitignore`) after migrating to S3. Purging it from git history is a destructive rewrite; Binoy and Vihaan decide.
