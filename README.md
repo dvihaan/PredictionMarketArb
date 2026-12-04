@@ -1,151 +1,331 @@
-> **Note (2026-11-16):** this project is being redesigned on the `arch-redesign` branch: see [docs/ARCHITECTURE_PLAN.md](docs/ARCHITECTURE_PLAN.md) and [TASKS.md](TASKS.md). Files have moved: `edge.py`, `maker.py` and the analyzers are in `analysis/`, tests are in `tests/`, and the old recorder and its tools are in `deprecated/` (reference only). The instructions below describe the old recorder and will be rewritten.
+# PredictionMarketArb
 
-> **Query library (Stage 3.H):** the research questions in [docs/RESEARCH_QUESTIONS.md](docs/RESEARCH_QUESTIONS.md) are answered by the SQL files in [research/queries/](research/queries/), one per question (Q7 is three), each with a header that says what it asks, why, what a row is, its caveats and its filters ([docs/RESEARCH_PAGE_DESIGN.md](docs/RESEARCH_PAGE_DESIGN.md) §5). The same text runs in DuckDB and Athena. On a laptop: `python -m research.query q01` runs a query over the published results (source from `PMA_URL` and `PMA_PASSWORD`, or `--source`), `--set name=value` changes a filter, `--sql` prints the filled SQL, and `python -m research.query --lint` checks every file. `python -m research.check_engines --from D --to D` runs every query in both engines and compares the rows (needs AWS credentials; costs a fraction of a cent), and `python -m research.crosscheck --date D --pair P` recomputes Q1, Q5 and Q6 for one pair-day in plain Python.
+Records the public order books and trades of matched Kalshi and Polymarket markets, and measures whether
+cross-venue arbitrage exists after fees. It is read-only: it places no orders.
 
-# Prediction market book recorder
+## What it is
 
-Records public Kalshi and Polymarket order books and trades for the rule-checked pairs in `watchlist.json`, then measures two things:
+The same event is sometimes priced differently on the two venues. Then YES on one and NO on the other together cost less
+than $1 after fees, and exactly one of them pays $1. This project records every order-book change and every trade for the matched pairs
+in [`watchlist.json`](watchlist.json) (57 at the start) and asks two questions: do such gaps exist after fees, and could
+anyone trade them? It measures two ways to trade a gap:
 
-- **Taker on both legs** (`analyze_stream.py`): how often a hedged pair was profitable after fees, at what size, and for how long.
-- **Maker on one leg** (`analyze_maker.py`): what a resting bid on one venue, hedged as a taker on the other, would have been filled for and earned.
+- **Taker on both legs:** buy both sides at once from the posted offers.
+- **Maker on one leg:** rest a bid on one venue and, when it fills, hedge as a taker on the other.
 
-It is read-only: it uses no API keys and places no orders.
+In the pairs file, 31 pairs are marked `read-close` and 26 `template-read`, by how far their rules were checked. Neither
+mark clears a pair for trading. The running recorder reads its own copy, `ref/pairs/current.json` in the data bucket, every
+5 minutes. Setup seeds that copy from `watchlist.json` once, so later edits to the file do not reach a running system by
+themselves: to change the watched pairs, replace that file in S3. A market that closes stops being recorded.
 
-## Use
+The original recorder, the fee-aware edge math, the maker simulation and the first analyzers are Vihaan's, built on his
+hand-matched, rule-checked pairs; `analysis/edge.py` and `analysis/maker.py` are kept unchanged. The AWS system, nightly
+publishing and research page are built around them. How to do research with the data is in the researcher guide
+([`docs/RESEARCH_GUIDE.md`](docs/RESEARCH_GUIDE.md), in progress: TASKS.md 3.L). The first version, a laptop recorder
+writing SQLite, is in [`deprecated/README.md`](deprecated/README.md).
 
-Requires Python 3 and `requests`.
+## How it works
+
+```mermaid
+flowchart LR
+  K[Kalshi WebSocket] --> R
+  P[Polymarket WebSocket and REST] --> R
+  R["recorder<br/>small EC2 machine"] -->|"raw files, every 5 min"| S3[("S3 data bucket")]
+  SCH["EventBridge Scheduler<br/>00:30 and every 3 h, UTC"] --> J["job machines<br/>start, work, delete themselves"]
+  J <--> S3
+  S3 --- GL["Glue tables"] --- AT["Athena"]
+  S3 --> CF["CloudFront<br/>password"]
+  CF --> PG["research page<br/>DuckDB in the browser"]
+  CF --> API["API function"]
+  API --> AT
+  API --> AW["assistant function"] --> BR["Claude on Bedrock"]
+```
+
+- **Recorder** (`recorder/`). One small EC2 machine (t4g.micro) with a public IPv4 address (Kalshi has no IPv6) and no
+  inbound ports. It streams Kalshi (WebSocket, needs a read-only API key) and Polymarket (public WebSocket, YES tokens only),
+  rebuilds every book, checks Polymarket's books against REST every 30 s, and polls REST trades every minute. It writes
+  compressed raw files in 5-minute windows, uploads them to S3, and sends a heartbeat to CloudWatch every minute. It runs
+  nothing else, so processing can never cause a gap in the data.
+- **Job machines** (`jobs/`, `infra/jobs/boot.sh`). EventBridge Scheduler starts a fresh EC2 machine at 00:30 UTC (the
+  nightly job) and at 03:15, 06:15, … 21:15 UTC (the refresh). It installs the commit last deployed with `infra/update.sh`,
+  takes a lock in S3, does its job and deletes itself.
+  - **Nightly:** re-fetches yesterday's Polymarket trades (the venue publishes them minutes late), turns the raw files into
+    clean Parquet tables (`books`, `trades`, `coverage`), takes the day's reference snapshot (pairs, market rules and status,
+    the 3-month T-bill yield), then runs the analyses side by side and publishes their tables: `pair_quotes`, `episodes`,
+    `maker_fills_baseline`, `maker_fills_live`, `pairs` and `daily_quality`.
+  - **Refresh:** rebuilds today's clean tables so far. It runs no analyses.
+- **Storage.** One private S3 bucket, kept forever:
+
+  | Prefix | Holds |
+  |---|---|
+  | `raw/` | the recorder's raw files: every WebSocket message with our receive time |
+  | `curated/` | clean Parquet by venue and date (`books/`, `trades/`, `coverage/`), the analysis tables (`results/<table>/`), `manifest.json` (the file list the page and laptop cache read), `_state/` (end-of-day books) |
+  | `ref/` | the pairs file and a daily copy, market rules and status, the T-bill rate |
+  | `assistant/` | the assistant's questions and answers (never served to the page) |
+  | `athena-results/`, `jobs/`, `code/`, `deploy/` | Athena output (deleted after 7 days), the job lock and start-up logs, the API functions' code, the staged template |
+
+- **Querying.** A Glue database describes nine tables (`books`, `trades`, `coverage` and the six result tables). An Athena
+  workgroup cuts off any query that scans more than 10 GiB. CloudFront sits in front of the bucket: a function checks the
+  password, then serves the research page, the data files and `/api/*`. The API function runs read-only Athena queries and
+  takes the assistant's questions; a second function asks Claude on Amazon Bedrock; a DynamoDB table counts the month's spend.
+- **Alarms.** Nine CloudWatch alarms and the budget email through one SNS topic ([Operations](#operations)).
+
+The AWS side is one CloudFormation stack, [`infra/stack.yaml`](infra/stack.yaml), in `us-east-2` (next to Kalshi's servers).
+[`docs/ARCHITECTURE_PLAN.md`](docs/ARCHITECTURE_PLAN.md) is the foundational plan; a note at its top lists what has changed
+since. Where documents and code disagree, the code and TASKS.md win.
+
+## Repository layout
+
+| Folder | Contents |
+|---|---|
+| `recorder/` | The live recorder (`python -m recorder.main`) and the processing code the job machines run (`python -m recorder.compact`, the trade re-fetch, reference snapshots) |
+| `analysis/` | The edge and maker math (`edge.py`, `maker.py`: Vihaan's, unchanged), the taker episodes, the maker models, the research tables, data access (`data.py`) and `python -m analysis.run` (rebuilds the analyses on a laptop; options in its docstring). `analyze_stream.py` and `analyze_maker.py` are his original analyzers over the old SQLite file, due to move to `deprecated/` (TASKS.md 3.N) |
+| `jobs/` | What a job machine runs: nightly, refresh and rebuild, the S3 lock, day status files, the parallel job runner |
+| `research/` | The query library (`queries/*.sql`, one file per question) and its loader, the page's shared data (`site_data/`), and the checks that compare engines and the live page |
+| `infra/` | The stack, `deploy.sh`, `update.sh`, `ops.sh`, the change-set guard, the API functions (`api/`), the research page (`site/`), and the machines' start-up scripts (`server/`, `jobs/`) |
+| `tools/` | Utilities outside the running system: `query.py` (SQL from a laptop), `migrate_sqlite.py`, `probe_ws.py`, `wasm/` (browser parity check) |
+| `tests/` | All tests, with captured feed messages in `tests/fixtures/` |
+| `docs/` | Designs, the research questions and guides ([Documents](#documents)) |
+| `deprecated/` | The original laptop recorder and scripts, reference only |
+| `data/` | The original laptop recording (SQLite) and its CSV outputs, still in git (TASKS.md open question 1) |
+| root | `watchlist.json`, `requirements.txt` (recorder), `requirements-jobs.txt` (job machines), `requirements-dev.txt` (laptop), `TASKS.md` |
+
+## The research page
+
+Open the address from the stack's `WebUrl` output and sign in with the web password, which `infra/deploy.sh` creates once and
+keeps in SSM Parameter Store. Anyone who runs the stack can read both (researchers without AWS access are given them):
 
 ```bash
-python test_edge.py
+out() { aws cloudformation describe-stacks --region us-east-2 --stack-name prediction-market-arb \
+          --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text; }
+out WebUrl                                   # the page's address
+aws ssm get-parameter --region us-east-2 --name /prediction-market-arb/web/password --with-decryption \
+  --query Parameter.Value --output text      # the password
 ```
+
+Later commands reuse the `out` helper.
+
+- **Guided mode.** Pick a question, set its filters and press Run. The SQL it runs is shown beside the filters and changes as
+  you do. The list is the query library: ten questions as twelve queries (Q7 is three), in four groups. Results can be sorted,
+  filtered, and downloaded as CSV or Excel. "Open in SQL mode" copies the SQL into the editor, and the address keeps the
+  question and filters, so a link reproduces a result.
+- **SQL mode.** An editor with highlighting and autocomplete. A panel lists the nine tables with plain descriptions, columns
+  and rough size per day, and inserts them on click. Start from any library query or from building blocks (a date filter,
+  read-close pairs only, per-minute buckets, share of time). Checks run as you type (a big table without a date filter,
+  DuckDB-only SQL sent to Athena). They warn and never block Run.
+- **Assistant.** Type a question in English. Claude (Opus 5.5 by default) writes SQL and a short explanation for the engine you
+  chose. The page checks that the SQL compiles (a plan, no data read) and asks once more on an error. Nothing runs until you
+  press Run, and the SQL goes into the editor only on "Put in the editor". It is available from both modes. Limits: **$50 per
+  calendar month** for everyone together (at the cap the box says so, and the other modes keep working), 5 questions a minute,
+  2 at a time, and an answer may take up to 5 minutes. Questions and answers are kept in the bucket and cannot be read from
+  the page; `infra/ops.sh assistant` lists them.
+- **Where a query runs.** With the engine on Auto, the browser (DuckDB-WebAssembly) runs a query when the files it needs
+  total up to 50 MB, and Athena runs it above that. Q6 and Q8 run on Athena unless you switch (too heavy for the browser: time
+  for Q6, memory for Q8). In SQL mode one day of `books` runs in the browser and two or more go to Athena. You can force either
+  engine. The browser keeps at most 200,000 result rows. Athena takes one read-only statement (SELECT, WITH, SHOW, DESCRIBE
+  or EXPLAIN) and shows the bytes scanned.
+
+Publish a change to the page or the library with `infra/update.sh site` ([Setup and deploy](#setup-and-deploy)).
+
+## Querying from a laptop
+
+With the same address and password (set up as in [Setup and deploy](#setup-and-deploy)):
 
 ```bash
-python test_maker.py
+export PMA_URL="$(out WebUrl)"
+export PMA_PASSWORD="$(aws ssm get-parameter --region us-east-2 --name /prediction-market-arb/web/password \
+  --with-decryption --query Parameter.Value --output text)"
+
+.venv/bin/python -m research.query q01                         # a library query, default filters
+.venv/bin/python -m research.query q02 --set pair=KXTIME-26-ZOH --set from=2026-11-25 --set to=2026-11-25
+.venv/bin/python -m research.query q01 --sql                   # the filled SQL only, to paste into Athena
+.venv/bin/python -m research.query q03 --csv q03.csv           # every row to a file (the screen shows 50)
+.venv/bin/python tools/query.py "SELECT venue, date, count(*) FROM books GROUP BY ALL ORDER BY 2, 1"
 ```
+
+Files are downloaded once into `~/.cache/prediction-market-arb/` and fetched again only when they change. In Python, from the
+repository root, the same tables come back as a DuckDB connection:
+
+```python
+from analysis.data import open_data
+data = open_data(from_date="2026-11-16")        # address and password from PMA_URL and PMA_PASSWORD
+data.con.sql("SELECT venue, count(*) FROM books GROUP BY venue").show()
+```
+
+With AWS credentials, `open_data("s3://<bucket>")` reads the bucket directly, and Athena runs the same SQL over the full data.
+Filter on `date` (text, `'2026-11-25'`) so a query scans only the days it needs:
 
 ```bash
-python record.py
+QID="$(aws athena start-query-execution --region us-east-2 --work-group "$(out AthenaWorkGroupName)" \
+  --query-execution-context Database="$(out GlueDatabaseName)" \
+  --query-string "SELECT venue, count(*) FROM books WHERE date = '2026-11-25' GROUP BY venue" \
+  --query QueryExecutionId --output text)"
+aws athena get-query-execution --region us-east-2 --query-execution-id "$QID" --query QueryExecution.Status.State
+aws athena get-query-results --region us-east-2 --query-execution-id "$QID"       # when the state is SUCCEEDED
 ```
+
+## Setup and deploy
+
+**Prerequisites.** The AWS CLI with credentials for the account, `git` and `python3`. For development, Python 3.12 in a
+virtual environment (and Node, with no packages, to run the page's tests):
 
 ```bash
-python analyze_stream.py
+python3.12 -m venv .venv
+.venv/bin/pip install -r requirements-dev.txt
 ```
+
+**Kalshi API key.** Kalshi's live feed accepts only signed connections, even for public data. Create a read-only key as
+[`docs/KALSHI_API_KEY.md`](docs/KALSHI_API_KEY.md) describes, and store it in us-east-2 as the SecureString parameters
+`/prediction-market-arb/kalshi/key-id` and `/prediction-market-arb/kalshi/private-key`. `deploy.sh` stops if either is
+missing. Polymarket needs no key. This repository is public: alert emails are passed at deploy
+time, and the web password and the Kalshi key live in SSM.
+
+**Deploy.** `infra/deploy.sh` creates or updates the stack, then uploads the pages. Look first, then deploy:
 
 ```bash
-python analyze_maker.py
+PLAN_ONLY=1 ALERT_EMAILS="you@example.com" infra/deploy.sh       # show what would change, then stop
+ALERT_EMAILS="you@example.com" infra/deploy.sh                   # deploy
 ```
 
-`record.py` runs until Ctrl+C and can be restarted at any time; it appends to `data/books.sqlite`. Either analyzer can run while it records, and writes every episode to `data/episodes.csv`.
+`ALERT_EMAILS` is one or two comma-separated addresses; each must click the confirmation link AWS sends. A first deploy also
+needs `DEPLOY_BUCKET=<an existing bucket in us-east-2>` to stage the template (it is over CloudFormation's inline limit) and
+takes about 10 minutes; the recorder's first boot then installs its software. The script:
 
-- `analyze_stream.py` reads the database row by row, so memory stays flat. Use it for anything longer than a day or two.
-- `analyze.py` is the original version. It gives identical results but loads every book into memory, so it needs several GB for a multi-week recording.
+- Creates the web password in SSM if missing (only its SHA-256 goes to CloudFormation).
+- Once the stack exists, stores the recorder's current machine image in SSM (`/prediction-market-arb/recorder-ami`) and points
+  the stack at it. Otherwise a newer Amazon Linux image would change the recorder's launch template and replace the machine,
+  leaving a gap in the data.
+- Zips `infra/api/*.py` and uploads it to the bucket as `code/lambda/<sha256>.zip`, stages the template under `deploy/`, and
+  sends the template exactly as written.
+- Creates a change set and runs `infra/changeset_guard.py`, which **stops the deploy** if the change set would change the
+  recorder machine or remove or replace the data bucket. Set `ALLOW_RECORDER_CHANGE=1` only when you mean it. Then it executes
+  the change set and runs `infra/update.sh site`. (`PLAN_ONLY=1` stops before executing.)
 
-Trades are polled once a minute in the background and carry their own timestamps, so a restart backfills what was missed, back to the first recorded book. `--trade-interval 0` records books only.
+`PLAN_ONLY=1` uploads no pages (the functions' code is still uploaded). Other options are environment variables, as in the
+header of `infra/deploy.sh`:
 
-On Windows the recorder asks the system not to sleep while it runs. That does not cover closing the lid, the power button, or a Windows Update restart, so leave the lid open and pause updates for a long local run.
+| Variable | Meaning |
+|---|---|
+| `SCHEDULES_STATE=ENABLED\|DISABLED` | switch the nightly and refresh schedules. A new stack starts with them **DISABLED**: nothing is processed or published until you enable them |
+| `NIGHTLY_INSTANCE_TYPE`, `REFRESH_INSTANCE_TYPE` | job machine sizes (stack defaults m8g.2xlarge and c7g.large) |
+| `ASSISTANT_CAP_USD`, `ASSISTANT_MODEL` | the assistant's monthly cap (first deploy: 50) and model, `opus-5-5` (first deploy) or `sonnet-5-5` |
+| `BUDGET_AMOUNT` | monthly budget in USD (default 70) |
+| `BRANCH`, `REGION`, `STACK`, `INSTANCE_TYPE` | defaults `arch-redesign`, `us-east-2`, `prediction-market-arb`, `t4g.micro` (the recorder) |
 
-To copy the database while the recorder is running, use `python backup.py`. Copying `books.sqlite` directly mid-write can produce a broken file.
+A deploy always passes the branch, the recorder's size and the budget. The other settings (schedules, job machine sizes, the
+assistant's cap and model) are passed only when you set them, and the stack keeps its stored value otherwise. The assistant also needs the Claude models enabled once in the account's Bedrock console (TASKS.md 3.K).
 
-## Running it on EC2 for 2–4 weeks
+**Update code.** The recorder and job machines clone this repository from GitHub, so **push your commits first** (`site` needs
+no push). Then pick the smallest update:
 
-Rough cost for 4 weeks in us-east-1: about $8.50 (t4g.nano $2.82, public IPv4 $3.36, 30 GB disk about $2.20). A new AWS account's credits may cover it.
+| Command | Does | Use for |
+|---|---|---|
+| `infra/update.sh` | records the branch's latest commit as the one job machines run and updates the recorder to it (it restarts: a few seconds without data) | a change in `recorder/` |
+| `infra/update.sh jobs` | records the commit for job machines only; the recorder is not touched | most analysis-only changes (`analysis/`, `jobs/`) |
+| `infra/update.sh site` | builds the page and library from this working copy and uploads them; touches neither machine | a change to `infra/site/` or `research/queries/` |
 
-### 1. Launch the instance (AWS console, EC2, Launch instance)
+A change to `infra/stack.yaml` or `infra/api/` goes out with `infra/deploy.sh`.
 
-- **Region:** US East (N. Virginia), us-east-1.
-- **AMI:** Amazon Linux 2023, **64-bit (Arm)**.
-- **Instance type:** `t4g.nano`, or `t4g.micro` if it's free-tier eligible on your account.
-- **Key pair:** create one and save the `.pem` file.
-- **Network:** auto-assign a public IP. Allow SSH from **My IP** only; nothing else needs to be open.
-- **Storage:** 30 GB gp3. That leaves room for about 7 GB of data plus a backup copy.
+## Operations
 
-Also set an AWS Budgets alert (for example $15) so a mistake can't run up a bill unnoticed.
+From your own computer, with the AWS CLI. `infra/ops.sh` with an unknown command prints the list.
 
-### 2. Upload and start (PowerShell on your PC, from this folder)
+| Command | Does |
+|---|---|
+| `status` (the default) | recorder state, code version and memory, recent log, alarms, last heartbeat |
+| `logs [recorder] [lines]` | the recorder machine's journal |
+| `logs nightly\|refresh\|rebuild [lines]` | the latest job machine run, from CloudWatch Logs |
+| `stop`, `start`, `restart` | control the recorder service (stopped means no order-book data) |
+| `jobs` | job machines running now |
+| `run nightly\|refresh` | start a job machine now (the nightly one processes yesterday) |
+| `rebuild FROM [TO]` | start a machine that redoes the nights FROM..TO (default yesterday, UTC), with the Polymarket re-fetch, then the results |
+| `bootlog` | the latest job machine's start-up log, for one that failed to start |
+| `assistant [N]` | the last N assistant questions (default 10): time, model, cost, state, the start of the question |
+| `alarms` | the state of every project alarm |
+| `test-alarm [name]` | force an alarm to ALARM to test the email path (default `recorder-down`) |
+| `shell` | a shell on the recorder (needs the Session Manager plugin) |
 
-Replace `KEY` with your `.pem` path and `IP` with the instance's public IP.
+**Alarms** email through one SNS topic:
+- `recorder-down`: no heartbeat for 10 minutes. `kalshi-feed-silent` and `poly-feed-silent`: the recorder runs but got no
+  messages from that venue for 15 minutes. `upload-failures`: 3 or more failed S3 uploads in 15 minutes.
+- `instance-recovery`: AWS reports a hardware problem on the recorder machine (it is also recovered automatically).
+- `nightly-job-missing`: no successful nightly processing in 26 hours. `results-missing`: no complete set of nightly results
+  in 26 hours (a job failed, or a day started from empty books).
+- `jobs-peak-memory`: a nightly run used more than half its machine's memory, so pick a bigger size.
+  `athena-daily-scan`: a day's Athena scanning passed 50 GB.
 
-```powershell
-ssh -i KEY ec2-user@IP "mkdir -p ~/recorder"
-```
+The budget emails at 80% of its amount spent and at a forecast of 100%.
 
-```powershell
-scp -i KEY -r record.py edge.py maker.py analyze.py analyze_stream.py analyze_maker.py backup.py test_edge.py test_maker.py watchlist.json README.md deploy ec2-user@IP:~/recorder/
-```
+## Cost
 
-```powershell
-ssh -i KEY ec2-user@IP "bash ~/recorder/deploy/setup.sh"
-```
+Rough monthly figures and where each comes from. None is a bill: the Cost Explorer check is still open (TASKS.md 6.5).
 
-`setup.sh` installs Python, adds 1 GB of swap, runs the tests, and does a 20-second live check from the server. Only if both venues answer does it start the recorder as a service, which restarts after crashes and reboots.
+| What | About | Source |
+|---|---|---|
+| Recorder: t4g.micro machine, public IPv4, 8 GB disk, CloudWatch | $13.50 | TASKS.md 3.C.1, 2026-11-17 (`ARCHITECTURE_PLAN.md` §3 itemised about $9 for a t4g.nano) |
+| Job machines: one nightly and seven refresh runs a day, each deleted when done | $2 | `RESEARCH_PAGE_DESIGN.md` §4.12, measured Nov 30 to Dec 2 (§4.4 had estimated $6) |
+| S3 | grows | about 10 GB of raw files a month (TASKS.md 2.0, an early measurement); each month kept adds about $0.24 a month to later bills, before the clean tables |
+| Athena | cents | a query is cut off at 10 GiB scanned, about $0.05 (the stack's own description) |
+| The assistant | up to $50 | capped per calendar month (`AssistantCapUsd`); about $0.075 a question on Opus 5.5 once the prompt is cached, $0.034 on Sonnet 5.5 (`RESEARCH_PAGE_DESIGN.md` §6.4) |
+| CloudFront, the functions, DynamoDB, Glue | not itemised | not in the design documents |
 
-### 3. Check on it
+Without the assistant that is about $15.50 a month (the first two rows) plus storage growth. The **AWS Budget** is $70 a month
+(the stack's `BudgetAmount` default, `BUDGET_AMOUNT`) on costs tagged `Project=prediction-market-arb`: the recorder, the jobs
+and up to the assistant's cap. The assistant's calls carry that tag through tagged Bedrock inference profiles; whether Cost
+Explorer shows them under it is a follow-up (TASKS.md 3.K).
 
-```powershell
-ssh -i KEY ec2-user@IP "journalctl -u recorder -n 5 --no-pager; df -h /; free -m"
-```
-
-Healthy output shows a heartbeat line about once a minute with Kalshi and Polymarket at 57/57, and disk use growing a few hundred MB a day. After the first day, check CPU in the EC2 console: it should stay under the t4g.nano's 5% baseline.
-
-### 4. Get the data and analyze it
-
-```powershell
-ssh -i KEY ec2-user@IP "cd ~/recorder && python3 backup.py"
-```
-
-```powershell
-scp -i KEY ec2-user@IP:~/recorder/data/books-copy.sqlite data/books.sqlite
-```
-
-```powershell
-python analyze_stream.py
-```
-
-Then run `python analyze_maker.py` for the maker results. `analyze_stream.py` can also run on the server: `ssh -i KEY ec2-user@IP "cd ~/recorder && python3 analyze_stream.py"`.
-
-### 5. Shut it down
-
-```powershell
-ssh -i KEY ec2-user@IP "sudo systemctl stop recorder"
-```
-
-Download the data first, then **terminate** the instance in the EC2 console. Stopping it isn't enough, because the disk keeps billing. Terminating also deletes the disk and frees the public IP.
-
-## Reading the results
-
-- An episode's `end_reason` of `coverage_gap` or `missing_data` means its true length is unknown. `still_open` means it was still live when the data ended.
-- Fills assume taker orders on both legs, with fees of `rate * p * (1 - p)` per contract and Kalshi fees rounded up to the cent per order. Check the current fee schedules before relying on them.
-- Edges are measured from books fetched moments apart, so they may not have been fillable together. Gaps shorter than the polling interval (5 s by default) are invisible.
-- A book row is only written when that book changes. Failed fetches are logged per cycle, so unchanged data and missing data stay distinct.
-
-### Maker results (`analyze_maker.py`)
-
-Each pair gets four standing quotes: a bid for YES or NO, resting on Kalshi or on Polymarket. A quote joins the best bid whenever the hedged edge clears the hurdle (`--min-ann`, default 10% annualized to resolution, and `--min-edge` in cents). Every fill is written to `data/maker_fills.csv`.
-
-- **Two fill models.** `queue` fills the quote once trades at its price have used up the size that was ahead of it. `through` fills only when a trade prints past its price. Treat `through` as the floor and `queue` as the optimistic case.
-- **Quoted vs realized edge.** Quoted is the edge seen when the quote was placed. Realized uses the hedge price in the first book recorded after the fill, so the difference is what adverse selection and the hedge delay cost.
-- **Not modelled:** the simulated quote does not change the market, positions are not capped, capital sitting idle on two venues earns nothing, and Polymarket's liquidity rewards and maker rebates are left out. Polymarket reports one averaged price per taker order, so some fills at the quote's price are missed.
-- The simulation stops where trade coverage stops, so run it after the recorder has been up for a minute or two.
-
-## Watchlist
-
-`rule_status` records how each pair was checked:
-
-- `read-close`: rules read on this pair or a same-event sibling, and judged close to equivalent.
-- `template-read`: rules read on one pair in the family, with the same wording assumed for the rest.
-
-`poly_condition_id` is needed to fetch Polymarket trades. The maker fee rates were 0 on both venues when checked on 2026-11-10 (Kalshi `fee_type` "quadratic", Polymarket `takerOnly` fees); re-check them along with the taker rates.
-
-Neither status clears a pair for trading. Read both venues' full rules first, because this list was built by comparing rule text on a few pairs, not all pairs.
-
-## Daily update by email
-
-`digest.py` writes a plain-text summary of the recorder's status, new commits and uncommitted changes, and new episodes and maker fills to `.digest/latest.txt`. It sends nothing by itself.
-
-A scheduled task, `predictionmarketarb-daily-update`, runs every day at 09:00 local time. It runs `python digest.py`, emails the text from `vihaand23@agentmail.to` to `hudyclaude@agentmail.to` with the AgentMail tools, and then runs `python digest.py --mark-sent`, so the next digest shows only new items. If the send fails, it does not mark the digest, and the same items go out next time.
-
-To run the digest by hand:
+## Tests
 
 ```bash
-python digest.py
+.venv/bin/python -m unittest discover -s tests
 ```
+
+This also runs the page's Node tests when `node` is installed (`node --test infra/site/test/` runs them alone).
+`.venv/bin/cfn-lint infra/stack.yaml` checks the template and `.venv/bin/python -m research.query --lint` the query library.
+Checks against live data are in the docstrings of `research/check_engines.py` (every library query in DuckDB and Athena, rows
+compared; costs a fraction of a cent), `research/wasm_parity.py` (DuckDB-WebAssembly against the laptop's DuckDB; run
+`npm install` in `tools/wasm/` first), `research/page_check.py` (the live page in a headless browser) and
+`research/crosscheck.py` (four answers recomputed in plain Python).
+
+## Teardown
+
+There is no teardown script yet (TASKS.md 6.1). Deleting the stack removes what it created **except the data bucket**, which
+has `DeletionPolicy: Retain` (the only resource with one). The bucket keeps all its files and does not need emptying.
+
+Before you delete:
+
+1. Write down the bucket name, because the stack's outputs go with the stack: `out DataBucketName`.
+2. Stop the recorder cleanly, so its open raw files are closed and uploaded: `infra/ops.sh stop`.
+3. Check that `infra/ops.sh jobs` shows no running job machine. They sit in the stack's network, so one still running will
+   likely block the delete.
+
+```bash
+aws cloudformation delete-stack --region us-east-2 --stack-name prediction-market-arb
+```
+
+| Removed with the stack | Kept |
+|---|---|
+| the recorder machine and its disk (only unuploaded raw files and trade bookmarks), the job machine templates and schedules | the data bucket and everything in it: raw, clean and result files, the assistant's records, the function code zips |
+| the network, CloudFront and the password function, the API and assistant functions with their logs | the SSM parameters, created by you and by `deploy.sh` outside the stack: the Kalshi key, the web password, the recorder image, the deployed commit |
+| the Glue database and tables, the Athena workgroup with its query history | the Kalshi API key itself, on Kalshi's website |
+| the assistant's spend counter (the month's total), the Bedrock inference profiles | |
+| the alarms, the alert topic, the budget, the job log group (`/prediction-market-arb/jobs`) | |
+
+With the stack gone nothing serves the bucket (no page, no Athena tables); it stays private and keeps costing its storage. Its
+name is fixed in the template, so a later deploy cannot create it while it exists: copy out what you need, then empty and
+remove it (use the name you wrote down).
+
+## Documents
+
+| Document | What it is |
+|---|---|
+| [`TASKS.md`](TASKS.md) | The tracker: stages, status, the decisions log (who decided what, when) and open questions |
+| [`docs/ARCHITECTURE_PLAN.md`](docs/ARCHITECTURE_PLAN.md) | The foundational plan (2026-11-15): analysis of the original, decisions, first architecture. A note at its top lists what changed |
+| [`docs/STAGE3_DESIGN.md`](docs/STAGE3_DESIGN.md) | The analysis design: episodes, the live maker model, upstream data changes, the checks. History for stages 3.A–3.E |
+| [`docs/RESEARCH_PAGE_DESIGN.md`](docs/RESEARCH_PAGE_DESIGN.md) | The research tables (§3), nightly publishing on job machines (§4), the query library (§5), the page, SQL guidance and assistant (§6), and the rulings made while building them |
+| [`docs/RESEARCH_QUESTIONS.md`](docs/RESEARCH_QUESTIONS.md) | The hypothesis and the ten research questions the library answers |
+| [`docs/TAKER_REVIEW.md`](docs/TAKER_REVIEW.md) | A review of the taker analysis's assumptions and which changes were adopted |
+| [`docs/KALSHI_API_KEY.md`](docs/KALSHI_API_KEY.md) | Creating the read-only Kalshi key and storing it |
+| [`docs/RESEARCH_GUIDE.md`](docs/RESEARCH_GUIDE.md) | The researcher guide: the data, the questions and how to use the page (in progress, TASKS.md 3.L) |
+| [`docs/superpowers/plans/`](docs/superpowers/plans/) | The implementation plan written for each stage |
+| [`deprecated/README.md`](deprecated/README.md) | The original laptop recorder and what replaced each file |
