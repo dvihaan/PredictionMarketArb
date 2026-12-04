@@ -1,5 +1,8 @@
 // The results table of the page, one for guided mode and SQL mode: click a column to sort, a filter box, pages of 1,000 rows
 // with "Show more", and CSV and Excel downloads of what the table holds (every row that matches the filter, in the sort order).
+// A result the engine cut at its row cap (`capped`, js/engines.js MAX_ROWS) says so in the toolbar ("first 200,000 of N rows"), and
+// so do the downloads, which hold the rows loaded; Athena's own file is offered as a link. A result too large to read at all
+// (`tooLarge`) is that link and its size, with no table.
 //
 //     renderResults(container, result, {onSort, onFilter})          // result: the Result of js/engines.js
 //
@@ -11,6 +14,7 @@
 // of `export` and of imports.
 
 import { el } from "./dom.js";
+import { MAX_CSV_BYTES } from "./engines.js";
 import { SHEETJS } from "./versions.js";
 
 // formatValue-begin (tested in tests/test_infra.py)
@@ -229,10 +233,28 @@ export async function toXlsx(columns, rows, types = NO_TYPES, { load = loadSheet
 
 const count = (n) => n.toLocaleString("en-US");
 
-/** "57 rows", "1 row", or "12 of 57 rows" while a filter hides some. */
-export function rowCountText(shownRows, totalRows) {
+/** "57 rows", "1 row", or "12 of 57 rows" while a filter hides some. When the engine stopped at its cap (`capped`: {total}, the
+ *  result's rows, null when not known) the loaded rows are the first of more: "first 200,000 of 1,234,567 rows", "first 200,000 of
+ *  more than 200,000 rows", and with a filter "12 of the first 200,000 of 1,234,567 rows". */
+export function rowCountText(shownRows, totalRows, capped = null) {
+  if (capped) {
+    const all = capped.total === null || capped.total === undefined ? `more than ${count(totalRows)}` : count(capped.total);
+    const first = `first ${count(totalRows)} of ${all} rows`;
+    return shownRows === totalRows ? first : `${count(shownRows)} of the ${first}`;
+  }
   if (shownRows !== totalRows) return `${count(shownRows)} of ${count(totalRows)} rows`;
   return `${count(totalRows)} ${totalRows === 1 ? "row" : "rows"}`;
+}
+
+/** What the toolbar says of the downloads of a capped result: they hold the rows loaded, not the whole result. */
+export function cappedDownloadText(loadedRows) {
+  return `downloads hold the ${count(loadedRows)} rows loaded`;
+}
+
+/** What is shown for a result too large to read into the page (`tooLarge`, an Athena CSV over the limit): its size when known. */
+export function tooLargeText(bytes, limitBytes) {
+  const size = typeof bytes === "number" ? `is ${bytesText(bytes)} of CSV, ` : "is ";
+  return `This result ${size}more than the page reads (${bytesText(limitBytes)}), so it is not shown here: download it instead.`;
 }
 
 function bytesText(n) {
@@ -267,6 +289,16 @@ function save(doc, blob, name) {
 export function renderResults(container, result, { onSort, onFilter, debounceMs = 150, load } = {}) {
   const doc = container.ownerDocument;
   const { columns, rows } = result;
+  const capped = result.capped ?? null;
+  const fileLink = (text) => el(doc, "a", { href: result.download.url, download: "results" + result.download.url.slice(result.download.url.lastIndexOf(".")),
+                                            "data-check": "results-file" }, text);
+  if (result.tooLarge) {
+    container.replaceChildren(el(doc, "div", { className: "results" },
+      el(doc, "div", { className: "results-bar" }, el(doc, "span", { className: "muted" }, timingText(result))),
+      el(doc, "p", { "data-check": "results-too-large" }, tooLargeText(result.download?.bytes ?? null, MAX_CSV_BYTES), " ",
+         ...(result.download ? [fileLink("Download the CSV")] : []))));
+    return;
+  }
   const types = result.types ?? NO_TYPES;
   const kinds = columns.map((_, j) => columnKind(rows, j, types[j]));
   const align = (j) => (kinds[j] === "number" ? "n" : "");
@@ -277,14 +309,21 @@ export function renderResults(container, result, { onSort, onFilter, debounceMs 
   let view = rows;                                                     // ... in the sort order: what the table and the downloads hold
   let shownRows = 0;                                                   // how many of `view` are in the table
 
-  const total = el(doc, "b");
+  const total = el(doc, "b", { "data-check": "results-count" });
   const input = el(doc, "input", { type: "search", placeholder: "Filter rows…" });
   input.setAttribute("aria-label", "Filter rows");
   const csv = el(doc, "button", {}, "CSV");
   const excel = el(doc, "button", {}, "Excel");
   const failure = el(doc, "span", { className: "bad" });
+  const cappedNote = [];
+  if (capped) {
+    const note = cappedDownloadText(rows.length);
+    csv.title = excel.title = `${note[0].toUpperCase()}${note.slice(1)}, not the whole result`;
+    cappedNote.push(el(doc, "span", { className: "muted", "data-check": "results-capped" }, note),
+                    ...(result.download ? [fileLink("full CSV")] : []));
+  }
   const bar = el(doc, "div", { className: "results-bar" }, total, el(doc, "span", { className: "muted" }, "· " + timingText(result)),
-                 el(doc, "span", { className: "grow" }), input, csv, excel, failure);
+                 el(doc, "span", { className: "grow" }), input, csv, excel, ...cappedNote, failure);
 
   const marks = columns.map(() => el(doc, "span"));
   const heads = columns.map((name, j) => {
@@ -315,7 +354,7 @@ export function renderResults(container, result, { onSort, onFilter, debounceMs 
   const draw = () => {                                                 // all of it, from the first page
     shownRows = Math.min(PAGE_SIZE, view.length);
     tbody.replaceChildren(...view.slice(0, shownRows).map(rowEl));
-    total.textContent = rowCountText(view.length, rows.length);
+    total.textContent = rowCountText(view.length, rows.length, capped);
     heads.forEach((th, j) => {
       const dir = sort?.col === j ? sort.dir : null;
       if (dir) th.setAttribute("aria-sort", dir === "asc" ? "ascending" : "descending");

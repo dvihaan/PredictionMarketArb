@@ -17,8 +17,9 @@
 //     navigate(hash, {replace})  go to an address; with `replace` only the address changes (no new history entry, the mode is
 //                not shown again): how a mode keeps its filters in the address
 //     sqlState   what SQL mode keeps while the user is in Guided mode ({sql, from, to, forced}); SQL mode makes it
-//     openInSql(sql, range)  show SQL mode with `sql` in its editor (one undoable change) and the days range {from, to}, optional,
-//                as its data range: how a guided question is opened in SQL mode (see js/sqlmode.js)
+//     openInSql(sql, range, engine)  show SQL mode with `sql` in its editor (one undoable change), the days range {from, to},
+//                optional, as its data range and `engine` ("browser" or "athena", optional) as its chosen engine: how a guided
+//                question is opened in SQL mode (see js/sqlmode.js)
 // A mode is mounted as `mount(root, ctx)`; `root` is the frame (#frame) holding #rail, #main and #panel (hidden until used).
 
 import { mountAssistant } from "./assistant.js";
@@ -73,8 +74,7 @@ const LATEST_PAIRS = "SELECT pair_id, family FROM (SELECT pair_id, family, " +
 /** {pairs, families}: arrays of every pair id and every family of the `pairs` view (empty without any pairs file). */
 async function loadPairs(browser, manifest, dates) {
   if (!("pairs" in viewPlan(manifest, ["pairs"], dates[0], dates[1]))) return { pairs: [], families: [] };
-  await browser.ensureViews(manifest, ["pairs"], dates[0], dates[1]);
-  const { rows } = await browser.run(LATEST_PAIRS);
+  const { rows } = await browser.runWith(manifest, ["pairs"], dates[0], dates[1], LATEST_PAIRS);
   const families = new Set(rows.map((r) => r[1]).filter((f) => f !== null && f !== ""));
   return { pairs: rows.map((r) => r[0]), families: [...families].sort() };
 }
@@ -134,7 +134,7 @@ function start(ctx) {
     else if (location.hash === target) show();
     else location.hash = target;                                        // the hashchange below shows the mode
   };
-  ctx.openInSql = (sql, range) => openInSqlMode(ctx, sql, range);
+  ctx.openInSql = (sql, range, engine) => openInSqlMode(ctx, sql, range, engine);
   window.addEventListener("hashchange", show);
   show();
 }

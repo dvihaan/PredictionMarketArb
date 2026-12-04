@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import test from "node:test";
 
-import { checkSql, formatBytes, loadRules } from "../js/checks.js";
+import { checkSql, conditionDays, extraStatement, formatBytes, loadRules } from "../js/checks.js";
 import { parse } from "../js/library.js";
 
 const siteData = (name) => JSON.parse(readFileSync(new URL(`../../../research/site_data/${name}`, import.meta.url), "utf8"));
@@ -406,10 +406,10 @@ test("a block comment is blanked: what is in it is not looked at, and a quote in
 
 // ---- semicolon ---------------------------------------------------------------------------------------------------
 // What each engine does with a ; (checked in headless Chromium for DuckDB-WASM, read from infra/api/query_api.py for Athena):
-//   DuckDB-WASM  runs every statement of the text and gives the first result (a trailing ; is accepted, so is one in a comment or text);
+//   DuckDB-WASM  runs every statement of the text and the page shows the last result (a trailing ; is accepted, so is one in a comment or text);
 //   Athena       the API strips one run of ; at the very end of the text and refuses the SQL if any ; is left, in the code, a comment or text.
 
-const MORE = "A ; with more SQL after it: your browser runs every statement but shows only the first result, and Athena refuses it (one statement only). Remove the ; and what follows it.";
+const MORE = "A ; with more SQL after it: your browser runs every statement but shows only the last result, and Athena refuses it (one statement only). Remove the ; and what follows it.";
 const ATHENA = "Athena refuses a ; anywhere but at the very end of the SQL, even inside a comment or a text (your browser accepts it): remove it to run on both.";
 const GOING = " This SQL is going to run on Athena, so it will be refused.";
 
@@ -545,4 +545,73 @@ test("tables may be the parsed file or its list", () => {
   const sql = "SELECT * FROM books";
   assert.deepEqual(checkSql(sql, { tables: tables.tables, rules }), checkSql(sql, { tables, rules }));
   assert.equal(warns(checkSql(sql, { tables, rules }), "date_filter").length, 1);
+});
+
+// ---- date_range: a literal date outside the data range, in the browser (I2) -------------------------------------------------
+
+const RANGE = { from: "2026-11-26", to: "2026-12-02" };
+const DATES = ["2026-11-10", "2026-12-03"];
+const inBrowser = { engine: "browser", range: RANGE, dataDates: DATES };
+const OUTSIDE = (days) =>
+  `${days.length === 1 ? `This date (${days[0]}) is` : `These dates (${days.join(" and ")}) are`} outside the data range (2026-11-26 to 2026-12-02): ` +
+  "your browser reads only those days; widen the data range or run on Athena.";
+
+test("date_range: a literal date of a date condition on a large table outside the data range warns on its line, in the browser", () => {
+  const sql = "SELECT count(*)\nFROM pair_quotes\nWHERE date = '2026-11-18'";
+  const found = oneWarn(sql, "date_range", 3, inBrowser);
+  assert.equal(found.message, OUTSIDE(["2026-11-18"]));
+  // BETWEEN that straddles the range: the day outside it
+  assert.equal(oneWarn("SELECT * FROM trades WHERE date BETWEEN '2026-11-20' AND '2026-11-30'", "date_range", 1, inBrowser).message,
+               OUTSIDE(["2026-11-20"]));
+  assert.equal(oneWarn("SELECT * FROM books WHERE date BETWEEN DATE '2026-11-18' AND DATE '2026-11-20'", "date_range", 1, inBrowser).message,
+               OUTSIDE(["2026-11-18", "2026-11-20"]));
+  assert.equal(oneWarn("SELECT * FROM coverage c WHERE c.date IN ('2026-11-27', '2026-11-19')", "date_range", 1, inBrowser).message,
+               OUTSIDE(["2026-11-19"]));
+  oneWarn("SELECT * FROM pair_quotes WHERE date >= '2026-11-01'", "date_range", 1, inBrowser);
+  // two lines, two warnings
+  assert.deepEqual(lines(check("SELECT *\nFROM pair_quotes\nWHERE date >= '2026-11-20'\n  AND date <= '2026-11-22'", inBrowser), "date_range"), [3, 4]);
+});
+
+test("date_range: inside the range, on Athena, on a small table, without a range, or not a literal: no warning", () => {
+  const none = (sql, options = inBrowser) => assert.deepEqual(warns(check(sql, options), "date_range"), [], sql);
+  none("SELECT * FROM pair_quotes WHERE date BETWEEN '2026-11-26' AND '2026-12-02'");
+  none("SELECT * FROM pair_quotes WHERE date = '2026-11-18'", { ...inBrowser, engine: "athena" });          // Athena reads every day
+  none("SELECT * FROM pair_quotes WHERE date = '2026-11-18'", { ...inBrowser, engine: undefined });
+  none("SELECT * FROM pair_quotes WHERE date = '2026-11-18'", { engine: "browser" });                       // no range given
+  none("SELECT * FROM pairs WHERE date = '2026-11-18'");                                                   // a small table is read whole
+  none("SELECT * FROM pair_quotes WHERE date IN (SELECT DISTINCT date FROM daily_quality ORDER BY date DESC LIMIT 7)");
+  none("SELECT * FROM pair_quotes WHERE date LIKE '2026-11-%'");
+  none("SELECT * FROM pair_quotes WHERE date = '2026-11-26' -- not '2026-11-01'");                         // a comment is not a condition
+  none("SELECT * FROM pair_quotes WHERE note = '2026-11-01' AND date = '2026-11-27'");                    // not a date condition
+  none("SELECT * FROM pair_quotes q JOIN pairs p USING (pair_id) WHERE q.date = '2026-11-27' AND p.date = '2026-11-01'");  // pairs' date
+});
+
+test("date_range: a range that reaches the first or last day with data leaves nothing out on that side", () => {
+  const wide = { engine: "browser", range: { from: "2026-11-10", to: "2026-12-03" }, dataDates: DATES };
+  assert.deepEqual(warns(check("SELECT * FROM pair_quotes WHERE date >= '2026-01-01' AND date <= '2027-01-01'", wide), "date_range"), []);
+  const early = { engine: "browser", range: { from: "2026-11-10", to: "2026-11-20" }, dataDates: DATES };
+  assert.deepEqual(lines(check("SELECT * FROM pair_quotes WHERE date BETWEEN '2026-01-01' AND '2026-12-01'", early), "date_range"), [1]);
+  assert.match(warns(check("SELECT * FROM pair_quotes WHERE date BETWEEN '2026-01-01' AND '2026-12-01'", early), "date_range")[0].message,
+               /^This date \(2026-12-01\) is outside/);
+});
+
+test("date_range never blocks: a warning like the others, and the rest of the checks still run", () => {
+  const results = check("SELECT count(*) FROM pair_quotes WHERE date = '2026-11-18'", inBrowser);
+  assert.deepEqual(results.map((r) => r.rule), ["date_filter", "date_range", "engine"]);
+  assert.deepEqual(results.map((r) => r.level), ["ok", "warn", "ok"]);
+});
+
+test("extraStatement: the line of a ; with more SQL after it, in the code only", () => {
+  assert.deepEqual(extraStatement("SELECT 1;\nDROP VIEW pairs"), { line: 1 });
+  assert.deepEqual(extraStatement("SELECT 1\nFROM t; SELECT 2"), { line: 2 });
+  for (const sql of ["SELECT 1;", "SELECT 1;;  \n", "SELECT ';' AS s", "SELECT 1 -- a; b", "SELECT 1 /* ; x */", ""]) assert.equal(extraStatement(sql), null, sql);
+});
+
+test("conditionDays: the literal days of the date conditions on large tables, sorted, each once", () => {
+  assert.deepEqual(conditionDays("SELECT * FROM pair_quotes WHERE date BETWEEN '2026-11-20' AND '2026-11-18' OR date = '2026-11-20'", { tables }),
+                   ["2026-11-18", "2026-11-20"]);
+  assert.deepEqual(conditionDays("SELECT * FROM trades t JOIN pairs p USING (pair_id) WHERE t.date IN ('2026-11-02', '2026-11-01') AND p.date = '2026-10-01'", { tables }),
+                   ["2026-11-01", "2026-11-02"]);
+  assert.deepEqual(conditionDays("SELECT * FROM pairs WHERE date = '2026-11-01'", { tables }), []);
+  assert.deepEqual(conditionDays("SELECT * FROM books WHERE date = '20261101' OR date = 'not a day!'", { tables }), []);
 });

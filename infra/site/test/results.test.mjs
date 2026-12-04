@@ -8,8 +8,8 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
-  ExportError, PAGE_SIZE, SHEETJS_URL, columnKind, filterRows, nextSort, parseNumber, renderResults, rowCountText, sortRows, timingText,
-  toCsv, toXlsx,
+  ExportError, PAGE_SIZE, SHEETJS_URL, cappedDownloadText, columnKind, filterRows, nextSort, parseNumber, renderResults, rowCountText, sortRows,
+  timingText, toCsv, tooLargeText, toXlsx,
 } from "../js/results.js";
 import { SHEETJS } from "../js/versions.js";
 
@@ -564,6 +564,64 @@ test("renderResults: drawing again replaces what was in the container", () => {
   renderResults(container, { ...sample(), rows: [["only", 1, 1n]] }, { debounceMs: 0 });
   assert.equal(container.children.length, 1);
   assert.deepEqual(bodyRows(container), [["only", "1", "1"]]);
+});
+
+// ---- a result cut at the row cap, and one too large to read (I1) ------------------------------------------------------------
+
+test("rowCountText of a capped result: the first rows of how many (or of more than that, when not known)", () => {
+  assert.equal(rowCountText(200000, 200000, { total: 1234567 }), "first 200,000 of 1,234,567 rows");
+  assert.equal(rowCountText(200000, 200000, { total: null }), "first 200,000 of more than 200,000 rows");
+  assert.equal(rowCountText(12, 200000, { total: 1234567 }), "12 of the first 200,000 of 1,234,567 rows");
+  assert.equal(rowCountText(12, 200000, { total: null }), "12 of the first 200,000 of more than 200,000 rows");
+  assert.equal(rowCountText(57, 57, null), "57 rows");
+  assert.equal(cappedDownloadText(200000), "downloads hold the 200,000 rows loaded");
+  assert.equal(tooLargeText(312_400_000, 50_000_000), "This result is 312 MB of CSV, more than the page reads (50.0 MB), so it is not shown here: download it instead.");
+  assert.equal(tooLargeText(null, 50_000_000), "This result is more than the page reads (50.0 MB), so it is not shown here: download it instead.");
+});
+
+const cappedSample = (extra = {}) => ({ columns: ["n"], types: ["text"], rows: [["1"], ["2"], ["3"]], engine: "athena", ms: 2000, scannedBytes: 0,
+                                         capped: { total: 450000 }, download: { url: "/athena-results/abc.csv", bytes: 9_000_000 }, ...extra });
+const byCheck = (root, name) => all(root, (n) => n.attributes["data-check"] === name);
+
+test("renderResults: a capped result says 'first N of M rows', the downloads say they hold the rows loaded, and Athena's file is a link", async () => {
+  const root = mount(cappedSample());
+  assert.equal(byCheck(root, "results-count")[0].textContent, "first 3 of 450,000 rows");
+  assert.equal(byCheck(root, "results-capped")[0].textContent, "downloads hold the 3 rows loaded");
+  for (const label of ["CSV", "Excel"]) assert.equal(buttonLabelled(root, label).title, "Downloads hold the 3 rows loaded, not the whole result");
+  const [link] = byCheck(root, "results-file");
+  assert.equal(link.tagName, "A");
+  assert.deepEqual([link.href, link.download, link.textContent], ["/athena-results/abc.csv", "results.csv", "full CSV"]);
+  one(root, (n) => n.tagName === "INPUT").value = "2";
+  one(root, (n) => n.tagName === "INPUT").dispatch("input");
+  assert.equal(byCheck(root, "results-count")[0].textContent, "1 of the first 3 of 450,000 rows");
+  await withDownloads(async (made) => {                                                              // the CSV holds what is loaded (and filtered)
+    one(root, (n) => n.tagName === "INPUT").value = "";
+    one(root, (n) => n.tagName === "INPUT").dispatch("input");
+    buttonLabelled(root, "CSV").click();
+    await flush();
+    const lines = new TextDecoder().decode(new Uint8Array(await made[0].arrayBuffer()).subarray(3)).split("\r\n");
+    assert.deepEqual(lines, ["n", "1", "2", "3", ""]);
+  });
+  // the browser's cap: how many more is not known, and there is no file to offer
+  const browser = mount(cappedSample({ engine: "browser", capped: { total: null }, download: null }));
+  assert.equal(byCheck(browser, "results-count")[0].textContent, "first 3 of more than 3 rows");
+  assert.equal(byCheck(browser, "results-file").length, 0);
+  assert.equal(byCheck(browser, "results-capped").length, 1);
+  // a whole result says nothing of the kind
+  const whole = mount(sample());
+  assert.equal(byCheck(whole, "results-capped").length, 0);
+  assert.equal(buttonLabelled(whole, "CSV").title, "");
+});
+
+test("renderResults: a result too large to read is its size and a link to the file, with no table", () => {
+  const root = mount({ columns: [], types: [], rows: [], engine: "athena", ms: 3000, scannedBytes: 2_000_000_000, capped: null, tooLarge: true,
+                       download: { url: "/athena-results/abc.csv", bytes: 312_400_000 } });
+  assert.equal(all(root, tag("TABLE")).length, 0);
+  const [message] = byCheck(root, "results-too-large");
+  assert.match(message.textContent, /^This result is 312 MB of CSV, more than the page reads \(50\.0 MB\), so it is not shown here: download it instead\. Download the CSV$/);
+  const [link] = byCheck(root, "results-file");
+  assert.deepEqual([link.href, link.download], ["/athena-results/abc.csv", "results.csv"]);
+  assert.match(root.textContent, /3\.0 s on Athena · 2\.0 GB scanned/);
 });
 
 // ---- the page's CSS covers the classes results.js uses ---------------------------------------------------------------------
