@@ -986,7 +986,15 @@ a minute: two accepted, three refused as "2 questions are already being answered
 a minute (5)"; the two answers cost $0.025 and $0.020 and the month's committed and spent totals agree with nothing in
 flight, so each reservation was released once.
 
-**Left open:** that Bedrock's cost carries the project tag in Cost Explorer (it shows a day later; TASKS.md 3.K).
+**Accepted (Binoy, 2026-12-04, option C of three):** a question is held against the cap at its maximum for 60,000
+input tokens ($0.54 on Opus). The prompt runs at about 2.4 characters a token (about 45,000 tokens today), so with
+the longest inputs the API allows a question can need more, and the reservation is then short by a few cents; the
+month may end that much over $50 as the library grows. Rejected: holding $0.64 a question (80,000 tokens) and
+cutting the editor SQL sent with a question to 8,000 characters.
+
+**Left open:** that Bedrock's cost carries the project tag in Cost Explorer (it shows a day later; TASKS.md 3.K;
+the `Project` cost allocation tag is active and the inference profiles carry it). A Content-Security-Policy for the
+page (TASKS.md 3.K follow-ups).
 
 ### 6.11 Rulings made in execution (3.I–3.K)
 
