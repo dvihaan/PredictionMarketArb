@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Progress:** approved 2026-12-03. Done and reviewed: Tasks 1–14 and 16 (Task 12's comparison run: Binoy chose Opus 5.5). Task 15: lanes merged (864 tests pass); waiting on Binoy's deploy. Task 17 in progress.
+**Progress:** approved 2026-12-03. Done and reviewed: Tasks 1–14, 16 and 17 (Task 12's comparison run: Binoy chose Opus 5.5). Task 15: lanes merged (864 tests pass); Binoy's PLAN_ONLY deploy was stopped by the recorder guard (`aws cloudformation package` rewrites `!GetAtt`, which would replace the recorder); deploy.sh fix in progress, then the deploy and live checks. Tasks 16–17 wait in lane-g2/lane-s2 for Task 18's merge.
 
 **Goal:** The password-protected research page with a guided mode and a SQL mode (3.I), SQL-mode guidance (3.J) and a
 plain-English assistant on Bedrock (3.K), giving the laptop library's numbers in the browser and on Athena.
@@ -632,17 +632,17 @@ Stack changes:
 - Produces: `mountAssistant(sqlMode, ctx)`; `askFlow({question, engine, editorSql, api, explain, onState, now}) ->
   {answer, check: {ok, error}, ids}` (pure flow, injectable `api` and `explain`).
 
-- [ ] **Step 1: Write the failing tests** with a fake API and explain: compiles first time → `check.ok`, one ask;
+- [x] **Step 1: Write the failing tests** with a fake API and explain: compiles first time → `check.ok`, one ask;
   fails then compiles → exactly two asks, the second carrying `retry_of` and the error; fails twice → `check.ok ===
   false` with the second error, no third ask; **ask timeout** (answer pending past 3 minutes) → error "The assistant
   did not answer in time", polling stops; `402` → the cap message with `cap_usd` and the month's spend; `429` → "Too
   many questions just now; try again in a minute"; the answer never reaches the editor without "Put in the editor".
-- [ ] **Step 2: Implement** as mocked: the box above the editor, "Ask", progress with elapsed seconds and Cancel (stops
+- [x] **Step 2: Implement** as mocked: the box above the editor, "Ask", progress with elapsed seconds and Cancel (stops
   polling), the answer card (explanation, "✓ Checked: it compiles" or "⚠ Did not compile" with the error, "Put in the
   editor", "Explain more" re-asks for a longer explanation of the same SQL), the line "Claude on Bedrock · N s · this
   month $X of $50"; from guided mode, "Ask in plain English" opens SQL mode with the box focused and the question's
   filled SQL sent as `editor_sql`. Engine for the ask: the engine control's value (`Auto` → `both`).
-- [ ] **Step 3–4:** run, commit — "Assistant: the ask box, self-check and spend line".
+- [x] **Step 3–4:** run, commit — "Assistant: the ask box, self-check and spend line".
 
 ### Task 18 (Controller): Publish, check 3.J and 3.K, close
 
