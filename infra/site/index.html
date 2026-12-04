@@ -136,6 +136,26 @@
   .qpanel li { margin-bottom: 3px; }
   .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px; margin-bottom: 14px; }
   .cards .qcard { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; min-width: 0; }
+
+  /* assistant (Task 17): the plain-English box above the editor in SQL mode (js/assistant.js): the question, the progress, the answer card */
+  .assistant .aask { flex-wrap: nowrap; }
+  .assistant .aask input { flex: 1 1 160px; min-width: 0; }
+  .assistant .acontext { margin: 6px 0 0; }
+  .assistant .aprogress { margin-top: 6px; }
+  .assistant .aprogress button { padding: 2px 10px; }
+  .assistant .amessage { margin: 6px 0 0; }
+  .assistant .aans { margin-top: 6px; padding: 6px 10px; border-left: 3px solid var(--tok-kw); border-radius: 0 6px 6px 0; background: var(--rail);
+                     background: color-mix(in srgb, var(--tok-kw) 9%, var(--card)); }
+  .assistant .stale { opacity: .55; }
+  .assistant .aexpl { white-space: pre-line; }
+  .assistant { --aok: #2f7d3a; }
+  @media (prefers-color-scheme: dark) { .assistant { --aok: var(--ok); } }
+  .assistant .aok { color: var(--aok); font-weight: 600; white-space: nowrap; }
+  .assistant .awarn { color: var(--tok-num); font-weight: 600; white-space: nowrap; }
+  .assistant pre.aerr { margin: 6px 0 0; max-height: 160px; white-space: pre-wrap; }
+  .assistant .arow { margin-top: 6px; }
+  .assistant .arow button { padding: 2px 10px; }
+  @media (max-width: 800px) { .assistant .aask { flex-wrap: wrap; } .assistant .aask b { flex-basis: 100%; } }
 </style>
 </head>
 <body>

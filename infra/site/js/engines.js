@@ -159,17 +159,25 @@ export class Browser {
 
 // ---- Athena, through the page's /api ------------------------------------------------------------------------------------
 
-/** The JSON of one API call; an error with the API's own message (`{"error": ...}`), else "<path>: HTTP <status>". */
-async function api(fetch, path, init = {}) {
+/** The JSON of one API call; an error with the API's own message (`{"error": ...}`), else "<path>: HTTP <status>". The error has
+ *  the HTTP `status` and the parsed `body` (null when it was not JSON) too, for a caller that words a status itself (the assistant). */
+export async function api(fetch, path, init = {}) {
   const r = await fetch(path, { cache: "no-store", ...init });
   let body = null;
   try { body = await r.json(); } catch { /* the answer is not JSON (a gateway's page) */ }
-  if (!r.ok) throw new Error(body?.error || `${path.split("?")[0]}: HTTP ${r.status}`);
+  if (!r.ok) throw Object.assign(new Error(body?.error || `${path.split("?")[0]}: HTTP ${r.status}`), { status: r.status, body });
   return body;
 }
 
+/** The init of a POST of `payload` as JSON, for `api`: the API wants the lowercase hex SHA-256 of the exact body bytes as the header
+ *  x-amz-content-sha256 (a promise: the digest is asynchronous). */
+export async function postInit(payload, signal) {
+  const body = JSON.stringify(payload);
+  return { method: "POST", headers: { "content-type": "application/json", "x-amz-content-sha256": await sha256Hex(body) }, body, signal };
+}
+
 /** Waits `ms`, or rejects with the signal's reason as soon as it aborts. */
-function sleep(ms, signal) {
+export function sleep(ms, signal) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) { reject(signal.reason); return; }
     const onAbort = () => { clearTimeout(timer); reject(signal.reason); };
@@ -185,9 +193,7 @@ function sleep(ms, signal) {
 async function startAndWait(sql, { fetch, onState, signal, pollMs }) {
   signal?.throwIfAborted();
   onState?.("STARTING");
-  const body = JSON.stringify({ sql });
-  const { id } = await api(fetch, "/api/query", {
-    method: "POST", headers: { "content-type": "application/json", "x-amz-content-sha256": await sha256Hex(body) }, body, signal });
+  const { id } = await api(fetch, "/api/query", await postInit({ sql }, signal));
   try {
     for (let attempt = 0; ; attempt++) {
       await sleep(pollMs ?? Math.min(1500, 250 * 2 ** attempt), signal);

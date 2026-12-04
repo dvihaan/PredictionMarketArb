@@ -21,6 +21,7 @@
 //                as its data range: how a guided question is opened in SQL mode (see js/sqlmode.js)
 // A mode is mounted as `mount(root, ctx)`; `root` is the frame (#frame) holding #rail, #main and #panel (hidden until used).
 
+import { mountAssistant } from "./assistant.js";
 import { dataDates, dataSummary, viewPlan } from "./data.js";
 import { Browser, Runner } from "./engines.js";
 import { mountGuided } from "./guided.js";
@@ -80,7 +81,12 @@ async function loadPairs(browser, manifest, dates) {
 // ---- the modes ---------------------------------------------------------------------------------------------------------
 
 // Guided mode is js/guided.js, SQL mode js/sqlmode.js (its tables panel, checks and plain-English box are mounted into its slots).
-const MODES = { guided: mountGuided, sql: mountSqlMode };
+async function mountSql(root, ctx) {
+  const sqlMode = await mountSqlMode(root, ctx);
+  mountAssistant(sqlMode, ctx);                                         // the plain-English box above the editor (js/assistant.js)
+  return sqlMode;
+}
+const MODES = { guided: mountGuided, sql: mountSql };
 
 /** The mode an address names; Guided when it names none. */
 function modeOf(hash) {
