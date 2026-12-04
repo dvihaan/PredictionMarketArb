@@ -127,6 +127,10 @@ function pageHighlight(cm) {
   ]);
 }
 
+/** `source` (a CodeMirror completion source) made to offer nothing right after a `name.`: what follows a dot is a column, so the SQL
+ *  keywords do not belong in that list (the guidance's own source offers the columns, js/guide.js). */
+export const notAfterDot = (source) => (context) => (context.matchBefore(/\.\w*$/) ? null : source(context));
+
 function createCodeMirrorEditor(cm, host, { doc, onChange, placeholder }) {
   let source = null;                                     // the guidance's completion source (Task 16), or none
   const dialect = cm.PostgreSQL;                          // DuckDB's SQL is closest to PostgreSQL's
@@ -138,7 +142,7 @@ function createCodeMirrorEditor(cm, host, { doc, onChange, placeholder }) {
     extensions: [
       cm.basicSetup,
       cm.sql({ dialect, upperCaseKeywords: true }),
-      cm.autocompletion({ override: [(context) => (source ? source(context) : null), cm.keywordCompletionSource(dialect, true)] }),
+      cm.autocompletion({ override: [(context) => (source ? source(context) : null), notAfterDot(cm.keywordCompletionSource(dialect, true))] }),
       cm.keymap.of([{ key: "Tab", run: cm.acceptCompletion }]),   // Tab inserts the completion that is offered; with none, Tab moves on as usual
       cm.syntaxHighlighting(pageHighlight(cm)),
       pageTheme(cm, dark),
