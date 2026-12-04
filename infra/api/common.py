@@ -28,7 +28,7 @@ import uuid
 from botocore.exceptions import ClientError
 
 MAX_INPUT_TOKENS = 60000
-MAX_OUTPUT_TOKENS = 4000
+MAX_OUTPUT_TOKENS = 12000  # the model's thinking counts toward it: an answer took 2,000 to 3,700 tokens in all
 LOST_WRITE = ("PreconditionFailed", "ConditionalRequestConflict")
 QUESTION_ID = re.compile(r"[0-9]{8}-[0-9a-f]{32}")  # what new_id makes
 

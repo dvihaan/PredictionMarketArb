@@ -294,16 +294,17 @@ class CommonTest(unittest.TestCase):
         self.assertEqual(common.cost_usd("opus-5-5", {}), 0)
 
     def test_max_cost_is_both_maxima_with_input_at_the_higher_of_the_input_and_cache_write_prices(self):
-        self.assertEqual((common.MAX_INPUT_TOKENS, common.MAX_OUTPUT_TOKENS), (60000, 4000))
+        # the output maximum has room for the model's thinking, which counts toward it
+        self.assertEqual((common.MAX_INPUT_TOKENS, common.MAX_OUTPUT_TOKENS), (60000, 12000))
         # a first call writes the cache, so every input token may cost the cache-write price:
-        # Opus 5.5: 60,000 x 5.00 + 4,000 x 20.00 = 380,000 millionths of a dollar
-        self.assertEqual(common.max_cost_usd("opus-5-5"), 0.38)
-        # Sonnet 5.5: 60,000 x 2.50 + 4,000 x 10.00 = 190,000
-        self.assertEqual(common.max_cost_usd("sonnet-5-5"), 0.19)
+        # Opus 5.5: 60,000 x 5.00 + 12,000 x 20.00 = 540,000 millionths of a dollar
+        self.assertEqual(common.max_cost_usd("opus-5-5"), 0.54)
+        # Sonnet 5.5: 60,000 x 2.50 + 12,000 x 10.00 = 270,000
+        self.assertEqual(common.max_cost_usd("sonnet-5-5"), 0.27)
         # a model whose uncached input is the dearer one is priced at that
         prices = {"input": 3.00, "output": 10.00, "cache_write": 1.00, "cache_read": 0.10}
         with mock.patch.dict(common.PRICES, {"made-up": prices}):
-            self.assertEqual(common.max_cost_usd("made-up"), 0.22)  # 60,000 x 3.00 + 4,000 x 10.00
+            self.assertEqual(common.max_cost_usd("made-up"), 0.3)  # 60,000 x 3.00 + 12,000 x 10.00
 
 
 class RecordIoTest(unittest.TestCase):
@@ -456,7 +457,7 @@ class AskTest(ApiCase):
 
         # the reservation is the largest the call could cost
         reserved = common.micros(common.max_cost_usd("opus-5-5"))
-        self.assertEqual(reserved, 380000)
+        self.assertEqual(reserved, 540000)
         self.assertEqual(self.table.items[f"ask#{id}"]["max_micros"], reserved)
         self.assertEqual(self.month()["committed_micros"], reserved)
         self.assertEqual(self.month()["inflight"], 1)
@@ -497,7 +498,7 @@ class AskTest(ApiCase):
         self.assertEqual(code, 429)
         self.assertIn("2 questions", body["error"])
         self.assertEqual(len(self.lam.calls), 2)
-        self.assertEqual((self.month()["inflight"], self.month()["committed_micros"]), (2, 760000))
+        self.assertEqual((self.month()["inflight"], self.month()["committed_micros"]), (2, 1_080_000))
         # one finishes, and the next goes through
         done = self.lam.calls[0]["Payload"]
         common.release(self.table, json.loads(done)["id"], 100000, self.now)
@@ -514,7 +515,7 @@ class AskTest(ApiCase):
         self.assertEqual(self.month()["committed_micros"], 49_900_000)  # nothing reserved
 
     def test_ask_cap_allows_exactly_the_cap(self):
-        self.table.items[MONTH] = {"pk": MONTH, "committed_micros": 49_620_000, "spent_micros": 49_000_000}
+        self.table.items[MONTH] = {"pk": MONTH, "committed_micros": 49_460_000, "spent_micros": 49_000_000}
         self.assertEqual(self.ask()[0], 200)
         self.assertEqual(self.month()["committed_micros"], 50_000_000)
         self.assertEqual(self.ask()[0], 402)  # one more micro-dollar would not fit
@@ -527,16 +528,16 @@ class AskTest(ApiCase):
     def test_ask_uses_the_configured_cap(self):
         with mock.patch.dict(os.environ, {"CAP_USD": "0.30"}):
             code, body = self.ask()
-        self.assertEqual((code, body["cap_usd"]), (402, 0.3))  # a $0.38 reservation does not fit in $0.30
-        with mock.patch.dict(os.environ, {"CAP_USD": "0.38"}):
-            self.assertEqual(self.ask()[0], 200)  # but one fits exactly in $0.38
+        self.assertEqual((code, body["cap_usd"]), (402, 0.3))  # a $0.54 reservation does not fit in $0.30
+        with mock.patch.dict(os.environ, {"CAP_USD": "0.54"}):
+            self.assertEqual(self.ask()[0], 200)  # but one fits exactly in $0.54
 
     def test_each_month_has_its_own_total(self):
         self.table.items[MONTH] = {"pk": MONTH, "committed_micros": 49_900_000, "spent_micros": 49_900_000}
         self.now = datetime(2027, 1, 1, 0, 0, 5, tzinfo=timezone.utc)
         code, body = self.ask()
         self.assertEqual(code, 200)
-        self.assertEqual(self.table.items["month#2027-01"]["committed_micros"], 380000)
+        self.assertEqual(self.table.items["month#2027-01"]["committed_micros"], 540000)
         self.assertRegex(body["id"], r"^20270101-")
 
     def test_bad_body(self):
@@ -598,7 +599,7 @@ class AskTest(ApiCase):
             self.assertEqual((self.month()["committed_micros"], self.month()["inflight"]), (0, 0))
         self.assertEqual(self.lam.calls, [])
         self.assertEqual(self.ask()[0], 200)  # not locked out at "2 in flight"
-        self.assertEqual((self.month()["committed_micros"], self.month()["inflight"]), (380000, 1))
+        self.assertEqual((self.month()["committed_micros"], self.month()["inflight"]), (540000, 1))
 
     def test_the_could_not_be_started_error_is_written_only_over_the_pending_record(self):
         versions = []
@@ -662,7 +663,7 @@ class SweepTest(ApiCase):
             self.assertNotIn(f"ask#{id}", self.table.items)
         self.assertIn(f"ask#{body['id']}", self.table.items)
         self.assertEqual((self.month()["committed_micros"], self.month()["inflight"],
-                          self.month()["spent_micros"]), (380000, 1, 0))
+                          self.month()["spent_micros"]), (540000, 1, 0))
         self.assertEqual(len(self.lam.calls), 3)
 
     def test_a_fresh_in_flight_ask_is_not_swept(self):
@@ -676,14 +677,14 @@ class SweepTest(ApiCase):
         self.assertEqual(self.record(second)["state"], "pending")
         self.assertIn(f"ask#{second}", self.table.items)
         self.assertNotIn(f"ask#{first}", self.table.items)
-        self.assertEqual((self.month()["committed_micros"], self.month()["inflight"]), (760000, 2))
+        self.assertEqual((self.month()["committed_micros"], self.month()["inflight"]), (1_080_000, 2))
 
     def test_nothing_is_swept_within_five_minutes(self):
         first, second = self.ask_id(), self.ask_id()
         self.now += timedelta(minutes=5)  # "more than 5 minutes" is the rule
         self.assertEqual(self.ask()[0], 429)
         self.assertEqual((self.record(first)["state"], self.record(second)["state"]), ("pending", "pending"))
-        self.assertEqual((self.month()["committed_micros"], self.month()["inflight"]), (760000, 2))
+        self.assertEqual((self.month()["committed_micros"], self.month()["inflight"]), (1_080_000, 2))
 
     def test_the_sweep_never_overwrites_a_finished_record(self):
         first, second = self.ask_id(), self.ask_id()
@@ -694,17 +695,17 @@ class SweepTest(ApiCase):
         self.assertEqual(self.ask()[0], 200)
         self.assertEqual(self.record(first), done)
         self.assertEqual(self.record(second)["state"], "error")
-        self.assertEqual((self.month()["committed_micros"], self.month()["inflight"]), (380000, 1))
+        self.assertEqual((self.month()["committed_micros"], self.month()["inflight"]), (540000, 1))
 
     def test_the_sweep_also_frees_a_cap_held_by_stale_reservations(self):
         stale = self.ask_id()
-        self.table.items[MONTH].update(committed_micros=49_700_000, spent_micros=49_320_000)  # 0.38 is `stale`'s
+        self.table.items[MONTH].update(committed_micros=49_860_000, spent_micros=49_320_000)  # 0.54 is `stale`'s
         self.assertEqual(self.ask()[0], 402)  # while it is fresh the cap really is reached
         self.now += timedelta(minutes=6)
         self.assertEqual(self.ask()[0], 200)
         self.assertEqual(self.record(stale)["state"], "error")
         self.assertEqual((self.month()["committed_micros"], self.month()["spent_micros"], self.month()["inflight"]),
-                         (49_700_000, 49_320_000, 1))
+                         (49_860_000, 49_320_000, 1))
 
     def test_a_failing_sweep_does_not_break_the_ask(self):
         self.ask_id(), self.ask_id()

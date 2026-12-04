@@ -5,7 +5,7 @@ the question's most expensive cost in the spend table, written a "pending" recor
 (common.record_key) and left an ask#<id> item; common.py documents the record, the spend items and release().
 
     handler(event, context, clients=None)   builds the prompt from the published library, calls Bedrock (Converse API,
-                                            the tool `answer` forced), finishes the record, gives the reservation back
+                                            the tool `answer` offered), finishes the record, gives the reservation back
     build_request(...)                      the Converse request: the prompt as text constants and the library
     parse_answer(response)                  {"sql", "explanation", "engine"} out of the tool call (a reply cut off at
                                             the token limit is an error: CUT_OFF; the call is still charged)
@@ -45,7 +45,8 @@ import common
 DEADLINE_SECONDS = 170          # of the function's 180: the worker is done by then, records written, money settled
 FUNCTION_MARGIN_SECONDS = 10    # what the function's own clock keeps back at the call (the function's 180 - 170)
 BEDROCK_CONNECT_TIMEOUT = 10    # the Bedrock client's timeouts, with no retries (one more try would not fit)
-BEDROCK_READ_TIMEOUT = 140      # Converse waits for the whole answer: this is the longest the call can take
+BEDROCK_READ_TIMEOUT = 140      # Converse waits for the whole answer: this is the longest the call can take (a full
+                                # MAX_OUTPUT_TOKENS of 12,000 at about 130 tokens a second is about 92 s)
 CHARS_PER_TOKEN = 3             # the most characters one input token is assumed to hold: sizes the reservation
 TOOL_NAME = "answer"
 ANSWER_ENGINES = ("both", "duckdb", "athena")
@@ -203,11 +204,13 @@ def build_request(question, engine, editor_sql, retry, library, tables, rules, m
     {"sql": the previous answer's SQL or None, "error": its error or None}. `library` is a list of
     {"id", "text"} (every query file, header and body); `tables` and `rules` are tables.json and lint_rules.json as
     loaded. The static part (role, tables, library, rules, the engine's dialect) comes first and ends with the cache
-    point; only the question part, in `messages`, changes from question to question."""
+    point; only the question part, in `messages`, changes from question to question. The tool choice is auto: the 5.5
+    models reject a forced one ("tool" or "any"), and with auto they call `answer` as the prompt tells them (a reply
+    without the call is NO_SQL, see parse_answer). Thinking is always on and counts toward maxTokens."""
     return {"modelId": model_id,
             "system": [{"text": static_text(engine, library, tables, rules)}, {"cachePoint": {"type": "default"}}],
             "messages": [{"role": "user", "content": [{"text": question_text(question, engine, editor_sql, retry)}]}],
-            "toolConfig": {"tools": [TOOL], "toolChoice": {"tool": {"name": TOOL_NAME}}},
+            "toolConfig": {"tools": [TOOL], "toolChoice": {"auto": {}}},
             "inferenceConfig": {"maxTokens": common.MAX_OUTPUT_TOKENS}}
 
 
