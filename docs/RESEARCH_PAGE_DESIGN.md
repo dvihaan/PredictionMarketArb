@@ -1055,3 +1055,182 @@ These numbers are this stage's (§5.10 has its own R1–R16), so a reference rea
 | P1 | Parked: `common.charge` (a plain update of the month) can fail against a transaction in flight; the worker retries once, so a cost is lost only on two collisions in a row | a question's cost uncounted, rarely |
 | P2 | Parked: the date warning also fires on exclusive bounds (`< '2026-12-03'` when the range ends on 12-02) and on `<>`, `NOT IN`, `NOT BETWEEN` | a needless warning; never blocks a run |
 | P3 | Parked: the browser stops reading at the row cap but does not cancel DuckDB's result, which is dropped at the next statement | memory no worse than before the cap |
+
+## 7. Stage 3.L: researcher guide (for Binoy's approval, 2026-12-04)
+
+### 7.1 Why
+
+The research page now has twelve questions with filters, two engines, SQL mode with a tables panel, building blocks and
+checks, and a plain-English assistant. The README explains how the system works; nothing explains how to *do the
+research*. A researcher opening the page doesn't know where to start, which question answers what, what to look for in
+a result, or what a number means for the hypothesis — so it is easy to get lost (Binoy, 2026-12-04). The guide walks a
+researcher through the research: why the project exists, what it tests, what is recorded and why, and then a route
+through the page, one step of evidence at a time, with each feature introduced where the route first needs it.
+
+### 7.2 Decisions (Binoy, 2026-12-04)
+
+- **Approach A, a research walkthrough** (of three, §7.3): the narrative first, then a route along the chain of
+  evidence, then a short reference.
+- **A separate file, `docs/RESEARCH_GUIDE.md`**, not part of the README: different readers (researchers vs whoever runs
+  the system), the README is already long, and the guide changes when the research changes. The README links it at
+  its very top ("Doing research? Start with the researcher guide").
+- **A "Researcher guide" link in the research page's header**, to the guide on GitHub (the repository is public and the
+  guide holds no secrets).
+- **Conclusions (Binoy, option A of three):** the guide shows how to read the evidence — each step says what pattern
+  would support or weaken a claim — and "what we know so far" gives dated numbers **from Nov 21 onward** (the current
+  fee rates; earlier days mentioned but kept apart) without declaring either claim proven or not. Conclusions are the
+  researcher's, after weeks of data.
+- **Findings (Binoy, option A of three):** the guide tells a researcher to share a finding privately with the team —
+  the page link (it reproduces the result), the date range, the filters and their notes — and names no channel (the
+  repository is public).
+- **The narrative** follows the draft Binoy reviewed in the conversation: why it started (the same events priced
+  differently on Kalshi and Polymarket; Vihaan's original recorder and analysis), what others found, the hypotheses,
+  what we record and why, from records to evidence, how it answers the big question, what we know so far, limits, what
+  comes next.
+
+### 7.3 Approaches considered
+
+| | Shape | Why not / why |
+|---|---|---|
+| **A. Research walkthrough (chosen)** | Narrative, then a step-by-step route (gap → real? → tradable? → worth it? → patience? → concentrated?), each step naming the question to open, the filters, what to look at, how to read it, what it means, where next; features introduced just in time; a short reference | The only shape that answers "walk the researcher through the research"; borrows C's "try it" per step |
+| B. Narrative plus page manual | Narrative, then a feature-by-feature manual | The reader still plans the route alone — the getting-lost problem; repeats the page's own help text |
+| C. Workbook of exercises | Tasks with steps and worked answers | Practice without the thread that ties the steps to the hypotheses; answers go stale |
+
+### 7.4 The guide's shape
+
+1. **The research in one page**: the narrative (§7.11), with the chain-of-evidence diagram. The hypothesis is the
+   page's **two claims** (`docs/RESEARCH_QUESTIONS.md` §2; each question's card says which it tests): **claim 1, gaps
+   exist** (both sides cost less than $1 after fees); **claim 2, they can be traded** (in useful size, for long enough
+   to react, at a return that beats Treasury bills until resolution). Taker on both legs and maker on one leg are the
+   two ways to trade, i.e. two routes to claim 2, not a third claim. **Why gaps appear** — staleness (one venue's price
+   goes stale while the other moves) and rule differences — are explanations tested along the route. (Claude's call:
+   the reviewed draft said H1–H4; the guide uses the page's own words so the two never disagree.)
+2. **Before you start**: getting in (the address and password come from whoever runs the system — never written in the
+   guide); the page in one paragraph (Guided, SQL, the assistant); the conventions every answer uses — UTC, cents, YES
+   terms, "the gap after fees", a pair, read-close vs template-read, suspect rows, incomplete days, the data range;
+   where the numbers come from (nightly results; today's refresh) and how to keep or share a result (the address
+   reproduces it; CSV and Excel).
+3. **The route** (§7.5), the body of the guide.
+4. **Reading results honestly**: the traps the live checks found — SQL mode reads only its data range; a closed market
+   gives 0 rows; template-read pairs; suspect rows and holes; simulated fills are not real fills; a result carried by
+   one pair; small samples; Polymarket's international venue is not tradable from the US.
+5. **What we know so far** (dated) and **how to report a finding** (the link, the date range, the filters, the caveats).
+6. **Reference**: a glossary; the twelve questions on one table (question → what it asks → hypothesis → route step);
+   the tables in one line each, pointing to the page's tables panel for columns.
+
+### 7.5 The route
+
+Each step: the research question in plain words → the hypothesis it tests → what to open (question, filters) → what
+to look at in the result → how to read it (what would support or weaken the hypothesis) → a "try it" with a dated
+example and its expected result → where to go next. Features are introduced at the step that first needs them.
+
+| Step | Research question | Opens | Introduces |
+|---|---|---|---|
+| 1 | Which pairs are we looking at, and which can we trust? | Q10 pairs | Guided mode, filters, sorting; read-close vs template-read (rule differences) |
+| 2 | Which days can we trust? | Q9 data quality | Date filters, incomplete days, suspect rows; choosing a range |
+| 3 | Do gaps exist after fees? (H1) | Q1 gap overview, then Q2 for one pair | Links that reproduce a result; a filter that must be chosen (Q2's pair); closed markets |
+| 4 | Are the gaps real, or stale quotes? (staleness) | Q5 stale quotes, Q6 who moves first | Engines: why Q6 and Q8 run on Athena, what Auto does |
+| 5 | Could anyone trade them? (H2) | Q3 opportunities (actionable), Q4 survival by reaction time | Reading an opportunity: depth, duration, reaction time |
+| 6 | Is it worth the money and the risk? (H3, rule differences) | Q3's return vs the T-bill and capital; back to Q10 for rule status | What "actionable" requires |
+| 7 | Does patience pay? (H4) | Q7b maker summary, Q7a fills, Q7c Vihaan's baseline models | Model settings (cancel model, latency) |
+| 8 | Is it a few pairs or the market? | Q1 and Q7b sorted by share; Q8 market activity | Downloading (CSV/Excel) to look further |
+| 9 | Going beyond the library | Open in SQL mode; the tables panel; building blocks; checks; the data range; the assistant | SQL mode and the assistant: asking well, reviewing the SQL, "Put in the editor", limits and cost |
+| 10 | Starter projects | `docs/RESEARCH_QUESTIONS.md` §7's additional points: how gaps close, gaps by topic, gaps as resolution nears, before and after Polymarket's fee change, around big trades | How to plan a new question: which tables, which existing query to start from |
+
+### 7.6 Examples and how they are checked
+
+- Every "try it" uses **one fixed past range of complete days** (chosen by the controller from Q9: complete days after
+  the Nov 21 fee rebuild, e.g. a week in late November), so its expected result stays stable; each says "your numbers
+  will differ for other dates".
+- The writer has no access to the data. The controller runs each example's filled query on the laptop over the
+  published results (`research.query`, or `library.run`) and writes the results to a file the writer uses. Before the
+  guide is done, the controller reruns every example and compares every number the guide states.
+- "What we know so far" states its date range and points to the page for the current answer.
+- **Acceptance** beyond the numbers: the controller follows every step's click-path on the live page (headless, as in
+  §6.10) and checks every page word the guide quotes; Binoy reviews the guide before the stage's merge. No committed
+  script reruns the examples: numbers are dated, and the guide says a rebuild of past days (as after the fee change) can
+  move them slightly.
+
+**Answered in the builder check (Claude's calls, 2026-12-04):**
+- **Other research** is cited by name with its date (the three sources in `ARCHITECTURE_PLAN.md` §1), its numbers
+  marked as measured before Polymarket's fee change of Nov 21.
+- **Maker vs taker (step 7)**: the two are not measured on the same basis (Q3's return counts the interest the venues
+  pay and has no capital limit across opportunities; Q7 caps capital per pair and per day and depends on a cancel model
+  and a latency). The guide says so, compares each with its own yardstick (Q3 against the T-bill; Q7 live against Q7c,
+  Vihaan's baseline) and uses the cautious cancel model with a 1 s latency as Q7's headline settings (the earlier
+  finding's).
+- **The fee change** is a known fact, not a question: from Nov 21 most Polymarket taker rates changed (TASKS.md, 2026-12-02:
+  29 pairs 0.05 → 0.01, 3 pairs 0.04 → 0.01, 25 pairs 0.04 → 0.05), and every analysis uses each day's published rates.
+  Step 10 keeps "before and after" as a starter, with the caveat that comparing Nov 16–20 with later days mixes the fee
+  change with everything else that changed.
+
+### 7.7 The page link
+
+A "Researcher guide" link in the page header (both modes), opening the guide on GitHub in a new tab. The address of the
+guide is the repository's public file address on `main`; until `main` holds the guide (the stage's merge), the link
+would 404, so the page change is published after the merge. Small page change with a node test; published with
+`infra/update.sh site`.
+
+### 7.8 Style and constraints
+
+- Written for a researcher who knows the project's aim but not the page, and need not know SQL: the route works in
+  Guided mode; SQL and the assistant are "going further". Second person ("open Q3, set …"), plain short sentences,
+  every term defined at first use.
+- The guide teaches how to read the page's own help (each question's asks / why / caveats / one row is; the tables
+  panel's column descriptions) and does not copy it.
+- Public repository: no address, password, bucket, account or email. Page words are quoted exactly as the page shows
+  them ("SQL that will run", "Open in SQL mode", "Ask in plain English", "Put in the editor", …).
+- Length: roughly 400–700 lines; the route is most of it.
+
+### 7.9 Left to the writer
+
+The wording; the exact filters of each "try it" within the fixed range; which numbers best illustrate each step; the
+glossary's terms; the order inside a step.
+
+### 7.10 Not in this stage
+
+Screenshots (the page changes; text with exact page words ages better — a later stage can add them); charts (3.M);
+changes to the questions or the page beyond the header link; handoff notes on what changed and why (TASKS.md 7.2).
+
+### 7.11 The narrative (as reviewed by Binoy in the conversation, 2026-12-04; hypotheses as the two claims)
+
+The guide's first part, at this level of detail; the writer polishes the wording and keeps the substance.
+
+1. **Why we started.** Kalshi and Polymarket often list the same event (the same election, the same Oscar, the same
+   Time Person of the Year). Each sells YES and NO contracts that pay $1 if right. Vihaan noticed that the two venues
+   don't always agree: if YES on one plus NO on the other costs less than $1 after fees, buying both locks in a profit,
+   because exactly one of them pays $1. Is that real, or does it only look real?
+2. **What others found.** Published work on these two venues finds such gaps, but most close within seconds to
+   minutes, they are small (a median of about 0.8¢ against about 3¢ needed to break even after Polymarket's fees,
+   before its fee change), and gaps that never close usually come from the two venues' rules differing, not from
+   mispricing. So "a gap exists" is not enough: the question is whether a real trader could capture it.
+3. **What we test.** Claim 1, gaps exist; claim 2, they can be traded — in useful size, for long enough to react, at
+   a return that beats Treasury bills until the market resolves. Two ways to trade: a taker buys both sides at once; a
+   maker rests a bid on one venue and hedges on the other when it fills. And why gaps appear: one venue's price going
+   stale while the other moves, or the two venues' rules differing.
+4. **What we record, and why.** Every order-book change on both venues, around the clock (gaps live for seconds; a
+   laptop that slept lost 51 of 62 hours, so recording moved to a server). 25 price levels deep (size: how much you
+   could buy before the price walks away). Every trade (a maker's bid fills only when someone trades into it). When
+   the recorder was blind (otherwise a hole looks like a gap). 57 hand-matched pairs with their rules read on both
+   venues (rule differences; which pairs we trust). Fees, resolution dates and Treasury rates (the cost of tying up
+   capital until resolution).
+5. **From records to evidence.** Each night the records become research tables — pair quotes (the gap at every
+   moment), episodes (each run of profitable time, priced through both books' depth), maker fills (simulated resting
+   bids and hedges), daily data quality — and the ten questions read them, each testing a link in the chain:
+
+   ```
+   A gap appears ──► Is it real? ──────────► Can you trade it? ──► Is it worth it? ───► Or be patient?
+   Q1, Q2 (claim 1)  Q5, Q6, Q9 (staleness)  Q3, Q4 (claim 2)      Q3 actionable,       Q7a–c (maker)
+                     Q10 (rule differences)                        vs T-bill (claim 2)
+                                    Q8: is there real trading behind these prices?
+   ```
+6. **How it answers the big question.** If gaps appear but mostly from stale quotes or holes in the data, they are
+   artifacts. If they are real but vanish before a realistic reaction time, or are too thin, a taker can't use them.
+   Those that survive and also pass the rules check and beat Treasury bills are the evidence for claim 2. If takers
+   lose, a maker may still win by being the price others react to. Last, is the result carried by one or two pairs or
+   topics? A result carried by one pair is a story about that pair, not about the market.
+7. **What we know so far** (dated, from the page; §7.6).
+8. **Limits.** Research only (Polymarket's international venue is not tradable from the US); simulated fills, not
+   real orders; some pairs' rules were read only on a sibling market; the data has holes, marked rather than guessed.
+9. **What comes next.** More weeks of data; the starter projects; charts of a pair over time (3.M); finding new pairs
+   automatically (Stage 4).
