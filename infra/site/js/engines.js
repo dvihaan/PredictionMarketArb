@@ -199,7 +199,7 @@ async function startAndWait(sql, { fetch, onState, signal, pollMs }) {
       await sleep(pollMs ?? Math.min(1500, 250 * 2 ** attempt), signal);
       const status = await api(fetch, `/api/status?id=${encodeURIComponent(id)}`, { signal });
       if (status.state === "SUCCEEDED") return { id, status };
-      if (status.state !== "QUEUED" && status.state !== "RUNNING") throw new Error(status.error || status.state);
+      if (status.state !== "QUEUED" && status.state !== "RUNNING") throw Object.assign(new Error(status.error || status.state), { athenaState: status.state });
       onState?.(status.state);
     }
   } catch (e) {
@@ -220,12 +220,15 @@ export async function runAthena(sql, { fetch, onState, signal, pollMs } = {}) {
            ms: status.ms ?? Math.round(performance.now() - t0), scannedBytes: status.scanned_bytes ?? 0 };
 }
 
-/** null when Athena can plan `sql` (`EXPLAIN` scans no data), else the error text. */
+/** null when Athena can plan `sql` (`EXPLAIN` scans no data); the error text when it cannot: the API refused the statement (400) or
+ *  the plan FAILED. Any other failure says nothing about the SQL and is thrown as it is: a busy Athena (429), an error of the API
+ *  (5xx), a failed poll, a cancelled query, no network, an abort. */
 export async function explainAthena(sql, { fetch, onState, signal, pollMs } = {}) {
   try {
     await startAndWait(`EXPLAIN ${sql}`, { fetch, onState, signal, pollMs });
     return null;
   } catch (e) {
-    return String(e?.message ?? e);
+    if (e?.status === 400 || e?.athenaState === "FAILED") return String(e.message);
+    throw e;
   }
 }

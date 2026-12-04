@@ -189,8 +189,9 @@ export function makeApi(fetch) {
 
 /** The `explain` of `askFlow`: null when `sql` compiles where it will run, else the error. "duckdb" and "both" are planned by DuckDB in
  *  the browser (its views are made first, over the days `getRange()` gives: {from, to}); "athena" by Athena's `EXPLAIN`, which scans
- *  nothing. A failure to make the views throws (the check could not run, which is not the SQL's error). `athena` is `explainAthena`
- *  (a test passes a fake). */
+ *  nothing. A failure that says nothing about the SQL throws (`askFlow` then shows "could not check it" and does not ask again): the
+ *  views or DuckDB cannot be made, or Athena is busy (429), failing (5xx) or unreachable (`explainAthena` throws those; it returns
+ *  only its planning errors). `athena` is `explainAthena` (a test passes a fake). */
 export function makeExplain(ctx, getRange, athena = explainAthena) {
   return async (sql, engine, { signal } = {}) => {
     if (engine === "athena") return athena(sql, { fetch: ctx.fetch, signal });

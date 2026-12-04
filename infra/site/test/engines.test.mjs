@@ -203,6 +203,31 @@ test("explainAthena: null when the statement compiles, the error text when it do
   assert.equal(await explainAthena("SELECT x", { fetch: bad.fetch, pollMs: 0 }), "line 1:8: Column 'x' cannot be resolved");
 });
 
+test("explainAthena: only a planning error is returned as text: the API's refusal (400) and a FAILED query", async () => {
+  const refused = fakeApi({ postReply: reply(400, { error: "Only one SELECT, WITH, SHOW, DESCRIBE or EXPLAIN statement is allowed." }) });
+  assert.equal(await explainAthena("SELECT 1; SELECT 2", { fetch: refused.fetch, pollMs: 0 }), "Only one SELECT, WITH, SHOW, DESCRIBE or EXPLAIN statement is allowed.");
+  const failed = fakeApi({ states: [{ state: "RUNNING" }, { state: "FAILED", error: "SYNTAX_ERROR: line 1:8: mismatched input" }] });
+  assert.equal(await explainAthena("SELEC 1", { fetch: failed.fetch, pollMs: 0 }), "SYNTAX_ERROR: line 1:8: mismatched input");
+  assert.equal(await explainAthena("SELEC 1", { fetch: fakeApi({ states: [{ state: "FAILED", error: null }] }).fetch, pollMs: 0 }), "FAILED");
+});
+
+test("explainAthena: a failure that says nothing about the SQL is thrown, not returned as a compile error", async () => {
+  const busy = fakeApi({ postReply: reply(429, { error: "3 queries are already running; try again shortly." }) });
+  await assert.rejects(explainAthena("SELECT 1", { fetch: busy.fetch, pollMs: 0 }), (e) => e.status === 429 && /already running/.test(e.message));
+  const internal = fakeApi({ postReply: reply(500, { error: "internal error" }) });
+  await assert.rejects(explainAthena("SELECT 1", { fetch: internal.fetch, pollMs: 0 }), (e) => e.status === 500);
+  const gateway = async () => ({ ok: false, status: 502, json: async () => { throw new SyntaxError("Unexpected token <"); }, text: async () => "<html>" });
+  await assert.rejects(explainAthena("SELECT 1", { fetch: gateway, pollMs: 0 }), /HTTP 502/);
+  const offline = async () => { throw new TypeError("Failed to fetch"); };
+  await assert.rejects(explainAthena("SELECT 1", { fetch: offline, pollMs: 0 }), { name: "TypeError", message: "Failed to fetch" });
+  const pollFails = async (url) => (url === "/api/query" ? reply(200, { id: ID }) : reply(503, { error: "unavailable" }));
+  await assert.rejects(explainAthena("SELECT 1", { fetch: pollFails, pollMs: 0 }), (e) => e.status === 503);
+  await assert.rejects(explainAthena("SELECT 1", { fetch: fakeApi({ states: [{ state: "CANCELLED" }] }).fetch, pollMs: 0 }), /CANCELLED/);
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(explainAthena("SELECT 1", { fetch: fakeApi().fetch, signal: controller.signal }), (e) => e.name === "AbortError");
+});
+
 // ---- the browser engine, on a fake DuckDB ----------------------------------------------------------------------------
 
 const MANIFEST = {

@@ -13,6 +13,7 @@ import {
   ANSWER_TIMEOUT_MS, EXPLAIN_MORE, MAX_ERROR, MAX_EDITOR_SQL, RATE_TEXT, TIMEOUT_TEXT,
   askEngine, askFlow, askInPlainEnglish, capText, createAssistant, makeApi, makeExplain, phaseText, spendText, takePendingAsk,
 } from "../js/assistant.js";
+import * as engines from "../js/engines.js";
 import { sha256Hex } from "../js/engines.js";
 
 // ---- fakes ------------------------------------------------------------------------------------------------------------------
@@ -327,6 +328,86 @@ test("makeExplain: the browser checks 'duckdb' and 'both' (with its views made f
   log.length = 0;
   assert.equal(await explain(sql, "athena", {}), "athena says no");
   assert.deepEqual(log, [["athena", sql, "the page's fetch"]]);
+});
+
+/** A fake `fetch` of the API for Athena's side: POST /api/query is answered by `post(n)` (a reply, or a throw) and /api/status by `status`. */
+function athenaFetch({ post = () => ({ ok: true, status: 200, json: async () => ({ id: "11111111-2222-3333-4444-555555555555" }) }), status = { state: "SUCCEEDED" } } = {}) {
+  const calls = [];
+  const fetch = async (url, init = {}) => {
+    calls.push(url);
+    if (url === "/api/query") return post(calls.filter((u) => u === "/api/query").length);
+    if (url.startsWith("/api/status?")) {
+      const s = typeof status === "function" ? status(calls.filter((u) => u.startsWith("/api/status?")).length) : status;
+      return { ok: true, status: 200, json: async () => ({ error: null, ...s }) };
+    }
+    throw new Error(`unexpected request ${url}`);
+  };
+  return { fetch, calls };
+}
+const httpReply = (status, body) => ({ ok: status < 300, status, json: async () => body });
+const athenaAnswer = [[done(SQL1, { answer: { engine: "athena" } })], [done(SQL2, { answer: { engine: "athena" } })]];
+
+/** `makeExplain` with the real `explainAthena` (polling without pauses) on `fetch`. */
+function realAthenaCheck(fetch) {
+  const { explainAthena } = engines;
+  return makeExplain({ fetch }, () => ({ from: "2026-11-26", to: "2026-12-02" }), (sql, o) => explainAthena(sql, { ...o, pollMs: 0 }));
+}
+
+test("a busy Athena during the check (429), an error of the server or a network failure: 'could not check', one ask, no retry", async () => {
+  const failures = {
+    "429 busy": { post: () => httpReply(429, { error: "3 queries are already running; try again shortly." }), shown: /already running/ },
+    "500": { post: () => httpReply(500, { error: "internal error" }), shown: /internal error/ },
+    "network": { post: () => { throw new TypeError("Failed to fetch"); }, shown: /Failed to fetch/ },
+    "status poll fails": { status: () => { throw new TypeError("Failed to fetch"); }, shown: /Failed to fetch/ },
+  };
+  for (const [name, { post, status, shown }] of Object.entries(failures)) {
+    const wire = athenaFetch({ post, status });
+    const args = flow({ api: fakeApi({ answers: athenaAnswer }), explain: realAthenaCheck(wire.fetch) });
+    const out = await askFlow(args);
+    assert.equal(out.check.ok, false, name);
+    assert.equal(out.unchecked, true, name);
+    assert.match(out.check.error, shown, name);
+    assert.equal(out.answer.sql, SQL1, name);
+    assert.equal(args.api.asks.length, 1, `${name}: no retry ask`);
+    assert.equal(out.retryError, undefined, name);
+  }
+});
+
+test("a plan that FAILED on Athena (or that the API refuses with a 400) did not compile: it is retried once, with Athena's error", async () => {
+  for (const [name, wire] of [["FAILED", athenaFetch({ status: (n) => (n === 1 ? { state: "FAILED", error: "COLUMN_NOT_FOUND: line 1:8: Column 'x' cannot be resolved" } : { state: "SUCCEEDED" }) })],
+                              ["400", athenaFetch({ post: (n) => (n === 1 ? httpReply(400, { error: "line 1:1: mismatched input" }) : httpReply(200, { id: "11111111-2222-3333-4444-555555555555" })) })]]) {
+    const args = flow({ api: fakeApi({ answers: athenaAnswer }), explain: realAthenaCheck(wire.fetch) });
+    const out = await askFlow(args);
+    assert.equal(args.api.asks.length, 2, name);
+    assert.equal(args.api.asks[1].retry_of, "id1", name);
+    assert.match(args.api.asks[1].error, /Column 'x'|mismatched input/, name);
+    assert.deepEqual(out.check, { ok: true, error: null }, name);
+    assert.equal(out.unchecked, undefined, name);
+    assert.equal(out.answer.sql, SQL2, name);
+  }
+  const twice = athenaFetch({ status: { state: "FAILED", error: "still wrong" } });
+  const args = flow({ api: fakeApi({ answers: athenaAnswer }), explain: realAthenaCheck(twice.fetch) });
+  const out = await askFlow(args);
+  assert.deepEqual(out.check, { ok: false, error: "still wrong" });
+  assert.equal(out.unchecked, undefined);
+  assert.equal(args.api.asks.length, 2);
+});
+
+test("the browser's check is 'could not check' too when DuckDB cannot start (its views cannot be made): no retry", async () => {
+  const ctx = { manifest: { tables: {} }, browser: { async ensureViews() { throw new Error("DuckDB-WASM could not be loaded"); }, async explain() { throw new Error("never reached"); } } };
+  const args = flow({ explain: makeExplain(ctx, () => ({ from: "2026-11-26", to: "2026-12-02" })) });
+  const out = await askFlow(args);
+  assert.equal(out.unchecked, true);
+  assert.equal(out.check.error, "DuckDB-WASM could not be loaded");
+  assert.equal(args.api.asks.length, 1);
+});
+
+test("an abort during the Athena check ends the ask: it is not a compile error to retry", async () => {
+  const stop = new AbortController();
+  const wire = athenaFetch({ status: () => { stop.abort(); throw stop.signal.reason; } });
+  const args = flow({ signal: stop.signal, api: fakeApi({ answers: athenaAnswer }), explain: realAthenaCheck(wire.fetch) });
+  await assert.rejects(askFlow(args), (e) => e.name === "AbortError");
+  assert.equal(args.api.asks.length, 1);
 });
 
 // ---- the words ----------------------------------------------------------------------------------------------------------------
