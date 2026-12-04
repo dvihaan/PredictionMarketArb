@@ -9,7 +9,8 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
-  cardModel, cardPosition, claimText, createHoverCard, enginesText, matchesSearch, questionName, questionNumber, splitSentences,
+  cardModel, cardPosition, claimText, createHoverCard, enginesText, matchesSearch, panelOffScreen, questionName, questionNumber,
+  splitSentences,
 } from "../js/details.js";
 import { parse } from "../js/library.js";
 
@@ -273,4 +274,33 @@ test("hover card: the delays can be set", () => {
   card.leave();
   clock.tick(10);
   assert.deepEqual(log, ["show q01", "hide"]);
+});
+
+test("hover card: dispose (the list was shown again) cancels what is waiting and what is leaving, and never shows or hides", () => {
+  const waiting = hoverCard();
+  waiting.card.enter("q04");
+  waiting.clock.tick(100);
+  waiting.card.dispose();
+  waiting.clock.tick(1000);
+  assert.deepEqual(waiting.log, []);
+
+  const leaving = hoverCard();
+  leaving.card.enter("q04");
+  leaving.clock.tick(300);
+  leaving.card.leave();                         // its hide timer is running when the page opens another question
+  leaving.card.dispose();
+  leaving.clock.tick(1000);
+  assert.deepEqual(leaving.log, ["show q04"]);  // the old card does not repaint what the new screen has put there
+  leaving.card.dismiss();
+  leaving.card.enter("q05");
+  leaving.clock.tick(1000);
+  assert.deepEqual(leaving.log, ["show q04"]);  // and it stays dead
+});
+
+test("panelOffScreen: the panel must be brought up when its top is not on the screen", () => {
+  assert.equal(panelOffScreen({ top: 54, bottom: 900 }, 800), false);       // beside the page, partly below the fold: its top shows
+  assert.equal(panelOffScreen({ top: 0, bottom: 800 }, 800), false);        // pinned to the top of the window
+  assert.equal(panelOffScreen({ top: 1400, bottom: 2000 }, 800), true);     // phone width: under the results
+  assert.equal(panelOffScreen({ top: 800, bottom: 1400 }, 800), true);
+  assert.equal(panelOffScreen({ top: -243, bottom: 800 }, 800), true);      // scrolled past it
 });

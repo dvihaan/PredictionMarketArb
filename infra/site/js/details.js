@@ -110,18 +110,27 @@ export function cardPosition(row, size, viewport, gap = 8) {
   };
 }
 
+/** Whether the pinned panel (a client rect) has to be scrolled to: its top is not on the screen (at phone width it is a block of the
+ *  page, which may be under the results or above the card that was pressed). Beside the page it is already in view. */
+export function panelOffScreen(rect, viewportHeight) {
+  return rect.top < 0 || rect.top >= viewportHeight;
+}
+
 /** When the hover card is shown (`show(id)`) and taken away (`hide()`): `enter(id)` when the pointer or focus reaches a question,
  *  `leave()` when it goes; `cardEnter()` and `cardLeave()` for the card itself (the pointer may move onto it to press a button);
- *  `dismiss()` closes it now. The card appears `delay` ms after arriving, goes `grace` ms after leaving, and moves at once from
+ *  `dismiss()` closes it now, `dispose()` ends it for good (the list it belonged to is gone: timers cancelled, nothing is shown or
+ *  hidden any more). The card appears `delay` ms after arriving, goes `grace` ms after leaving, and moves at once from
  *  one question to the next while one is open. `setTimer` and `clearTimer` are setTimeout and clearTimeout (a test passes its own). */
 export function createHoverCard({ show, hide, delay = CARD_DELAY_MS, grace = CARD_GRACE_MS, setTimer = setTimeout, clearTimer = clearTimeout }) {
   let shown = null;                                   // the id of the card that is open
   let waiting = null;                                 // the timer before a card appears
   let leaving = null;                                 // the timer before the card goes
+  let disposed = false;
   const stopWaiting = () => { if (waiting !== null) clearTimer(waiting); waiting = null; };
   const stopLeaving = () => { if (leaving !== null) clearTimer(leaving); leaving = null; };
   return {
     enter(id) {
+      if (disposed) return;
       stopLeaving();
       stopWaiting();
       if (shown === id) return;
@@ -131,7 +140,7 @@ export function createHoverCard({ show, hide, delay = CARD_DELAY_MS, grace = CAR
     },
     leave() {
       stopWaiting();
-      if (shown === null) return;
+      if (shown === null || disposed) return;
       stopLeaving();
       leaving = setTimer(() => { leaving = null; shown = null; hide(); }, grace);
     },
@@ -140,7 +149,12 @@ export function createHoverCard({ show, hide, delay = CARD_DELAY_MS, grace = CAR
     dismiss() {
       stopWaiting();
       stopLeaving();
-      if (shown !== null) { shown = null; hide(); }
+      if (shown !== null) { shown = null; if (!disposed) hide(); }
+    },
+    dispose() {
+      disposed = true;
+      stopWaiting();
+      stopLeaving();
     },
   };
 }
@@ -205,8 +219,11 @@ function buildPanel(doc, id, model, { onOpen, onClose }) {
     el(doc, "div", { className: "acts" }, open));
 }
 
-// Whether the panel is kept open. It survives opening another question (guided mode shows its screens again for that).
+// Whether the panel is kept open, and the question it was last on. Both survive opening another question (guided mode shows its
+// screens again for that), so the All questions page keeps the panel on the question that was being read.
 let pinned = false;
+let lastBase = null;
+let endPrevious = null;                                           // ends the hover card of the list that is on screen
 
 /** Makes the list's questions (the rows of #rail with a data-qid, the open one has a link marked aria-current) show the hover
  *  card and open the panel in #panel. Returns {pin(id)}, which opens the panel for a question (the All questions page uses it). */
@@ -216,7 +233,9 @@ export function mountDetails(root, ctx) {
   const panel = root.querySelector("#panel");
   const models = new Map(ctx.library.index.queries.map((e) => [e.id, cardModel(ctx.library.queries.get(e.id), e)]));
   const rows = new Map([...rail.querySelectorAll("[data-qid]")].map((row) => [row.dataset.qid, row]));
-  let base = rail.querySelector('a[aria-current="page"]')?.closest("[data-qid]")?.dataset.qid ?? ctx.library.index.queries[0]?.id;
+  // The question the pinned panel returns to when the pointer leaves the list: the open one, else the last one it was on.
+  let base = rail.querySelector('a[aria-current="page"]')?.closest("[data-qid]")?.dataset.qid ?? lastBase;
+  lastBase = base;
 
   const open = (id) => ctx.navigate(GUIDED + id);
   const hovering = el(doc, "div", { className: "qhover", hidden: true });
@@ -227,6 +246,10 @@ export function mountDetails(root, ctx) {
     panel.replaceChildren(buildPanel(doc, id, models.get(id), { onOpen: open, onClose: closePanel }));
     panel.hidden = false;
   };
+  const closeShown = () => {
+    panel.hidden = true;
+    panel.replaceChildren();
+  };
   function closePanel() {
     pinned = false;
     panel.hidden = true;
@@ -234,10 +257,11 @@ export function mountDetails(root, ctx) {
   }
   const pin = (id) => {
     pinned = true;
-    base = id;
+    base = lastBase = id;
     hovering.hidden = true;
     dwell.dismiss();
     showPanel(id);
+    if (panelOffScreen(panel.getBoundingClientRect(), globalThis.innerHeight)) panel.scrollIntoView({ block: "start" });   // phone width
   };
 
   const dwell = createHoverCard({
@@ -255,23 +279,37 @@ export function mountDetails(root, ctx) {
       hovering.style.top = `${at.top}px`;
     },
     hide() {
-      if (pinned) showPanel(base);                                // back to the open question
-      else hovering.hidden = true;
+      if (!pinned) hovering.hidden = true;
+      else if (base !== null) showPanel(base);                    // back to the open question
+      else closeShown();                                          // pinned, nothing to go back to: nothing until one is hovered
     },
   });
+  endPrevious?.();                                                // the old list is gone: its timers must not paint the new panel
+  endPrevious = () => dwell.dispose();
   hovering.addEventListener("mouseenter", () => dwell.cardEnter());
   hovering.addEventListener("mouseleave", () => dwell.cardLeave());
   hovering.addEventListener("focusin", () => dwell.cardEnter());
   hovering.addEventListener("focusout", () => dwell.cardLeave());
-  rail.addEventListener("keydown", (e) => { if (e.key === "Escape") dwell.dismiss(); });
+  const escape = (e) => { if (e.key === "Escape") dwell.dismiss(); };         // on this mount's own elements: nothing is left behind
+  hovering.addEventListener("keydown", escape);
 
   for (const [id, row] of rows) {
-    // No card for the question that is open: it is on the page, and clicking it would put the card over the filters.
-    const arrive = () => { if (!row.querySelector('a[aria-current="page"]')) dwell.enter(id); };
-    row.addEventListener("mouseenter", arrive);
-    row.addEventListener("mouseleave", () => dwell.leave());
-    row.addEventListener("focusin", arrive);
+    // The pointer must really move on the row: opening a question shows the list again under a pointer that has not moved, and
+    // the card for the question just opened would then cover the filters.
+    let waitingForMove = false;
+    row.addEventListener("mouseenter", () => { waitingForMove = true; });
+    row.addEventListener("mousemove", () => {
+      if (!waitingForMove) return;
+      waitingForMove = false;
+      dwell.enter(id);
+    });
+    row.addEventListener("mouseleave", () => {
+      waitingForMove = false;
+      dwell.leave();
+    });
+    row.addEventListener("focusin", () => dwell.enter(id));
     row.addEventListener("focusout", () => dwell.leave());
+    row.addEventListener("keydown", escape);
     row.querySelector("button.i")?.addEventListener("click", () => pin(id));
   }
   if (pinned && models.has(base)) showPanel(base);

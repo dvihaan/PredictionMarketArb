@@ -7,9 +7,10 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { THRESHOLD_BYTES } from "../js/engines.js";
+import { Runner, THRESHOLD_BYTES } from "../js/engines.js";
 import {
-  ALL_QUESTIONS_HASH, engineChoice, engineText, fieldSpecs, groupQueries, hashFor, liveSql, openInSql, parseHash, railLabel, sizeText,
+  ALL_QUESTIONS_HASH, CHANGED_NOTE, createRunSession, engineChoice, engineText, fieldSpecs, groupQueries, hashFor, liveSql, openInSql,
+  parseHash, railLabel, sameValues, sizeText,
 } from "../js/guided.js";
 import { fill, parse, resolveDefaults } from "../js/library.js";
 
@@ -282,7 +283,10 @@ test("engineChoice: Athena above the threshold, on the question's engine note, o
   assert.deepEqual([forced.engine, forced.auto, forced.forced], ["athena", "browser", "athena"]);
   const back = engineChoice({ ...args, forced: "browser" });
   assert.deepEqual([back.engine, back.auto, back.forced], ["browser", "athena", "browser"]);
-  assert.equal(engineChoice({ ...args, forced: "athena" }).forced, null);       // the same as Auto: nothing is forced
+  // a force stays until the user picks Auto, also where it happens to be what Auto would choose
+  assert.deepEqual([engineChoice({ ...args, forced: "athena" }).engine, engineChoice({ ...args, forced: "athena" }).forced], ["athena", "athena"]);
+  assert.equal(engineChoice({ ...narrow, forced: "browser" }).forced, "browser");
+  assert.equal(engineChoice({ ...narrow, forced: "nonsense" }).forced, null);
 });
 
 test("engineChoice: a question without dates reads every day of the large tables", () => {
@@ -302,18 +306,215 @@ test("sizeText", () => {
   assert.equal(sizeText(12_400_000_000), "about 12 GB");
 });
 
-test("engineText: where it will run and why, and the one switch the user has", () => {
+test("engineText: where it will run and why, the switch to the other engine, and a way back to Auto once one is chosen", () => {
   const choice = (extra) => ({ engine: "browser", auto: "browser", forced: null, bytes: 5_600_000, ...extra });
   assert.deepEqual(engineText(choice({}), undefined),
-                   { text: "Your browser · reads about 6 MB", switchTo: "athena", switchText: "use Athena" });
+                   { text: "Your browser · reads about 6 MB", switchTo: "athena", switchText: "use Athena", autoText: null });
   assert.deepEqual(engineText(choice({ engine: "athena", auto: "athena", bytes: 400_000_000 }), undefined),
-                   { text: "Athena · reads about 400 MB, too much for the browser", switchTo: "browser", switchText: "use your browser" });
+                   { text: "Athena · reads about 400 MB, too much for the browser", switchTo: "browser", switchText: "use your browser", autoText: null });
   assert.deepEqual(engineText(choice({ engine: "athena", auto: "athena" }), { engine_note: "athena" }),
-                   { text: "Athena · this question is too heavy for the browser", switchTo: "browser", switchText: "use your browser" });
+                   { text: "Athena · this question is too heavy for the browser", switchTo: "browser", switchText: "use your browser", autoText: null });
   assert.deepEqual(engineText(choice({ engine: "athena", auto: "browser", forced: "athena" }), undefined),
-                   { text: "Athena · your choice", switchTo: "browser", switchText: "use your browser" });
+                   { text: "Athena · your choice", switchTo: "browser", switchText: "use your browser", autoText: "back to automatic" });
   assert.deepEqual(engineText(choice({ engine: "browser", auto: "athena", forced: "browser", bytes: 400_000_000 }), undefined),
-                   { text: "Your browser · reads about 400 MB (your choice)", switchTo: "athena", switchText: "use Athena" });
+                   { text: "Your browser · reads about 400 MB (your choice)", switchTo: "athena", switchText: "use Athena", autoText: "back to automatic" });
+  // chosen, and the same as Auto would pick: still the user's choice, still a way back
+  assert.deepEqual(engineText(choice({ engine: "browser", auto: "browser", forced: "browser" }), undefined),
+                   { text: "Your browser · reads about 6 MB (your choice)", switchTo: "athena", switchText: "use Athena", autoText: "back to automatic" });
+});
+
+// ---- the run: token, abort, stale ------------------------------------------------------------------------------------------
+
+/** What the screen would show, as plain data: the table, whether it is dimmed, the status line, the Cancel button. */
+function fakeUi() {
+  const ui = {
+    drawn: [], shown: null, stale: false, status: "", failure: null, busy: false,
+    setStatus(text) { ui.status = text; },
+    setStale(on) { ui.stale = on; },
+    draw(result) { ui.drawn.push(result); ui.shown = result; },
+    clear() { ui.shown = null; ui.stale = false; },
+    failed(error) { ui.failure = error; ui.status = `failed: ${error.message}`; },
+    running(on) { ui.busy = on; },
+  };
+  return ui;
+}
+
+/** A promise settled by the test. */
+function deferred() {
+  const d = {};
+  d.promise = new Promise((resolve, reject) => { d.resolve = resolve; d.reject = reject; });
+  return d;
+}
+
+/** A session on the page's own Runner, with the hashchange watcher kept in `watch`. */
+function session() {
+  const runner = new Runner();
+  const ui = fakeUi();
+  const watch = { guards: [], removed: 0 };
+  const s = createRunSession({ runner, ui, watch: (guard) => { watch.guards.push(guard); return () => { watch.removed += 1; }; } });
+  return { s, runner, ui, watch };
+}
+
+const A = { from: "2026-11-19", to: "2026-11-24", min_gap_c: "0" };
+const B = { ...A, min_gap_c: "5" };
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+test("sameValues compares every filter", () => {
+  assert.ok(sameValues(A, { ...A }));
+  assert.ok(!sameValues(A, B));
+  assert.ok(!sameValues(A, { from: A.from, to: A.to }));
+  assert.ok(!sameValues({ a: "1" }, { a: 1 }));
+});
+
+test("run: a result that arrives with the filters as they were is drawn, fresh", async () => {
+  const { s, ui } = session();
+  const out = await s.start(A, async () => "rows");
+  assert.equal(out.outcome, "done");
+  assert.deepEqual(ui.drawn, ["rows"]);
+  assert.deepEqual([ui.stale, ui.status, ui.busy, s.running], [false, "", false, false]);
+});
+
+test("run: a filter edited while the run is on its way leaves the result marked stale, with the note", async () => {
+  const { s, ui } = session();
+  const work = deferred();
+  const running = s.start(A, () => work.promise);
+  assert.deepEqual([ui.busy, s.running, ui.stale], [true, true, true]);
+  s.edited(B);                                              // typed while Athena is still working
+  work.resolve("rows");
+  assert.equal((await running).outcome, "done");
+  assert.deepEqual(ui.drawn, ["rows"]);
+  assert.equal(ui.stale, true);
+  assert.equal(ui.status, CHANGED_NOTE);
+  s.edited(A);                                              // put back as it was: the table is current again
+  assert.deepEqual([ui.stale, ui.status], [false, ""]);
+});
+
+test("run: the values of a run are taken when it starts (the page hands over the object the form keeps changing)", async () => {
+  const { s, ui } = session();
+  const form = { ...A };                                    // what the page passes: the one object its inputs write to
+  const work = deferred();
+  const running = s.start(form, () => work.promise);
+  form.min_gap_c = "5";
+  s.edited(form);
+  work.resolve("rows");
+  await running;
+  assert.deepEqual([ui.stale, ui.status], [true, CHANGED_NOTE]);
+});
+
+test("run: an edit after the result is on screen marks it, and nothing else does", async () => {
+  const { s, ui } = session();
+  await s.start(A, async () => "rows");
+  s.edited({ ...A });
+  assert.deepEqual([ui.stale, ui.status], [false, ""]);
+  s.edited(B);
+  assert.deepEqual([ui.stale, ui.status], [true, CHANGED_NOTE]);
+});
+
+test("run: before any result an edit marks nothing; while a run is on its way the table stays dimmed and the status is the run's", async () => {
+  const { s, ui } = session();
+  s.edited(B);
+  assert.deepEqual([ui.stale, ui.status], [false, ""]);
+  await s.start(A, async () => "first");
+  const work = deferred();
+  const second = s.start(B, async ({ status }) => { status("Athena: running…"); return work.promise; });
+  await flush();
+  s.edited({ ...B, min_gap_c: "7" });
+  assert.deepEqual([ui.stale, ui.status], [true, "Athena: running…"]);
+  work.resolve("second");
+  await second;
+  assert.deepEqual([ui.shown, ui.stale, ui.status], ["second", true, CHANGED_NOTE]);   // judged when it arrives: 7 is not 5
+});
+
+test("run: switching question or mode mid-run never draws, not even a result the work could not stop", async () => {
+  const { s, runner, ui, watch } = session();
+  const work = deferred();
+  let seen = null;
+  const running = s.start(A, ({ signal, stale }) => { seen = { signal, stale }; return work.promise; });
+  runner.next();                                            // js/app.js show(): the page takes a new token for the view it is making
+  assert.equal(seen.stale(), true);
+  watch.guards[0]();                                        // the hashchange the page's own listener has just handled
+  assert.equal(seen.signal.aborted, true);                  // an Athena query is cancelled through this signal
+  work.resolve("a late browser result");
+  assert.equal((await running).outcome, "stale");
+  assert.deepEqual([ui.drawn, ui.failure], [[], null]);
+});
+
+test("run: an Athena poll that finds the run stale aborts it (the guard handed to the work)", async () => {
+  const { s, runner, ui } = session();
+  let aborted = null;
+  const out = await s.start(A, async ({ signal, guard }) => {
+    runner.next();                                          // the user left while the query ran
+    guard();                                                // what the next poll of Athena's state does
+    aborted = signal.aborted;
+    throw signal.reason;                                    // runAthena rejects with the abort error
+  });
+  assert.equal(aborted, true);
+  assert.equal(out.outcome, "stale");                       // the abort is not an error of the query
+  assert.deepEqual([ui.drawn, ui.failure], [[], null]);
+});
+
+test("run: Cancel aborts the run, drops what comes later, clears the table and says so", async () => {
+  const { s, ui } = session();
+  await s.start(A, async () => "old rows");
+  assert.equal(ui.shown, "old rows");
+  const work = deferred();
+  let signal;
+  const running = s.start(A, (w) => { signal = w.signal; return work.promise; });
+  assert.deepEqual([ui.stale, s.running], [true, true]);
+  assert.equal(s.cancel(), true);
+  assert.equal(signal.aborted, true);
+  assert.deepEqual([ui.shown, ui.stale, ui.status, ui.busy, s.running], [null, false, "Cancelled.", false, false]);
+  work.resolve("new rows");
+  assert.equal((await running).outcome, "stale");
+  assert.equal(ui.shown, null);
+  assert.equal(s.cancel(), false);                          // nothing is running
+});
+
+test("run: a new Run replaces the one still going: the first is aborted and only the second is drawn", async () => {
+  const { s, ui } = session();
+  const first = deferred();
+  const second = deferred();
+  let firstSignal;
+  const one = s.start(A, (w) => { firstSignal = w.signal; return first.promise; });
+  const two = s.start(B, () => second.promise);
+  assert.equal(firstSignal.aborted, true);
+  second.resolve("second");
+  first.resolve("first");
+  assert.equal((await two).outcome, "done");
+  assert.equal((await one).outcome, "stale");
+  assert.deepEqual(ui.drawn, ["second"]);
+  assert.equal(s.running, false);
+});
+
+test("run: a failed run clears the table and its dimming (a result of the filters before is not left beside the error)", async () => {
+  const { s, ui } = session();
+  await s.start(A, async () => "rows");
+  const out = await s.start(B, async () => { throw new Error("Binder Error: no such column"); });
+  assert.equal(out.outcome, "failed");
+  assert.deepEqual([ui.shown, ui.stale, ui.busy, s.running], [null, false, false, false]);
+  assert.equal(ui.status, "failed: Binder Error: no such column");
+  s.edited(A);                                              // nothing on screen to mark
+  assert.deepEqual([ui.stale, ui.status], [false, "failed: Binder Error: no such column"]);
+});
+
+test("run: the watcher on the address is taken away when the run ends, however it ends", async () => {
+  const { s, watch } = session();
+  await s.start(A, async () => "rows");
+  await s.start(A, async () => { throw new Error("no"); });
+  const never = deferred();
+  const running = s.start(A, () => never.promise);
+  s.cancel();
+  never.resolve("x");
+  await running;
+  assert.deepEqual([watch.guards.length, watch.removed], [3, 3]);
+});
+
+test("run: only a current run may write the status line", async () => {
+  const { s, runner, ui } = session();
+  await s.start(A, async ({ status }) => { status("Running in your browser…"); assert.equal(ui.status, "Running in your browser…"); });
+  ui.status = "";
+  await s.start(A, async ({ status }) => { runner.next(); status("too late"); });
+  assert.equal(ui.status, "");
 });
 
 // ---- Open in SQL mode ----------------------------------------------------------------------------------------------------

@@ -164,8 +164,9 @@ export function liveSql(query, values, { dates, pairs, families }) {
 
 /** {tables, from, to, bytes, auto, engine, forced} for `sql` with the filters `values`: the tables it names, the days of its own
  *  From and To (the large tables are read over those only; a question without them reads every day), the bytes the browser would
- *  download, the engine Auto picks, the engine that will run (`forced`: "browser", "athena" or null, the user's choice) and
- *  `forced` as far as it differs from Auto. `entry` is the question's line of the index (its engine note). */
+ *  download, the engine Auto picks, the engine that will run and `forced`, the user's choice ("browser", "athena" or null for
+ *  Auto), which stays until the user picks Auto, also where it is what Auto would pick. `entry` is the question's line of the
+ *  index (its engine note). */
 export function engineChoice({ manifest, query, entry, sql, values, forced }) {
   const tables = namedTables(sql);
   const dated = (name) => (query.params.some((p) => p.name === name && p.kind === "date") ? values[name] : undefined);
@@ -173,9 +174,8 @@ export function engineChoice({ manifest, query, entry, sql, values, forced }) {
   const to = dated("to");
   const bytes = estimateBytes(manifest, tables, from, to);
   const note = entry?.engine_note;
-  const auto = chooseEngine({ bytes, note });
-  const engine = chooseEngine({ bytes, note, forced });
-  return { tables, from, to, bytes, auto, engine, forced: engine === auto ? null : engine };
+  const choice = forced === "browser" || forced === "athena" ? forced : null;
+  return { tables, from, to, bytes, auto: chooseEngine({ bytes, note }), engine: chooseEngine({ bytes, note, forced: choice }), forced: choice };
 }
 
 /** "under 1 MB", "about 6 MB", "about 1.2 GB". */
@@ -186,14 +186,119 @@ export function sizeText(bytes) {
   return `about ${gb < 9.95 ? gb.toFixed(1) : Math.round(gb)} GB`;
 }
 
-/** The engine line under the filters, {text, switchTo, switchText}: where it will run and why, and the one switch the user has. */
+/** The engine line under the filters, {text, switchTo, switchText, autoText}: where it will run and why, the switch to the other
+ *  engine, and (only once the user has chosen one) the way back to Auto. */
 export function engineText(choice, entry) {
   const reads = `reads ${sizeText(choice.bytes)}`;
+  const autoText = choice.forced ? "back to automatic" : null;
   if (choice.engine === "browser") {
-    return { text: `Your browser · ${reads}${choice.forced ? " (your choice)" : ""}`, switchTo: "athena", switchText: "use Athena" };
+    return { text: `Your browser · ${reads}${choice.forced ? " (your choice)" : ""}`, switchTo: "athena", switchText: "use Athena", autoText };
   }
   const why = choice.forced ? "your choice" : entry?.engine_note === "athena" ? "this question is too heavy for the browser" : `${reads}, too much for the browser`;
-  return { text: `Athena · ${why}`, switchTo: "browser", switchText: "use your browser" };
+  return { text: `Athena · ${why}`, switchTo: "browser", switchText: "use your browser", autoText };
+}
+
+// ---- the run: token, abort, stale ------------------------------------------------------------------------------------------
+
+export const CHANGED_NOTE = "The filters changed since this result: Run again to update it.";
+
+/** Whether two sets of filter values are the same. */
+export function sameValues(a, b) {
+  const names = new Set([...Object.keys(a), ...Object.keys(b)]);
+  return [...names].every((name) => a[name] === b[name]);
+}
+
+/** The run of one question on screen, without the DOM: which result may be drawn, and when the table on screen is out of date.
+ *  `runner` is the page's Runner (js/engines.js): a run takes a token, and a result is drawn only while the token is current, so
+ *  another question or mode (which takes a new token) or a newer run drops it. Each run owns an AbortController whose signal goes
+ *  to the work (Athena cancels its query on it). `ui` is {setStatus(text), setStale(on), draw(result), clear(), failed(error),
+ *  running(on)}; `watch(guard)` starts listening for the address changing (it calls `guard`) and returns the function that stops.
+ *
+ *    session.start(values, work)    work({signal, stale, guard, status}) gives the Result (it may return early when `stale()`)
+ *    session.edited(values)         the filters changed: a table made with other values is marked, with a note
+ *    session.cancel()               aborts the run, drops what comes later, clears the table, says "Cancelled."
+ *
+ *  `start` resolves to {outcome: "done" | "stale" | "failed", error?}: "stale" means nothing was drawn (replaced, cancelled, or the
+ *  user moved on). The table is judged against the filters as they are when it arrives, so one edited during a long run is marked. */
+export function createRunSession({ runner, ui, watch = () => () => {} }) {
+  let active = null;                                      // the run in progress: {token, controller}
+  let drawn = false;                                      // a result is on screen
+  let shown = null;                                       // the values it was made with
+  let now = {};                                           // the values the filters hold
+  let noted = false;                                      // the status line says the filters changed
+
+  /** Marks the table on screen when the filters are not the ones it was made with; not while a run is on its way (the table is
+   *  dimmed, and judged when the run arrives). */
+  const mark = () => {
+    if (!drawn || active !== null) return;
+    const old = !sameValues(shown, now);
+    ui.setStale(old);
+    if (old) {
+      ui.setStatus(CHANGED_NOTE);
+      noted = true;
+    } else if (noted) {
+      ui.setStatus("");
+      noted = false;
+    }
+  };
+
+  return {
+    get running() { return active !== null; },
+
+    edited(values) {
+      now = { ...values };
+      mark();
+    },
+
+    async start(values, work) {
+      active?.controller.abort();                         // a new Run replaces the one still going
+      const controller = new AbortController();
+      const mine = { token: runner.next(), controller };
+      active = mine;
+      const ran = { ...values };                          // as they are now: the page goes on changing the object it passes
+      now = { ...ran };
+      noted = false;
+      const stale = () => !runner.isCurrent(mine.token);  // the user has moved on: another run, another question, another mode
+      const guard = () => { if (stale()) controller.abort(); };
+      const unwatch = watch(guard);
+      ui.setStale(true);
+      ui.running(true);
+      try {
+        const result = await work({ signal: controller.signal, stale, guard, status: (text) => { if (!stale()) ui.setStatus(text); } });
+        if (stale()) return { outcome: "stale" };
+        active = null;
+        drawn = true;
+        shown = ran;
+        ui.draw(result);
+        ui.setStatus("");
+        mark();
+        return { outcome: "done" };
+      } catch (error) {
+        if (stale() || controller.signal.aborted) return { outcome: "stale" };
+        active = null;
+        drawn = false;
+        ui.clear();
+        ui.failed(error);
+        return { outcome: "failed", error };
+      } finally {
+        unwatch();
+        if (active === mine) active = null;
+        ui.running(active !== null);
+      }
+    },
+
+    cancel() {
+      if (active === null) return false;
+      active.controller.abort();
+      runner.next();                                      // whatever the browser still gives back is dropped
+      active = null;
+      drawn = false;
+      ui.clear();
+      ui.setStatus("Cancelled.");
+      ui.running(false);
+      return true;
+    },
+  };
 }
 
 // ---- Open in SQL mode ----------------------------------------------------------------------------------------------------
@@ -276,10 +381,9 @@ function mountQuestion(doc, main, ctx, parsed) {
   const world = { dates: ctx.dates, pairs: ctx.pairs, families: ctx.families };
   const defaults = resolveDefaults(query, ctx.dates[1], ctx.dates[0]);
   const values = { ...defaults, ...parsed.values };
-  let forced = null;                                      // "browser" or "athena" when the user has chosen
+  let forced = null;                                      // "browser" or "athena" while the user has chosen, null for Auto
   let current = null;                                     // {live, choice} for the filters as they are now
-  let active = null;                                      // the run in progress: {token, controller}
-  let drawn = false;                                      // results are on screen
+  let ranEngine = null;                                   // where the latest run went
 
   // The question
   const why = disclosure(doc, "Why it matters", el(doc, "p", {}, model.why));
@@ -310,7 +414,8 @@ function mountQuestion(doc, main, ctx, parsed) {
   const dot = el(doc, "span", { className: "dot" });
   const engineLabel = el(doc, "span");
   const engineSwitch = el(doc, "button", { type: "button", className: "linkbtn" });
-  const engine = el(doc, "div", { className: "engine muted" }, dot, engineLabel, " ", engineSwitch);
+  const engineAuto = el(doc, "button", { type: "button", className: "linkbtn", hidden: true });
+  const engine = el(doc, "div", { className: "engine muted" }, dot, engineLabel, " ", engineSwitch, engineAuto);
   const form = el(doc, "form", { className: "box gfilters" }, el(doc, "div", { className: "fields" }, ...fields),
                   el(doc, "div", { className: "row" }, run, reset, cancel), problem, engine);
 
@@ -331,6 +436,28 @@ function mountQuestion(doc, main, ctx, parsed) {
     status.textContent = text;
     status.className = bad ? "bad gstatus" : "muted gstatus";
   };
+  const session = createRunSession({
+    runner: ctx.runner,
+    watch: (guard) => {
+      window.addEventListener("hashchange", guard);         // runs after the page's own listener, which has taken a new token
+      return () => window.removeEventListener("hashchange", guard);
+    },
+    ui: {
+      setStatus,
+      setStale: (on) => results.classList.toggle("stale", on),
+      draw: (result) => renderResults(results, result),
+      clear: () => {
+        results.replaceChildren();
+        results.classList.remove("stale");
+      },
+      failed: (error) => {
+        const message = String(error?.message ?? error);
+        setStatus(`The query failed: ${message}` + (ranEngine === "browser" && MEMORY.test(message)
+          ? " If your browser ran out of memory, try Athena (use Athena, under the filters)." : ""), true);
+      },
+      running: (on) => { cancel.hidden = !on; },
+    },
+  });
 
   /** Shows the SQL, the engine line and the error for the filters as they are. */
   function update() {
@@ -343,10 +470,10 @@ function mountQuestion(doc, main, ctx, parsed) {
       sqlBox.replaceChildren(el(doc, "span", { className: "muted" }, "The SQL appears when every filter can be used."));
       engineLabel.textContent = "Choose valid filters to see where it will run.";
       engineSwitch.hidden = true;
+      engineAuto.hidden = true;
       return;
     }
     const choice = engineChoice({ manifest: ctx.manifest, query, entry, sql: live.sql, values, forced });
-    forced = choice.forced;
     current = { live, choice };
     const labels = new Map(query.params.map((p) => [p.name, p.label]));
     sqlBox.replaceChildren(...live.segments.map((s) => (s.param === null ? doc.createTextNode(s.text) : el(doc, "mark", { title: labels.get(s.param) }, s.text))));
@@ -354,9 +481,15 @@ function mountQuestion(doc, main, ctx, parsed) {
     engineLabel.textContent = info.text;
     engineSwitch.textContent = info.switchText;
     engineSwitch.hidden = false;
-    engineSwitch.onclick = () => {
+    engineSwitch.onclick = () => {                         // the engine is not a filter: a result already on screen stays good
       forced = info.switchTo;
-      changed(false);
+      update();
+    };
+    engineAuto.textContent = info.autoText ?? "";
+    engineAuto.hidden = info.autoText === null;
+    engineAuto.onclick = () => {
+      forced = null;
+      update();
     };
   }
 
@@ -367,84 +500,37 @@ function mountQuestion(doc, main, ctx, parsed) {
     addressTimer = null;
     if (hereHash() === `#guided/${qid}`) ctx.navigate(hashFor(qid, values, defaults), { replace: true });   // not if the page has moved on
   };
-  function changed(touchedFilters = true) {
+  function changed() {
     update();
-    if (drawn) {
-      results.classList.add("stale");
-      if (active === null) setStatus("The filters changed since this result: Run again to update it.");
-    }
-    if (touchedFilters) {
-      clearTimeout(addressTimer);
-      addressTimer = setTimeout(updateAddress, ADDRESS_DELAY_MS);
-    }
+    session.edited(values);
+    clearTimeout(addressTimer);
+    addressTimer = setTimeout(updateAddress, ADDRESS_DELAY_MS);
   }
 
-  const showButtons = () => { cancel.hidden = active === null; };
-
-  async function start() {
+  function start() {
     if (current === null) return;
     updateAddress();
-    active?.controller.abort();                           // a new Run replaces the one still going
     const { live, choice } = current;
-    const controller = new AbortController();
-    const token = ctx.runner.next();
-    active = { token, controller };
-    const stale = () => !ctx.runner.isCurrent(token);     // the user has moved on: another run, another question, another mode
-    const guard = () => { if (stale()) controller.abort(); };
-    window.addEventListener("hashchange", guard);        // runs after the page's own listener, which has taken a new token
-    results.classList.add("stale");
-    showButtons();
-    try {
-      let result;
+    ranEngine = choice.engine;
+    session.start(values, async ({ signal, stale, guard, status }) => {
       if (choice.engine === "athena") {
-        setStatus("Starting on Athena…");
-        result = await runAthena(live.sql, {
-          fetch: ctx.fetch, signal: controller.signal,
-          onState: (state) => { guard(); if (!stale()) setStatus(`Athena: ${state.toLowerCase()}…`); },
-        });
-      } else {
-        setStatus("Running in your browser…");
-        await ctx.browser.ensureViews(ctx.manifest, choice.tables, choice.from, choice.to);
-        if (stale()) return;
-        result = await ctx.browser.run(live.sql);
+        status("Starting on Athena…");
+        return runAthena(live.sql, { fetch: ctx.fetch, signal, onState: (state) => { guard(); status(`Athena: ${state.toLowerCase()}…`); } });
       }
-      if (stale()) return;
-      setStatus("");
-      results.classList.remove("stale");
-      renderResults(results, result);
-      drawn = true;
-    } catch (e) {
-      if (stale() || controller.signal.aborted) return;
-      results.replaceChildren();
-      drawn = false;
-      const message = String(e?.message ?? e);
-      setStatus(`The query failed: ${message}` + (choice.engine === "browser" && MEMORY.test(message)
-        ? " If your browser ran out of memory, try Athena (use Athena, under the filters)." : ""), true);
-    } finally {
-      window.removeEventListener("hashchange", guard);
-      if (active?.token === token) active = null;
-      showButtons();
-    }
+      status("Running in your browser…");
+      await ctx.browser.ensureViews(ctx.manifest, choice.tables, choice.from, choice.to);
+      return stale() ? undefined : ctx.browser.run(live.sql);
+    });
   }
 
   form.addEventListener("submit", (e) => {
     e.preventDefault();
     start();
   });
-  cancel.addEventListener("click", () => {
-    if (active === null) return;
-    active.controller.abort();
-    ctx.runner.next();                                    // whatever the browser still gives back is dropped
-    active = null;
-    results.replaceChildren();
-    drawn = false;
-    setStatus("Cancelled.");
-    showButtons();
-  });
+  cancel.addEventListener("click", () => { session.cancel(); });
   reset.addEventListener("click", () => {
-    Object.assign(values, defaults);
+    Object.assign(values, defaults);                      // the filters only: the engine the user chose stays
     for (const [name, control] of controls) control.value = values[name];
-    forced = null;
     changed();
   });
   copy.addEventListener("click", async () => {
