@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Progress:** approved 2026-12-03. Done and reviewed: Tasks 1–14, 16 and 17 (Task 12's comparison run: Binoy chose Opus 5.5). Task 15: lanes merged (864 tests pass); Binoy's PLAN_ONLY deploy was stopped by the recorder guard (`aws cloudformation package` rewrites `!GetAtt`, which would replace the recorder); deploy.sh fix in progress, then the deploy and live checks. Tasks 16–17 wait in lane-g2/lane-s2 for Task 18's merge.
+**Progress:** approved 2026-12-03. Done and reviewed: Tasks 1–17 (Task 12's comparison run: Binoy chose Opus 5.5). Task 15: deployed 2026-12-04 after a deploy.sh fix (the template is now sent as written; `package` had rewritten `!GetAtt`, which would have replaced the recorder); the live page equals the laptop on all 12 queries; engine rule measured and set (browser up to 50 MB, Q6 and Q8 on Athena; design §6.10). Next: Task 18 (merge lanes g2 and s2, live checks of 3.J/3.K, docs, final review).
 
 **Goal:** The password-protected research page with a guided mode and a SQL mode (3.I), SQL-mode guidance (3.J) and a
 plain-English assistant on Bedrock (3.K), giving the laptop library's numbers in the browser and on Athena.
@@ -584,14 +584,14 @@ Stack changes:
 
 - [x] **Step 1:** merge `lane-p`, `lane-s` and `lane-g` into `arch-redesign`; full suite green; remove the three
   worktrees.
-- [ ] **Step 2 (Binoy):** `PLAN_ONLY=1 infra/deploy.sh` to see the change set, then `infra/deploy.sh`.
-- [ ] **Step 3:** `infra/update.sh site`; open the page; then `research.page_check` on the live page (password from SSM in
+- [x] **Step 2 (Binoy):** `PLAN_ONLY=1 infra/deploy.sh` to see the change set, then `infra/deploy.sh`.
+- [x] **Step 3:** `infra/update.sh site`; open the page; then `research.page_check` on the live page (password from SSM in
   memory): all 12 queries with defaults on the browser engine and Q3, Q6 on Athena; compare with `research.query` on
   the laptop (same text) and `research.wasm_parity` on the warm cache.
-- [ ] **Step 4:** measure download, time and peak heap per query; set `THRESHOLD_BYTES` and any per-query engine note
+- [x] **Step 4:** measure download, time and peak heap per query; set `THRESHOLD_BYTES` and any per-query engine note
   (`research/site_data/engine_notes.json`, a small change dispatched to an implementer with its review), republish; write the measurements and the
   rule into design §6.
-- [ ] **Step 5:** tell Binoy what changed on the page and bring the Task 12 model choice; ledger the answer.
+- [x] **Step 5:** tell Binoy what changed on the page and bring the Task 12 model choice; ledger the answer.
 
 ### Task 16 (wave 2, lane G): Guidance screens
 

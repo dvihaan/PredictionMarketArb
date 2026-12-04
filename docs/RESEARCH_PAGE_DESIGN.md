@@ -926,3 +926,41 @@ the assistant checks); how a library query's measured note is stored; the Excel 
 
 Charts and the pair explorer (3.M); the researcher guide (3.L); user accounts; saving queries on the server (the
 browser may keep a local history); scheduled queries.
+
+### 6.10 Results (2026-12-04)
+
+**Deploy.** The stack update for the assistant (7 resources added; the API and password functions, the distribution,
+the API role and URL, and the budget changed) went out on 2026-12-04 with the recorder untouched. The first plan was
+stopped by the change-set guard: `aws cloudformation package`, added for the functions' code, rewrote every `!GetAtt`
+into its long form, CloudFormation compared the text literally, and a new version of the recorder's launch template
+would have replaced the recorder. `infra/deploy.sh` now uploads a fixed-content zip of `infra/api/*.py`
+(`code/lambda/<sha256>.zip`, passed as `ApiCodeBucket`/`ApiCodeKey`) and sends the template exactly as written
+(Binoy, 2026-12-04).
+
+**The live page against the laptop.** Every library query with its defaults ran on the live page in the browser
+(12 of 12, 51.5 s in all) and gave the laptop's rows hash for hash (`research.page_check` against `library.run` on the
+published results); Q3 and Q6 by POST to Athena gave the same rows as the browser. Q2's default pair (a closed
+election market) has no rows on either side; on the busiest pair it gives 1,440 rows on both. Q1, Q5, Q6 and Q8 over
+every day with results (2026-11-16 to 2026-12-03) also matched on all three engines.
+
+**Measurements** (Chrome, headless, on a laptop; "memory" is DuckDB-WASM's memory in its worker; files are the Parquet
+bytes fetched):
+
+| Query | Last 7 days (default), browser | 18 days, browser | 18 days, Athena |
+|---|---|---|---|
+| Q8 market activity | 8.9 s, 742 MB, 21 MB of files | 35.4 s, 2,053 MB, 53 MB | 10.7 s |
+| Q6 moves first | 15.7 s, 260 MB, 19 MB (Athena 5.7 s) | 62.2 s, 641 MB, 49 MB | 8.9 s |
+| Q1 gap overview | 6.2 s, 151 MB, 19 MB | 4.1 s, 375 MB, 49 MB | 4.2 s |
+| Q5 stale quotes | 0.8 s, 60 MB, 19 MB | 2.7 s, 125 MB, 49 MB | 2.7 s |
+| the other 8 | under 10 s, under 61 MB, under 3 MB | | |
+
+The files on hand: `books` 955 MB (about 45 MB a day lately; no library query reads it), `pair_quotes` 48.5 MB (about
+2.7 MB a day), every other table under 6 MB. Memory, not download, is the browser's limit: Q8 needs about 40 times its
+files in memory, and around 2 GB a laptop's tab starts to fail.
+
+**Engine rule (Binoy, 2026-12-04, option A of three).** Auto runs in the browser up to 50 MB of files
+(`THRESHOLD_BYTES`) and on Athena above; Q6 and Q8 carry the engine note "athena" (`research/site_data/engine_notes.json`)
+and run on Athena unless the user switches. The other library questions stay in the browser over every day there is
+today; in SQL mode one day of `books` runs in the browser and two or more go to Athena; long ranges move to Athena on
+their own as the data grows. Rejected: keeping 250 MB (a SQL-mode `books` query over up to 5 days would run in the
+browser and may run out of memory) and 100 MB with only Q8 on Athena (Q6 takes 16–62 s in the browser).
