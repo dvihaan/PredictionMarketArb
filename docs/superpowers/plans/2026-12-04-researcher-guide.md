@@ -16,7 +16,7 @@ reviews; the page link is published after the merge to `main`.
 
 **Spec:** `docs/RESEARCH_PAGE_DESIGN.md` §7 (approved by Binoy 2026-12-04), with §7.11 the narrative.
 
-**Progress:** approved 2026-12-04; not started.
+**Progress:** approved 2026-12-04. Done: Task 1 (example data: the Nov 24–30 week for every question, Nov 21–Dec 3 and Nov 16–20 for the so-far numbers). Next: Task 2, the guide.
 
 ## Global Constraints
 
@@ -65,14 +65,14 @@ reviews; the page link is published after the merge to `main`.
 (`{"try_it_range": ["2026-11-24", "2026-11-30"], "so_far_range": ["2026-11-21", "2026-12-03"], "q2_pair": "<id>",
 "queries": {"<id>": {"filters": {...}, "rows": N, "csv": "examples/<id>.csv"}}, "so_far": {...}}`).
 
-- [ ] **Step 1:** Run every library query on the laptop (`library.run` over `s3://<bucket>`, as `research.query` does)
+- [x] **Step 1:** Run every library query on the laptop (`library.run` over `s3://<bucket>`, as `research.query` does)
   with `from`/`to` = the try-it range and every other filter at its default; Q2 on the pair with the most `pair_quotes`
   rows on 2026-11-28 (`check_engines.busiest_pair`). Write each result's every row to its CSV.
-- [ ] **Step 2:** "So far" numbers over 2026-11-21 to 2026-12-03, each with the query and filters that give it:
+- [x] **Step 2:** "So far" numbers over 2026-11-21 to 2026-12-03, each with the query and filters that give it:
   opportunities and actionable opportunities (Q3); pairs and share of recorded time with a positive gap (Q1); the share
   of moves not followed within 60 s by leading venue (Q6); maker fills, profit and contracts with the cautious cancel
   model and 1 s latency (Q7b); and the same totals for 2026-11-16 to 2026-11-20 marked "before the fee change".
-- [ ] **Step 3:** Check the files hold no bucket name, address or account ID; record in the ledger where they are.
+- [x] **Step 3:** Check the files hold no bucket name, address or account ID; record in the ledger where they are.
 
 ### Task 2: The guide and its test
 
