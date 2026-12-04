@@ -1,0 +1,28 @@
+{
+  "forbidden": [
+    {"pattern": "::", "flags": "i", "message": "'::' casts (write CAST(x AS type))"},
+    {"pattern": "//", "flags": "i", "message": "'//' integer division (divide by a decimal literal)"},
+    {"pattern": "\\bQUALIFY\\b", "flags": "i", "message": "QUALIFY (filter on a window function in a subquery)"},
+    {"pattern": "\\bASOF\\b", "flags": "i", "message": "ASOF joins"},
+    {"pattern": "\\blist_\\w*\\s*\\(", "flags": "i", "message": "list_* functions"},
+    {"pattern": "\\bstruct_\\w*\\s*\\(", "flags": "i", "message": "struct_* functions"},
+    {"pattern": "\\bepoch_ms\\s*\\(", "flags": "i", "message": "epoch_ms()"},
+    {"pattern": "\\bstrftime\\s*\\(", "flags": "i", "message": "strftime() (build text from the date and minute of the day)"},
+    {"pattern": "\\bmedian\\s*\\(", "flags": "i", "message": "median() (compute it with window functions)"},
+    {"pattern": "\\bquantile\\w*\\s*\\(", "flags": "i", "message": "quantile*() (compute it with window functions)"},
+    {"pattern": "\\bapprox_\\w*\\s*\\(", "flags": "i", "message": "approx_*() functions"},
+    {"pattern": "\\bstring_agg\\s*\\(", "flags": "i", "message": "string_agg()"},
+    {"pattern": "\\bILIKE\\b", "flags": "i", "message": "ILIKE (compare lower(...) values)"},
+    {"pattern": "\\bWINDOW\\s+\\w+\\s+AS\\b", "flags": "i", "message": "a named WINDOW clause (repeat the OVER (...) clause)"}
+  ],
+  "moving_frame": {
+    "pattern": "\\b(?:ROWS|RANGE|GROUPS)\\s+(?:BETWEEN\\s+(?!UNBOUNDED\\s+PRECEDING\\b)(\\w+(?:\\s+\\w+)?)|(?!UNBOUNDED\\s+PRECEDING\\b)(\\w+\\s+PRECEDING\\b|CURRENT\\s+ROW\\b))",
+    "flags": "i",
+    "message": "has a window frame that starts at {start}, not at UNBOUNDED PRECEDING (Athena recomputes a frame whose start moves with each row, which is quadratic per partition: for the first later row write ORDER BY ... DESC and a frame that ends at 1 PRECEDING)"
+  },
+  "no_nullif": {
+    "pattern": "(?:^|[^/*])/(?![/*])(?!\\s*(?:nullif\\s*\\(|[-+]?\\s*\\.?[0-9]|\\{\\{))",
+    "flags": "i",
+    "message": "divides by something that is neither a number nor wrapped in nullif(..., 0) (a zero denominator is an error or an infinite value on Athena and an empty value in DuckDB; write nullif(denominator, 0))"
+  }
+}
