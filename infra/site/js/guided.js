@@ -9,6 +9,7 @@
 //
 // Everything before "the screens" is pure (no DOM), so Node tests it (infra/site/test/guided.test.mjs).
 
+import { askInPlainEnglish } from "./assistant.js";
 import { estimateBytes, namedTables } from "./data.js";
 import { cardModel, mountDetails, questionNumber, renderAllQuestions } from "./details.js";
 import { copyOnClick, el } from "./dom.js";
@@ -448,8 +449,9 @@ function mountQuestion(doc, main, ctx, parsed) {
   sqlBox.setAttribute("aria-label", "SQL that will run");
   const copy = el(doc, "button", { type: "button" }, "Copy");
   const toSql = el(doc, "button", { type: "button", "data-check": "open-sql" }, "Open in SQL mode");
+  const askIt = el(doc, "button", { type: "button", className: "linkbtn", "data-check": "ask-plain" }, "Ask in plain English");
   const sqlSection = el(doc, "div", { className: "box gsql" },
-    el(doc, "div", { className: "row" }, el(doc, "b", {}, "SQL that will run"), el(doc, "span", { className: "grow" }), copy, toSql), sqlBox);
+    el(doc, "div", { className: "row" }, el(doc, "b", {}, "SQL that will run"), el(doc, "span", { className: "grow" }), askIt, copy, toSql), sqlBox);
 
   // The run
   const status = el(doc, "p", { className: "muted gstatus", role: "status", "data-check": "status" });
@@ -484,7 +486,7 @@ function mountQuestion(doc, main, ctx, parsed) {
     const live = liveSql(query, values, world);
     problem.textContent = live.error ?? "";
     run.disabled = live.error !== null;
-    toSql.disabled = copy.disabled = live.error !== null;
+    toSql.disabled = copy.disabled = askIt.disabled = live.error !== null;
     if (live.error !== null) {
       current = null;
       sqlBox.replaceChildren(el(doc, "span", { className: "muted" }, "The SQL appears when every filter can be used."));
@@ -549,6 +551,9 @@ function mountQuestion(doc, main, ctx, parsed) {
   copyOnClick(copy, () => current?.live.sql ?? null);
   toSql.addEventListener("click", () => {
     if (current !== null) openInSql(ctx, current.live.sql, { from: current.choice.from ?? ctx.dates[0], to: current.choice.to ?? ctx.dates[1] });
+  });
+  askIt.addEventListener("click", () => {                  // SQL mode opens with the box focused and this SQL as its context; the editor keeps its text
+    if (current !== null) askInPlainEnglish(ctx, current.live.sql, `${model.number} · ${model.title}`);
   });
 
   update();
