@@ -1,0 +1,10 @@
+{
+  "name": "pma-wasm-check",
+  "private": true,
+  "description": "DuckDB-WASM in Node for the page's parity check (research/wasm_parity.py). node_modules is not committed: npm install here.",
+  "type": "module",
+  "dependencies": {
+    "wasm-stable": "npm:@duckdb/duckdb-wasm@1.32.0",
+    "wasm-latest": "npm:@duckdb/duckdb-wasm@1.33.1-dev57.0"
+  }
+}
