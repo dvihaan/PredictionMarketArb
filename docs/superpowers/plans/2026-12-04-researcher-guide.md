@@ -16,7 +16,7 @@ reviews; the page link is published after the merge to `main`.
 
 **Spec:** `docs/RESEARCH_PAGE_DESIGN.md` §7 (approved by Binoy 2026-12-04), with §7.11 the narrative.
 
-**Progress:** approved 2026-12-04. Done: Task 1 (example data: the Nov 24–30 week for every question, Nov 21–Dec 3 and Nov 16–20 for the so-far numbers); Task 3 (links from the README and the page header, 9c1170a; published after the merge). In progress: Task 2, the guide.
+**Progress:** approved 2026-12-04. Done: Task 1 (example data), Task 2 (the guide, 693 lines, and its test; reviewed, one fix round; 0aab8fe, fcddd30), Task 3 (links, 9c1170a), Task 4 (every number rerun and every step walked on the live page: no mismatch). Next: Task 5, Binoy's read.
 
 ## Global Constraints
 
@@ -83,7 +83,7 @@ reviews; the page link is published after the merge to `main`.
 **Interfaces:** Consumes Task 1's `guide-data/` files (path given in the dispatch). Produces the guide that Task 3
 links to and Task 4 checks.
 
-- [ ] **Step 1: Write the failing test** `tests/test_research_guide.py`, class `ResearchGuideTest`:
+- [x] **Step 1: Write the failing test** `tests/test_research_guide.py`, class `ResearchGuideTest`:
   - `test_quoted_page_words_exist`: the guide writes every page word as bold double-quoted text, `**"Open in SQL
     mode"**`; every match of `\*\*"([^"]+)"\*\*` occurs verbatim in `infra/site/index.html` or `infra/site/js/*.js`,
     and there is at least one such match.
@@ -93,8 +93,8 @@ links to and Task 4 checks.
   - `test_no_secrets`: no 12-digit number, no `cloudfront.net`, no `amazonaws.com` address, no `@` email address, no
     `prediction-market-arb-` bucket-style name.
   - `test_length`: 400–700 lines.
-- [ ] **Step 2:** Run `.venv/bin/python -m unittest tests.test_research_guide -v`; expect failures (no guide).
-- [ ] **Step 3:** Write `docs/RESEARCH_GUIDE.md` per §7.4–§7.11: (1) the research in one page (the §7.11 narrative with
+- [x] **Step 2:** Run `.venv/bin/python -m unittest tests.test_research_guide -v`; expect failures (no guide).
+- [x] **Step 3:** Write `docs/RESEARCH_GUIDE.md` per §7.4–§7.11: (1) the research in one page (the §7.11 narrative with
   the chain diagram); (2) before you start; (3) the route, §7.5's ten steps, each with the research question, the claim
   it tests, what to open and with which filters, what to look at, how to read it (what supports or weakens the claim),
   a "try it" with numbers from `guide-data/` only, and where next; (4) reading results honestly; (5) what we know so
@@ -102,8 +102,8 @@ links to and Task 4 checks.
   each). Read each query's header in `research/queries/` and `research/site_data/tables.json` for what the page shows;
   read `infra/site/js/` for exact page words. Every number in the guide comes from `guide-data/`; name the file and
   row it came from in the report.
-- [ ] **Step 4:** Run the test; expect PASS. Run `.venv/bin/python -m unittest discover -s tests`; expect all OK.
-- [ ] **Step 5:** Commit: `docs/RESEARCH_GUIDE.md`, `tests/test_research_guide.py` — "Researcher guide (3.L)".
+- [x] **Step 4:** Run the test; expect PASS. Run `.venv/bin/python -m unittest discover -s tests`; expect all OK.
+- [x] **Step 5:** Commit: `docs/RESEARCH_GUIDE.md`, `tests/test_research_guide.py` — "Researcher guide (3.L)".
 
 ### Task 3: Links to the guide
 
@@ -122,11 +122,11 @@ links to and Task 4 checks.
 
 ### Task 4 (Controller): Check the guide against the data and the live page
 
-- [ ] **Step 1:** Rerun every query of `guide-data/summary.json` with its filters; every number the guide states equals
+- [x] **Step 1:** Rerun every query of `guide-data/summary.json` with its filters; every number the guide states equals
   the fresh result (or is derived from it as the guide says).
-- [ ] **Step 2:** Walk every route step on the live page in a headless browser (as in design §6.10): open what the step
+- [x] **Step 2:** Walk every route step on the live page in a headless browser (as in design §6.10): open what the step
   says, set its filters, run, and check the guide's page words, the engine it names and its "try it" result.
-- [ ] **Step 3:** Any mismatch goes back to the writer as one fix round (resume Task 2's writer), then a scoped re-review.
+- [x] **Step 3:** Any mismatch goes back to the writer as one fix round (resume Task 2's writer), then a scoped re-review.
 
 ### Task 5 (Controller with Binoy): Review, merge, publish
 
