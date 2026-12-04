@@ -264,7 +264,7 @@ class BuildRequestTest(unittest.TestCase):
         only_error = question_text(self.build(retry={"sql": None, "error": "just the error"}))  # previous record gone
         self.assertIn("just the error", only_error)
 
-    def test_the_tool_is_forced_and_the_answer_is_capped(self):
+    def test_the_tool_choice_is_auto_and_the_answer_has_room_for_thinking(self):
         request = self.build()
         [tool] = request["toolConfig"]["tools"]
         spec = tool["toolSpec"]
@@ -276,9 +276,11 @@ class BuildRequestTest(unittest.TestCase):
         self.assertEqual(schema["properties"]["sql"]["type"], "string")
         self.assertEqual(schema["properties"]["explanation"]["type"], "string")
         self.assertEqual(schema["properties"]["engine"]["enum"], ["both", "duckdb", "athena"])
-        self.assertEqual(request["toolConfig"]["toolChoice"], {"tool": {"name": "answer"}})
-        self.assertEqual(request["inferenceConfig"], {"maxTokens": 4000})
-        self.assertEqual(common.MAX_OUTPUT_TOKENS, 4000)
+        # the 5.5 models reject a forced tool ("tool" or "any"): with auto they call `answer`, as the prompt says
+        self.assertEqual(request["toolConfig"]["toolChoice"], {"auto": {}})
+        # thinking is always on and counts toward maxTokens (an answer took 2,000 to 3,700 tokens in all)
+        self.assertEqual(request["inferenceConfig"], {"maxTokens": 12000})
+        self.assertEqual(common.MAX_OUTPUT_TOKENS, 12000)
 
     def test_a_missing_table_description_or_rule_shape_is_not_fatal(self):
         text = system_text(self.build(tables={"tables": [{"name": "t", "columns": []}]},
@@ -346,6 +348,31 @@ class ParseAnswerTest(unittest.TestCase):
         reply["output"]["message"]["content"].insert(0, {"text": "Let me think."})
         self.assertEqual(assistant_worker.parse_answer(reply)["sql"], SQL)
 
+    def test_the_tool_call_after_a_reasoning_block_is_the_answer(self):
+        # thinking is always on: the reply carries its reasoning (or redacted reasoning) before the tool call
+        for reasoning in ({"reasoningContent": {"reasoningText": {"text": "The user wants...", "signature": "sig"}}},
+                          {"reasoningContent": {"redactedContent": b"opaque"}}):
+            reply = tool_reply()
+            reply["output"]["message"]["content"].insert(0, reasoning)
+            with self.subTest(reasoning=list(reasoning["reasoningContent"])):
+                self.assertEqual(assistant_worker.parse_answer(reply),
+                                 {"sql": SQL, "explanation": "Counts the rows.", "engine": "both"})
+
+    def test_the_tool_call_after_reasoning_and_text_is_the_answer(self):
+        reply = tool_reply()
+        reply["output"]["message"]["content"][:0] = [
+            {"reasoningContent": {"reasoningText": {"text": "Think.", "signature": "sig"}}}, {"text": "Let me write it."}]
+        self.assertEqual(assistant_worker.parse_answer(reply)["sql"], SQL)
+
+    def test_reasoning_and_text_without_the_tool_call_give_no_sql(self):
+        # (a reply of text alone, stopReason end_turn, is covered by test_a_reply_without_the_tool_call_gives_no_sql)
+        reply = text_reply("I would count the rows.")
+        reply["output"]["message"]["content"].insert(
+            0, {"reasoningContent": {"reasoningText": {"text": "Think.", "signature": "sig"}}})
+        self.assertEqual(reply["stopReason"], "end_turn")
+        with self.assertRaisesRegex(ValueError, "^The assistant gave no SQL$"):
+            assistant_worker.parse_answer(reply)
+
     def test_an_engine_outside_the_three_is_refused(self):
         with self.assertRaisesRegex(ValueError, "expected form"):
             assistant_worker.parse_answer(tool_reply(engine="postgres"))
@@ -402,17 +429,17 @@ class HandlerTest(WorkerCase):
         self.assertEqual(deletes.call_count, 1)
         # the record was written over the version read as pending, before the release
         self.assertEqual(self.s3.if_match, [None, self.pending_etag])
-        # the Bedrock call: Opus' profile, the forced tool, the question in the messages
+        # the Bedrock call: Opus' profile, the answer tool offered with auto choice, the question in the messages
         [call] = self.bedrock.calls
         self.assertEqual(call["modelId"], "opus-profile-under-test")
-        self.assertEqual(call["toolConfig"]["toolChoice"], {"tool": {"name": "answer"}})
+        self.assertEqual(call["toolConfig"]["toolChoice"], {"auto": {}})
         self.assertIn(QUESTION, question_text(call))
         self.assertIn("SELECT 1", question_text(call))  # the editor's SQL
         self.assertIn(QUERY_FILES["q01_gap_overview.sql"], system_text(call))  # the published library
 
     def test_the_month_moves_from_the_reservation_to_the_actual_cost(self):
         id = self.ask()
-        self.assertEqual(self.month(), {"committed_micros": 380000, "inflight": 1})
+        self.assertEqual(self.month(), {"committed_micros": 540000, "inflight": 1})
         self.run_worker(id)
         self.assertEqual(self.month(), {"committed_micros": 29400, "spent_micros": 29400, "inflight": 0})
 
