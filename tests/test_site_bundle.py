@@ -119,6 +119,11 @@ class RealBundleTest(unittest.TestCase):
                                 if n.endswith(".sql")))
         self.assertEqual([e["id"] + ".sql" for e in entries], [e["file"] for e in entries])
 
+    def test_engine_notes_of_the_real_repository(self):
+        # the two questions too heavy for the browser are noted "athena"; no other question is
+        noted = {e["id"]: e["engine_note"] for e in self.index()["queries"] if "engine_note" in e}
+        self.assertEqual(noted, {"q06_moves_first": "athena", "q08_market_activity": "athena"})
+
     def test_no_secret_in_bundle(self):
         patterns = [re.compile(p) for p in (ACCOUNT_ID, r"cloudfront\.net", r"s3://", r"amazonaws\.com")]
         for relative in walk(self.out):

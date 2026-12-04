@@ -9,11 +9,13 @@ import { Browser, Runner, THRESHOLD_BYTES, chooseEngine, explainAthena, parseCsv
 // ---- engine choice ---------------------------------------------------------------------------------------------------
 
 test("chooseEngine: below the threshold the browser, above it Athena", () => {
-  assert.equal(THRESHOLD_BYTES, 250_000_000);
+  assert.equal(THRESHOLD_BYTES, 50_000_000);
   assert.equal(chooseEngine({ bytes: 1_000_000 }), "browser");
   assert.equal(chooseEngine({ bytes: 0 }), "browser");
   assert.equal(chooseEngine({ bytes: THRESHOLD_BYTES }), "browser");
   assert.equal(chooseEngine({ bytes: THRESHOLD_BYTES + 1 }), "athena");
+  assert.equal(chooseEngine({ bytes: 50_000_000 }), "browser");
+  assert.equal(chooseEngine({ bytes: 50_000_001 }), "athena");
   assert.equal(chooseEngine({ bytes: 5_000_000_000 }), "athena");
 });
 

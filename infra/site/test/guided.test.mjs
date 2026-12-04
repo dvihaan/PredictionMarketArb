@@ -271,7 +271,7 @@ test("engineChoice: the browser below the threshold, with the bytes of the days 
 });
 
 test("engineChoice: Athena above the threshold, on the question's engine note, or when the user says so", () => {
-  const big = manifest(THRESHOLD_BYTES - 50_000_000);                   // one day is below the threshold, three days above it
+  const big = manifest(30_000_000);                                     // one day is below the 50 MB threshold, three days above it
   const q1 = library.queries.get(Q1);
   const entry = library.index.queries[0];
   const args = { manifest: big, query: q1, entry, sql: Q1_SQL, values: { from: "2026-11-16", to: "2026-11-18" } };
@@ -301,7 +301,7 @@ test("sizeText", () => {
   assert.equal(sizeText(499_999), "under 1 MB");
   assert.equal(sizeText(500_000), "about 1 MB");
   assert.equal(sizeText(5_600_000), "about 6 MB");
-  assert.equal(sizeText(250_000_000), "about 250 MB");
+  assert.equal(sizeText(50_000_000), "about 50 MB");
   assert.equal(sizeText(1_240_000_000), "about 1.2 GB");
   assert.equal(sizeText(12_400_000_000), "about 12 GB");
 });

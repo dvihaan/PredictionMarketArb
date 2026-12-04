@@ -86,8 +86,9 @@ test("engine control, Auto: follows chooseEngine with the tables the SQL names, 
 
 test("engine control, Auto: the data range decides how much of a large table is read", () => {
   const sql = "SELECT count(*) FROM trades";
-  assert.equal(sqlEngineChoice({ manifest: BIG, sql, from: TEN[0], to: TEN[1], forced: null }).engine, "browser");     // 200 MB
-  assert.equal(sqlEngineChoice({ manifest: BIG, sql, from: TEN[0], to: TEN[2], forced: null }).engine, "athena");      // 300 MB
+  const small = manifestOf(TEN, 20_000_000);                                                                           // 20 MB of trades a day
+  assert.equal(sqlEngineChoice({ manifest: small, sql, from: TEN[0], to: TEN[1], forced: null }).engine, "browser");   // 40 MB
+  assert.equal(sqlEngineChoice({ manifest: small, sql, from: TEN[0], to: TEN[2], forced: null }).engine, "athena");    // 60 MB
   assert.equal(sqlEngineChoice({ manifest: BIG, sql, ...ALL, forced: null }).bytes, 1_000_000_000);
 });
 

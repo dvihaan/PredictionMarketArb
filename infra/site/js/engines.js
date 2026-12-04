@@ -11,8 +11,10 @@
 import { viewPlan, viewSql } from "./data.js";
 import { DUCKDB_WASM } from "./versions.js";
 
-/** Above this many bytes of Parquet to download, Auto runs a query on Athena (set from measurements in Task 15). */
-export const THRESHOLD_BYTES = 250_000_000;
+/** Above this many bytes of Parquet to download, Auto runs a query on Athena. Measured on the live page 2026-12-04: memory,
+ *  not download, is the browser's limit (Q8 needed 2.05 GB of DuckDB-WASM memory for 53 MB of files over 18 days); the library
+ *  questions read at most about 50 MB over every day so far; one day of `books` is about 45 MB (design §6). */
+export const THRESHOLD_BYTES = 50_000_000;
 
 /** "browser" or "athena". `forced` ("browser" or "athena", the user's choice) wins; then a library query's engine `note`
  *  ("athena" for a query known to be too heavy for the browser); then the estimated download `bytes` against the threshold. */
