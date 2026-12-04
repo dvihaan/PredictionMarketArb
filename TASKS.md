@@ -590,6 +590,8 @@ Goal: a **separate agent** that periodically compares Kalshi and Polymarket and 
 | 2026-12-03 | Claude publishes the page and library (`update.sh site`, site files only) after each reviewed change; stack deploys stay Binoy's | Binoy |
 | 2026-12-03 | Live-page checks read the page password from SSM inside the check script, in memory only, never printed, logged or written | Binoy |
 | 2026-12-03 | 3.I–3.K design approved (design §6), with the builder check's answers folded in | Binoy |
+| 2026-12-03 | 3.K assistant model: Claude Opus 5.5 (measured against Sonnet 5.5 on 20 questions, graded blind: 20/20 right vs 19/20, better on 6 vs 1; $0.075 vs $0.034 a question; design §6.4) | Binoy |
+| 2026-12-03 | A late hedge (episodes `profit_50ms`…`profit_5000ms`) keeps its small loss (−$0.01 in 681 of 12,933 rows) rather than being clamped to 0; the column descriptions and Q4's caveat now say so | Binoy |
 
 ## Open questions
 1. **Recorded data is in git.** `data/books.sqlite` (86 MB) and its `-wal`/`-shm` files are committed. GitHub warns on files over 50 MB and blocks files over 100 MB. Proposal: stop tracking `data/` on this branch (`git rm --cached` + `.gitignore`) after migrating to S3. Purging it from git history is a destructive rewrite; Binoy and Vihaan decide.

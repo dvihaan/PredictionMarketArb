@@ -14,7 +14,8 @@
 --   midnight or a recorder hole) is left out of that delay's share and of its profit left, and the number of
 --   opportunities that are known at that delay is shown. Still profitable means a profit above zero at the delay,
 --   as a share of the known ones. Profit left is the sum of the profit at the delay divided by the sum of the profit
---   at the start (walking the full books), over the known ones. The dates and the other filters apply to the day the
+--   at the start (walking the full books), over the known ones; a late hedge on worse books can lose a cent or two,
+--   and those small losses count. The dates and the other filters apply to the day the
 --   opportunity started; the minimum profit is on its profit at the start. Days flagged incomplete are left out
 --   unless included (Q9 shows them). Names and rule status come from the pair's latest row in the chosen dates.
 -- engines: both
