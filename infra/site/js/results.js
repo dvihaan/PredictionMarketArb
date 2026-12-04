@@ -10,6 +10,7 @@
 // tests/test_infra.py runs the formatValue part (between its begin and end markers) in Node on its own, so keep that part free
 // of `export` and of imports.
 
+import { el } from "./dom.js";
 import { SHEETJS } from "./versions.js";
 
 // formatValue-begin (tested in tests/test_infra.py)
@@ -250,14 +251,6 @@ export function timingText({ engine, ms, scannedBytes }) {
 
 // ---- the table on the page -----------------------------------------------------------------------------------------------
 
-/** An element of `doc` with these properties and children (text or elements). */
-function el(doc, tag, props = {}, ...children) {
-  const e = doc.createElement(tag);
-  for (const [name, value] of Object.entries(props)) e[name] = value;
-  e.append(...children);
-  return e;
-}
-
 /** Hands `blob` to the browser as a download named `name`. */
 function save(doc, blob, name) {
   const url = URL.createObjectURL(blob);
@@ -303,8 +296,7 @@ export function renderResults(container, result, { onSort, onFilter, debounceMs 
   });
   const tbody = el(doc, "tbody");
   const more = el(doc, "div", { className: "results-more" });
-  const moreButton = el(doc, "button", {}, "Show more");
-  moreButton.setAttribute("data-check", "more");                       // the hook of the headless page check
+  const moreButton = el(doc, "button", { "data-check": "more" }, "Show more");
   const wrap = el(doc, "div", { className: "tablewrap" }, el(doc, "table", {}, el(doc, "thead", {}, el(doc, "tr", {}, ...heads)), tbody));
 
   const rowEl = (row) => el(doc, "tr", {}, ...cellsOf(row, types).map((text, j) =>

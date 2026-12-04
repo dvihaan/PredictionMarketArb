@@ -90,9 +90,10 @@ class FakeContext:
         return types.SimpleNamespace(status=self.status)
 
 
-def outcome(qid, engine="browser", rows=3, digest="ab" * 32, seconds=1.234, heap=42_100_000, download=12_400_000):
-    return page_check.Outcome(id=qid, engine=engine, row_count=rows, hash=digest, seconds=seconds, heap_bytes=heap,
-                              download_bytes=download)
+def outcome(qid, engine="browser", rows=3, digest="ab" * 32, seconds=1.234, heap=42_100_000, wasm=1_043_900_000,
+            download=12_400_000, pair=None):
+    return page_check.Outcome(id=qid, engine=engine, row_count=rows, hash=digest, seconds=seconds, main_heap_bytes=heap,
+                              wasm_bytes=wasm, download_bytes=download, pair=pair)
 
 
 class Command:
@@ -120,6 +121,127 @@ class Command:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = page_check.main(list(argv), ssm=self.ssm, launch=launch, check=check)
         return code, out.getvalue(), err.getvalue()
+
+
+def response(method="GET", status=206, url="https://pages.example.test/curated/results/t/date=2026-01-01/part-0.parquet",
+             length="100", body=b""):
+    """The part of a Playwright Response that the download count reads."""
+    headers = {} if length is None else {"content-length": length}
+    return types.SimpleNamespace(url=url, status=status, headers=headers, request=types.SimpleNamespace(method=method),
+                                 body=lambda: body)
+
+
+class DownloadTest(unittest.TestCase):
+    """What counts as downloaded: the bytes of Parquet files that GET answered. DuckDB-WASM first sends a HEAD for each file,
+    and a HEAD's content-length is the size of the whole file, which was not sent."""
+
+    def test_a_get_counts_by_its_content_length(self):
+        for status in (200, 206):
+            self.assertTrue(page_check._is_parquet(response(status=status)))
+        self.assertEqual(page_check._size(response(length="4096")), 4096)
+
+    def test_a_head_counts_for_nothing(self):
+        head = response(method="HEAD", status=200, length="129062")
+        self.assertFalse(page_check._is_parquet(head))
+        self.assertEqual(page_check.downloaded([head, response(length="100"), response(length="50")]), 150)
+
+    def test_only_parquet_and_only_what_was_sent(self):
+        self.assertFalse(page_check._is_parquet(response(url="https://pages.example.test/js/app.js")))
+        self.assertFalse(page_check._is_parquet(response(url="https://pages.example.test/x.parquet.json")))
+        self.assertTrue(page_check._is_parquet(response(url="https://pages.example.test/x.parquet?v=2")))
+        for status in (304, 404, 416, 500):
+            self.assertFalse(page_check._is_parquet(response(status=status)))
+
+    def test_without_a_content_length_the_body_is_measured(self):
+        self.assertEqual(page_check._size(response(length=None, body=b"x" * 77)), 77)
+        self.assertEqual(page_check._size(response(length="", body=b"x" * 5)), 5)
+
+
+class FakeCdp:
+    """A CDP session on which `Target.sendMessageToTarget` can be answered later, by `answer`."""
+
+    def __init__(self):
+        self.handlers, self.sent = {}, []
+
+    def on(self, event, handler):
+        self.handlers[event] = handler
+
+    def send(self, method, params=None):
+        self.sent.append((method, params))
+
+    def emit(self, event, params):
+        self.handlers[event](params)
+
+    def questions(self):
+        return [json.loads(p["message"]) for m, p in self.sent if m == "Target.sendMessageToTarget"]
+
+    def answer(self, question, value):
+        self.emit("Target.receivedMessageFromTarget", {"sessionId": "w1", "message": json.dumps(
+            {"id": question["id"], "result": {"result": {"type": "number", "value": value}}})})
+
+
+class WorkerMemoryTest(unittest.TestCase):
+    """DuckDB-WASM's memory is WebAssembly linear memory in its worker, which only grows: the largest answer is the peak. The
+    worker is busy while it runs a query and answers when it is free, so the questions are asked without waiting."""
+
+    def attach(self, cdp, memory, session="w1", kind="worker"):
+        cdp.emit("Target.attachedToTarget", {"sessionId": session, "targetInfo": {"type": kind}})
+
+    def test_workers_are_attached_to_automatically_and_without_flattening(self):
+        cdp = FakeCdp()
+        page_check.WorkerMemory(cdp)
+        self.assertEqual(cdp.sent, [("Target.setAutoAttach", {"autoAttach": True, "waitForDebuggerOnStart": False,
+                                                              "flatten": False})])
+
+    def test_the_peak_is_the_largest_answer_and_a_busy_worker_does_not_block(self):
+        cdp = FakeCdp()
+        memory = page_check.WorkerMemory(cdp)
+        self.attach(cdp, memory)
+        self.assertIsNone(memory.peak)
+        memory.ask()                                      # returns at once: the worker has not answered
+        memory.ask()
+        first, second = cdp.questions()
+        self.assertEqual(first["method"], "Runtime.evaluate")
+        self.assertIn("DUCKDB_BINDINGS", first["params"]["expression"])
+        self.assertTrue(first["params"]["returnByValue"])
+        cdp.answer(second, 33_554_432)
+        cdp.answer(first, 16_777_216)
+        self.assertEqual(memory.peak, 33_554_432)
+
+    def test_only_workers_are_asked_and_not_after_they_are_gone(self):
+        cdp = FakeCdp()
+        memory = page_check.WorkerMemory(cdp)
+        self.attach(cdp, memory, "page", kind="page")
+        memory.ask()
+        self.assertEqual(cdp.questions(), [])
+        self.attach(cdp, memory)
+        cdp.emit("Target.detachedFromTarget", {"sessionId": "w1"})
+        memory.ask()
+        self.assertEqual(cdp.questions(), [])
+
+    def test_an_answer_that_is_not_a_number_is_not_a_peak(self):
+        cdp = FakeCdp()
+        memory = page_check.WorkerMemory(cdp)
+        self.attach(cdp, memory)
+        memory.ask()
+        cdp.answer(cdp.questions()[0], None)              # not DuckDB's worker, or another version of it
+        self.assertIsNone(memory.peak)
+
+    def test_finish_waits_for_the_answers_but_not_for_ever(self):
+        cdp = FakeCdp()
+        memory = page_check.WorkerMemory(cdp)
+        self.attach(cdp, memory)
+        waited = []
+
+        def wait(ms):
+            waited.append(ms)
+            if len(waited) == 3:                          # the worker is free at last
+                cdp.answer(cdp.questions()[-1], 20_000_000)
+        self.assertEqual(memory.finish(types.SimpleNamespace(wait_for_timeout=wait)), 20_000_000)
+        self.assertEqual(len(waited), 3)
+        silent = page_check.WorkerMemory(FakeCdp())
+        silent.cdp.emit("Target.attachedToTarget", {"sessionId": "w1", "targetInfo": {"type": "worker"}})
+        self.assertIsNone(silent.finish(types.SimpleNamespace(wait_for_timeout=lambda ms: None), wait_s=0))
 
 
 class HashTest(unittest.TestCase):
@@ -155,17 +277,30 @@ class PasswordTest(unittest.TestCase):
 class OutputTest(unittest.TestCase):
     def test_a_line_per_query(self):
         self.assertEqual(page_check.format_line(outcome("q01_gap_overview")),
-                         "q01_gap_overview  browser  3 rows  " + "ab" * 6 + "  1.23 s  heap 42.10 MB  download 12.40 MB")
+                         "q01_gap_overview  browser  3 rows  " + "ab" * 6
+                         + "  1.23 s  main heap 42.10 MB  wasm memory 1043.90 MB  download 12.40 MB")
         self.assertIn("  1 row  ", page_check.format_line(outcome("q01_gap_overview", rows=1)))
         self.assertIn("  0 rows  ", page_check.format_line(outcome("q01_gap_overview", rows=0)))
         self.assertTrue(page_check.format_line(outcome("q03_opportunities", engine="athena")).startswith(
             "q03_opportunities  athena  "))
 
+    def test_the_pair_a_question_ran_on_is_on_its_line(self):
+        self.assertTrue(page_check.format_line(outcome("q02_gap_by_minute", pair="A")).endswith("  download 12.40 MB  pair A"))
+        self.assertNotIn("pair", page_check.format_line(outcome("q03_opportunities")))
+
+    def test_a_memory_that_could_not_be_read_says_so(self):
+        line = page_check.format_line(outcome("q01_gap_overview", wasm=None))
+        self.assertIn("  wasm memory n/a  ", line)
+        self.assertEqual(page_check.format_summary([outcome("q01", wasm=None)], 1),
+                         "1 of 1 queries ran  total 1.23 s  peak main heap 42.10 MB  peak wasm memory n/a  downloaded 12.40 MB")
+
     def test_the_summary(self):
-        done = [outcome("q01", seconds=1.0, heap=10_000_000, download=1_000_000),
-                outcome("q02", seconds=2.5, heap=30_000_000, download=3_000_000)]
-        self.assertEqual(page_check.format_summary(done, 3),
-                         "2 of 3 queries ran  total 3.50 s  peak heap 30.00 MB  downloaded 4.00 MB")
+        done = [outcome("q01", seconds=1.0, heap=10_000_000, wasm=500_000_000, download=1_000_000),
+                outcome("q02", seconds=2.5, heap=30_000_000, wasm=None, download=3_000_000),
+                outcome("q03", seconds=0.0, heap=20_000_000, wasm=700_000_000, download=0)]
+        self.assertEqual(page_check.format_summary(done, 4),
+                         "3 of 4 queries ran  total 3.50 s  peak main heap 30.00 MB  peak wasm memory 700.00 MB"
+                         "  downloaded 4.00 MB")
 
     def test_main_prints_each_line_then_the_summary(self):
         cmd = Command()
@@ -175,7 +310,8 @@ class OutputTest(unittest.TestCase):
         self.assertEqual(len(lines), 3, out)
         self.assertTrue(lines[0].startswith("q01_gap_overview  browser  3 rows  "), lines)
         self.assertTrue(lines[1].startswith("q10_pairs  browser  "), lines)
-        self.assertEqual(lines[2], "2 of 2 queries ran  total 2.47 s  peak heap 42.10 MB  downloaded 24.80 MB")
+        self.assertEqual(lines[2], "2 of 2 queries ran  total 2.47 s  peak main heap 42.10 MB  peak wasm memory 1043.90 MB"
+                                   "  downloaded 24.80 MB")
         self.assertEqual([c[0] for c in cmd.calls], ["q01_gap_overview", "q10_pairs"])
         self.assertEqual(cmd.context.requested, [URL + "/curated/manifest.json"])       # the sign-in probe
 
@@ -194,7 +330,8 @@ class OutputTest(unittest.TestCase):
         lines = out.splitlines()
         self.assertEqual(lines[0], "q01_gap_overview  ERROR  The query failed: boom")
         self.assertTrue(lines[1].startswith("q10_pairs  browser  "))
-        self.assertEqual(lines[2], "1 of 2 queries ran  total 1.23 s  peak heap 42.10 MB  downloaded 12.40 MB")
+        self.assertEqual(lines[2], "1 of 2 queries ran  total 1.23 s  peak main heap 42.10 MB  peak wasm memory 1043.90 MB"
+                                   "  downloaded 12.40 MB")
         self.assertEqual(code, 1)
 
     def test_an_error_does_not_show_the_address(self):
@@ -215,9 +352,21 @@ class OutputTest(unittest.TestCase):
                 data = json.load(f)
         self.assertEqual(code, 0)
         self.assertEqual(data["queries"], [{"id": "q10_pairs", "engine": "browser", "rows": 3, "hash": "ab" * 32,
-                                            "seconds": 1.234, "peak_heap_bytes": 42_100_000, "download_bytes": 12_400_000}])
+                                            "seconds": 1.234, "peak_main_heap_bytes": 42_100_000,
+                                            "peak_wasm_bytes": 1_043_900_000, "download_bytes": 12_400_000, "pair": None}])
         self.assertEqual((data["ran"], data["of"]), (1, 1))
         self.assertNotIn(URL, json.dumps(data))
+
+    def test_a_json_path_that_cannot_be_written_stops_the_run_before_it_starts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cmd = Command()
+            nowhere = os.path.join(tmp, "no", "such", "dir", "out.json")
+            code, out, err = cmd.run("--url", URL, "--only", "q10", "--json", nowhere)
+        self.assertEqual(code, 2)
+        self.assertIn("--json", err)
+        self.assertEqual(cmd.calls, [])
+        self.assertEqual(cmd.context.requested, [])               # not even the sign-in probe: nothing long has begun
+        self.assertEqual(out, "")
 
 
 class SelectionTest(unittest.TestCase):
@@ -418,6 +567,16 @@ class ServeLocalTest(unittest.TestCase):
         self.assertEqual(status("/curated/manifest.json", "other=1; pma_auth=abc123"), 200)
         self.assertEqual(self.get("/curated/manifest.json")[0], 200)                     # the default has no password
 
+    def test_requests_are_logged_with_what_each_answer_says_it_holds(self):
+        key = "/curated/results/t/date=2026-01-01/part-0.parquet"
+        self.get(key)
+        self.get(key, Range="bytes=10-19")
+        request = urllib.request.Request(self.server + key, method="HEAD")
+        urllib.request.urlopen(request, timeout=10).close()
+        self.get("/nothing")
+        self.assertEqual([(r.method, r.path, r.status, r.length) for r in self.server.requests],
+                         [("GET", key, 200, 100), ("GET", key, 206, 10), ("HEAD", key, 200, 100), ("GET", "/nothing", 404, 0)])
+
     def test_a_path_outside_the_folders_is_not_served(self):
         self.assertEqual(self.get("/../secret.txt")[0], 404)
         self.assertEqual(self.get("/%2e%2e/secret.txt")[0], 404)
@@ -508,13 +667,18 @@ class LocalPageTest(unittest.TestCase):
                 self.assertGreater(len(rows), 0, "the fixture should give %s some rows" % qid)
                 got = page_check.check_query(context, self.server, query, keep_rows=True)
                 self.assertEqual(got.engine, "browser")
+                # the page shows the names the engine gives (DuckDB-WASM and the laptop's DuckDB may differ in case, as
+                # DuckDB and Athena do), so they are compared as check_engines compares them: without regard to case
                 self.assertEqual([c.lower() for c in got.columns], [c.lower() for c in columns])
                 self.assertEqual(got.rows, rows)
                 self.assertEqual(got.row_count, len(rows))
                 self.assertEqual(got.hash, page_check.rows_hash(rows))
                 self.assertGreater(got.seconds, 0)
-                self.assertGreater(got.heap_bytes, 1_000_000)               # a page's JS heap is megabytes
-                self.assertGreater(got.download_bytes, 0, "the Parquet files fetched for the run should be counted")
+                self.assertGreater(got.main_heap_bytes, 1_000_000)          # a page's JS heap is megabytes
+                self.assertGreaterEqual(got.wasm_bytes, 16 * 2**20)         # DuckDB-WASM starts with 16 MiB of memory
+                if qid != "q10":                              # Q10 reads only `pairs`, which the page read at start-up
+                    self.assertGreater(got.download_bytes, 0, "the Parquet files fetched for the run should be counted")
+                self.assertIsNone(got.pair)                                 # none of these needs a pair chosen
 
     def test_stale_link_shows_q1_with_the_dropped_note(self):
         page = self.page("#guided/q99_nope")
@@ -530,6 +694,56 @@ class LocalPageTest(unittest.TestCase):
             page_check.check_query(self.context(), self.server, library.load("q01"), values={"min_gap_c": "500"})
         self.assertIn("could not use the address", str(raised.exception))
         self.assertIn("min_gap_c", str(raised.exception))
+
+    def test_the_engine_switch_is_pressed_for_a_forced_engine(self):
+        """No Athena API is needed: the page only says where it would run."""
+        page = self.page("#guided/q01_gap_overview")
+        line = page.locator(".engine")
+        self.assertEqual(page.get_attribute('[data-check="engine-switch"]', "data-to"), "athena")      # it runs in the browser
+        self.assertIn("Your browser", line.inner_text())
+        self.assertEqual(page_check._use_engine(page, "auto"), "browser")                              # Auto: left as it is
+        self.assertEqual(page.get_attribute('[data-check="engine-switch"]', "data-to"), "athena")
+        self.assertEqual(page_check._use_engine(page, "browser"), "browser")                    # already there: not pressed
+        self.assertEqual(page.get_attribute('[data-check="engine-switch"]', "data-to"), "athena")
+        self.assertEqual(page_check._use_engine(page, "athena"), "athena")
+        self.assertEqual(page.get_attribute('[data-check="engine-switch"]', "data-to"), "browser")     # it now switches back
+        self.assertIn("Athena", line.inner_text())
+        self.assertIn("your choice", line.inner_text())
+        self.assertEqual(page_check._use_engine(page, "auto"), "athena")                               # a choice stays
+        self.assertEqual(page_check._use_engine(page, "browser"), "browser")
+        self.assertIn("Your browser", line.inner_text())
+
+    def test_filters_the_page_cannot_use_are_an_error_not_an_engine(self):
+        page = self.page("#guided/q01_gap_overview")
+        page.fill("#f-min_gap_c", "500")                             # Run is disabled and the page says why
+        self.assertTrue(page.is_disabled('[data-check="run"]'))
+        with self.assertRaises(page_check.PageCheckError) as raised:
+            page_check._use_engine(page, "auto")
+        self.assertIn("outside 0 to 100", str(raised.exception))
+        page.fill("#f-min_gap_c", "5")                               # usable again
+        self.assertEqual(page_check._use_engine(page, "auto"), "browser")
+        page.evaluate("document.querySelector('[data-check=engine-switch]').removeAttribute('data-to')")
+        with self.assertRaises(page_check.PageCheckError) as raised:      # a switch that names no engine (as at a first mount)
+            page_check._use_engine(page, "auto")
+        self.assertIn("does not say", str(raised.exception))
+
+    def test_the_table_is_read_page_by_page_with_a_cap(self):
+        page = self.page("#guided/q01_gap_overview")
+
+        def read(max_pages):                                  # reading presses Show more: draw the table afresh each time
+            page.evaluate("""async () => {
+              const { renderResults } = await import("/js/results.js");
+              const rows = Array.from({ length: 3500 }, (_, i) => [String(i)]);             // four pages of 1,000
+              renderResults(document.querySelector('[data-check="results"]'),
+                            { columns: ["n"], types: ["text"], rows, engine: "browser", ms: 1, scannedBytes: null });
+            }""")
+            return page.evaluate(page_check.READ_ROWS, max_pages)
+
+        columns, rows = read(10)
+        self.assertEqual((columns, len(rows), rows[0], rows[-1]), (["n"], 3500, ["0"], ["3499"]))
+        self.assertEqual(read(4), [columns, rows])                   # four pages: exactly enough
+        self.assertIsNone(read(3))                                   # one short: no partial table
+        self.assertIsNone(read(1))
 
     def test_signing_in_with_the_password_from_ssm_reaches_every_request(self):
         """The live path against a site that answers 401 without the cookie: the page, its module scripts, DuckDB's worker and
@@ -568,6 +782,23 @@ class LocalPageTest(unittest.TestCase):
         got = page_check.check_query(self.context(), self.server, query, values=values, keep_rows=True)
         self.assertEqual(got.rows, [[normalize(v) for v in row] for row in rows])
         self.assertGreater(got.row_count, 0)
+        self.assertEqual(got.pair, "A")                                  # which pair it ran on is reported
+        given = page_check.check_query(self.context(), self.server, query, values={**values, "pair": "B"})
+        self.assertEqual(given.pair, "B")
+
+    def test_the_download_is_the_bytes_the_server_sent_after_run_not_what_a_head_says(self):
+        """DuckDB-WASM sends a HEAD for each Parquet file (its answer names the size of the whole file) and then GETs ranges.
+        Q9 reads only daily_quality and coverage; the page's own start-up reads pairs, before Run."""
+        query = library.load("q09")
+        first = len(self.server.requests)
+        got = page_check.check_query(self.context(), self.server, query)
+        seen = [r for r in self.server.requests[first:] if r.path.endswith(".parquet") and "/results/pairs/" not in r.path]
+        sent = sum(r.length for r in seen if r.method == "GET")
+        named_by_heads = sum(r.length for r in seen if r.method == "HEAD")
+        self.assertGreater(sent, 0)
+        self.assertGreater(named_by_heads, 0, "DuckDB-WASM should have sent HEADs: otherwise this test proves nothing")
+        self.assertEqual(got.download_bytes, sent)
+        self.assertNotEqual(got.download_bytes, sent + named_by_heads)
 
     def test_the_command_prints_what_the_laptop_computes(self):
         # a process of its own: Playwright's sync API runs once per thread, and this class has it started
@@ -583,9 +814,12 @@ class LocalPageTest(unittest.TestCase):
         for line, qid in zip(lines, ("q01", "q10")):
             query = library.load(qid)
             expected = page_check.rows_hash(self.laptop(query)[1])
-            self.assertRegex(line, r"^%s  browser  [1-9][0-9]* rows?  %s  [0-9.]+ s  heap [0-9.]+ MB  download [0-9.]+ MB$"
-                             % (query.id, expected[:12]))
-        self.assertRegex(lines[2], r"^2 of 2 queries ran  total [0-9.]+ s  peak heap [0-9.]+ MB  downloaded [0-9.]+ MB$")
+            self.assertRegex(line, r"^%s  browser  [1-9][0-9]* rows?  %s  [0-9.]+ s  main heap [0-9.]+ MB"
+                                   r"  wasm memory [0-9.]+ MB  download [0-9.]+ MB$" % (query.id, expected[:12]))
+        self.assertRegex(lines[2], r"^2 of 2 queries ran  total [0-9.]+ s  peak main heap [0-9.]+ MB"
+                                   r"  peak wasm memory [0-9.]+ MB  downloaded [0-9.]+ MB$")
+        for q in data["queries"]:
+            self.assertGreaterEqual(q["peak_wasm_bytes"], 16 * 2**20)
         self.assertEqual([q["hash"] for q in data["queries"]],
                          [page_check.rows_hash(self.laptop(library.load(q))[1]) for q in ("q01", "q10")])
 
@@ -648,6 +882,7 @@ class LocalPageTest(unittest.TestCase):
         page.click(".sqleditor .cm-content")
         page.keyboard.press("ControlOrMeta+End")
         page.keyboard.type(" WHERE true")
+        page.wait_for_function("document.querySelector('[data-check=results]').classList.contains('stale')", timeout=5000)
         self.assertIn("stale", results.get_attribute("class"))
         self.assertIn("changed since this result", status.inner_text())
 
