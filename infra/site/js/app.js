@@ -16,12 +16,15 @@
 //     mode       "guided" or "sql", the mode on screen
 //     navigate(hash, {replace})  go to an address; with `replace` only the address changes (no new history entry, the mode is
 //                not shown again): how a mode keeps its filters in the address
+//     openInSql(sql, range)  show SQL mode with `sql` in its editor (one undoable change) and the days range {from, to}, optional,
+//                as its data range: how a guided question is opened in SQL mode (see js/sqlmode.js)
 // A mode is mounted as `mount(root, ctx)`; `root` is the frame (#frame) holding #rail, #main and #panel (hidden until used).
 
 import { dataDates, dataSummary, viewPlan } from "./data.js";
 import { Browser, Runner } from "./engines.js";
 import { mountGuided } from "./guided.js";
 import { loadLibrary } from "./library.js";
+import { mountSqlMode, openInSqlMode } from "./sqlmode.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -75,18 +78,8 @@ async function loadPairs(browser, manifest, dates) {
 
 // ---- the modes ---------------------------------------------------------------------------------------------------------
 
-/** A stand-in for a mode that a later step builds: says what will be here and what has been loaded. */
-function placeholder(what) {
-  return (root, ctx) => {
-    const p = root.querySelector("#main").appendChild(document.createElement("p"));
-    p.className = "muted";
-    p.textContent = `${what} is built in a later step. Loaded: ${ctx.library.queries.size} questions, ${ctx.pairs.length} pairs, ` +
-                    `${ctx.families.length} families, data from ${ctx.dates[0]} to ${ctx.dates[1]}.`;
-  };
-}
-
-// Guided mode is js/guided.js; a later step replaces the SQL placeholder with SQL mode (tables panel, editor, results).
-const MODES = { guided: mountGuided, sql: placeholder("SQL mode") };
+// Guided mode is js/guided.js, SQL mode js/sqlmode.js (its tables panel, checks and plain-English box are mounted into its slots).
+const MODES = { guided: mountGuided, sql: mountSqlMode };
 
 /** The mode an address names; Guided when it names none. */
 function modeOf(hash) {
@@ -132,6 +125,7 @@ function start(ctx) {
     else if (location.hash === target) show();
     else location.hash = target;                                        // the hashchange below shows the mode
   };
+  ctx.openInSql = (sql, range) => openInSqlMode(ctx, sql, range);
   window.addEventListener("hashchange", show);
   show();
 }
@@ -167,7 +161,7 @@ async function main() {
   const browser = new Browser();
   await browser.init();
   const { pairs, families } = await loadPairs(browser, manifest, dates);
-  start({ manifest, library, dates, pairs, families, browser, runner: new Runner(), fetch: authFetch, navigate: null, mode: null });
+  start({ manifest, library, dates, pairs, families, browser, runner: new Runner(), fetch: authFetch, navigate: null, openInSql: null, mode: null });
 }
 
 // Only where there is a page: the tests import this file for `loadManifest`.

@@ -100,7 +100,8 @@ class RealBundleTest(unittest.TestCase):
         self.assertEqual([e["id"] + ".sql" for e in entries], [e["file"] for e in entries])
 
     def test_no_secret_in_bundle(self):
-        patterns = [re.compile(p) for p in (r"[0-9]{12}", r"cloudfront\.net", r"s3://", r"amazonaws\.com")]
+        # an account id is a run of exactly 12 digits (a longer run of digits, such as a table of numbers in a vendor file, is not one)
+        patterns = [re.compile(p) for p in (r"(?<![0-9])[0-9]{12}(?![0-9])", r"cloudfront\.net", r"s3://", r"amazonaws\.com")]
         for relative in walk(self.out):
             if not relative.endswith((".html", ".js", ".css", ".json", ".sql", ".svg", ".txt", ".md")):
                 continue

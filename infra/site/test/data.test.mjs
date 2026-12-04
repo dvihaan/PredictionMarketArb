@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { LARGE_TABLES, SMALL_TABLES, dataDates, dataSummary, estimateBytes, namedTables, viewPlan, viewSql } from "../js/data.js";
+import { LARGE_TABLES, SMALL_TABLES, dataDates, dataDays, dataSummary, estimateBytes, namedTables, viewPlan, viewSql } from "../js/data.js";
 
 const file = (table, date, bytes, venue = null) => {
   const folder = venue ? `curated/${table}/venue=${venue}/date=${date}` : `curated/${table}/date=${date}`;
@@ -123,6 +123,13 @@ test("dataSummary: the data range and, when the manifest has one, the update tim
   for (const missing of [undefined, null, NaN, "", "1796000000000", 1e20]) {
     assert.equal(dataSummary(["2026-11-20", "2026-11-22"], missing), "Data from 2026-11-20 to 2026-11-22", String(missing));
   }
+});
+
+test("dataDays lists the days with results, oldest first, each once", () => {
+  assert.deepEqual(dataDays(MANIFEST), ["2026-11-20", "2026-11-21", "2026-11-22"]);
+  const shuffled = { tables: { "results/daily_quality": ["2026-11-25", "2026-11-19", "2026-11-25", "2026-11-22"].map((d) => result("daily_quality", d, 5)) } };
+  assert.deepEqual(dataDays(shuffled), ["2026-11-19", "2026-11-22", "2026-11-25"]);
+  assert.deepEqual(dataDays({ tables: {} }), []);
 });
 
 test("dataDates is the first and last day of daily_quality", () => {

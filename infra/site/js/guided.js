@@ -212,7 +212,8 @@ export function sameValues(a, b) {
  *  `runner` is the page's Runner (js/engines.js): a run takes a token, and a result is drawn only while the token is current, so
  *  another question or mode (which takes a new token) or a newer run drops it. Each run owns an AbortController whose signal goes
  *  to the work (Athena cancels its query on it). `ui` is {setStatus(text), setStale(on), draw(result), clear(), failed(error),
- *  running(on)}; `watch(guard)` starts listening for the address changing (it calls `guard`) and returns the function that stops.
+ *  running(on)}; `watch(guard)` starts listening for the address changing (it calls `guard`) and returns the function that stops;
+ *  `changedNote` is what the status line says while the table on screen was made with other values (SQL mode words it its own way).
  *
  *    session.start(values, work)    work({signal, stale, guard, status}) gives the Result (it may return early when `stale()`)
  *    session.edited(values)         the filters changed: a table made with other values is marked, with a note
@@ -220,7 +221,7 @@ export function sameValues(a, b) {
  *
  *  `start` resolves to {outcome: "done" | "stale" | "failed", error?}: "stale" means nothing was drawn (replaced, cancelled, or the
  *  user moved on). The table is judged against the filters as they are when it arrives, so one edited during a long run is marked. */
-export function createRunSession({ runner, ui, watch = () => () => {} }) {
+export function createRunSession({ runner, ui, watch = () => () => {}, changedNote = CHANGED_NOTE }) {
   let active = null;                                      // the run in progress: {token, controller}
   let drawn = false;                                      // a result is on screen
   let shown = null;                                       // the values it was made with
@@ -234,7 +235,7 @@ export function createRunSession({ runner, ui, watch = () => () => {} }) {
     const old = !sameValues(shown, now);
     ui.setStale(old);
     if (old) {
-      ui.setStatus(CHANGED_NOTE);
+      ui.setStatus(changedNote);
       noted = true;
     } else if (noted) {
       ui.setStatus("");
@@ -303,14 +304,16 @@ export function createRunSession({ runner, ui, watch = () => () => {} }) {
 
 // ---- Open in SQL mode ----------------------------------------------------------------------------------------------------
 
-/** Hands `sql` to SQL mode and goes there: SQL mode's own `ctx.openInSql(sql)` once there is one; until then the SQL is kept in
- *  `ctx.pendingSql` for it and the address goes to #sql. */
-export function openInSql(ctx, sql) {
+/** Hands `sql` to SQL mode and goes there: SQL mode's own `ctx.openInSql(sql, range)` once there is one; until then the SQL and the
+ *  range are kept in `ctx.pendingSql` and `ctx.pendingRange` for it and the address goes to #sql. `range` is {from, to}: the days
+ *  the question reads, so SQL mode reads the same days (its own range is the last 7 days with data). */
+export function openInSql(ctx, sql, range) {
   if (typeof ctx.openInSql === "function") {
-    ctx.openInSql(sql);
+    ctx.openInSql(sql, range);
     return;
   }
   ctx.pendingSql = sql;
+  ctx.pendingRange = range;
   ctx.navigate("#sql");
 }
 
@@ -370,6 +373,12 @@ function makeControl(doc, spec, value) {
 const ADDRESS_DELAY_MS = 250;
 
 const MEMORY = /memory|out of bounds/i;
+
+/** "The query failed: <the engine's message>", and `hint` after it when the browser ran out of memory (Athena may manage). */
+export function queryFailedText(error, engine, hint) {
+  const message = String(error?.message ?? error);
+  return `The query failed: ${message}` + (engine === "browser" && MEMORY.test(message) ? ` ${hint}` : "");
+}
 
 /** One question on screen: its title, asks and disclosures; the filters, the engine line and the SQL that will run; Run and the
  *  results. `parsed` is what `parseHash` made of the address. */
@@ -450,11 +459,7 @@ function mountQuestion(doc, main, ctx, parsed) {
         results.replaceChildren();
         results.classList.remove("stale");
       },
-      failed: (error) => {
-        const message = String(error?.message ?? error);
-        setStatus(`The query failed: ${message}` + (ranEngine === "browser" && MEMORY.test(message)
-          ? " If your browser ran out of memory, try Athena (use Athena, under the filters)." : ""), true);
-      },
+      failed: (error) => setStatus(queryFailedText(error, ranEngine, "If your browser ran out of memory, try Athena (use Athena, under the filters)."), true),
       running: (on) => { cancel.hidden = !on; },
     },
   });
@@ -544,7 +549,7 @@ function mountQuestion(doc, main, ctx, parsed) {
     setTimeout(() => { copy.textContent = "Copy"; }, 1500);
   });
   toSql.addEventListener("click", () => {
-    if (current !== null) openInSql(ctx, current.live.sql);
+    if (current !== null) openInSql(ctx, current.live.sql, { from: current.choice.from ?? ctx.dates[0], to: current.choice.to ?? ctx.dates[1] });
   });
 
   update();

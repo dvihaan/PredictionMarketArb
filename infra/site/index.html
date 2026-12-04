@@ -6,10 +6,12 @@
 <title>Prediction Market Research</title>
 <style>
   :root { color-scheme: light dark; --bg: #f6f7f9; --card: #fff; --fg: #1d2330; --muted: #5d6675; --accent: #2b62d9;
-          --line: #d9dde4; --bad: #b42318; --code: #eef1f5; --rail: #f3f5f8; --sel: #dfe8fb; --mark: #ffe9a8; --ok: #2f9e44; }
+          --line: #d9dde4; --bad: #b42318; --code: #eef1f5; --rail: #f3f5f8; --sel: #dfe8fb; --mark: #ffe9a8; --ok: #2f9e44;
+          --tok-kw: #6b3fe0; --tok-str: #0b7a3e; --tok-num: #a14f00; --tok-type: #1560b7; }
   @media (prefers-color-scheme: dark) {
     :root { --bg: #14171c; --card: #1d2129; --fg: #e6e9ef; --muted: #9aa3b2; --accent: #7aa2ff; --line: #2e3440;
-            --bad: #ff8a80; --code: #262b35; --rail: #191d24; --sel: #24324f; --mark: #6b5a1e; --ok: #4cc26a; } }
+            --bad: #ff8a80; --code: #262b35; --rail: #191d24; --sel: #24324f; --mark: #6b5a1e; --ok: #4cc26a;
+            --tok-kw: #b79cff; --tok-str: #7fd99c; --tok-num: #f2b77a; --tok-type: #7db4f0; } }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
 
@@ -108,6 +110,16 @@
   pre.sql mark { background: var(--mark); color: inherit; border-radius: 2px; }
   .gstatus { margin: 10px 0; }
   .gresults.stale { opacity: .55; }
+
+  /* SQL mode (js/sqlmode.js, js/editor.js): the slots, the editor box, the run row. The editor's own colours are in js/editor.js, from
+     the tokens above. #rail holds the left slot, which a later step fills. */
+  .sqlslot:empty { display: none; }
+  .sqlbox { margin: 8px 0; }
+  .sqleditor { margin: 6px 0; border: 1px solid var(--line); border-radius: 4px; background: var(--code); min-width: 0; }
+  .sqleditor textarea.sqltext { min-height: 220px; border: 0; font-size: 13px; line-height: 1.45; }
+  .sqlrun .row { margin-top: 6px; }
+  .sqlrun p.bad { margin: 6px 0 0; }
+  .sqlrange input { padding: 3px 6px; }
 
   /* Question details (js/details.js): the card, the pinned panel and the All questions page */
   .qhover { position: fixed; z-index: 20; width: 360px; max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); overflow: auto;

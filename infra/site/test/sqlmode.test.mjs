@@ -1,0 +1,377 @@
+// Tests for js/sqlmode.js (SQL mode: the data range, the engine control, the hand-over from guided mode) and js/editor.js (the
+// editor, here its textarea fallback, which runs in Node):
+//     node --test infra/site/test/
+// The DOM part of SQL mode and the CodeMirror editor need a browser: the headless check of the page covers them.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { createEditor, createTextareaEditor } from "../js/editor.js";
+import { Runner, THRESHOLD_BYTES } from "../js/engines.js";
+import { CHANGED_NOTE, createRunSession, queryFailedText } from "../js/guided.js";
+import { CODEMIRROR } from "../js/versions.js";
+import {
+  SQL_CHANGED_NOTE, defaultRange, engineView, openInSqlMode, rangeProblem, sqlEngineChoice, takePending,
+} from "../js/sqlmode.js";
+
+// ---- a manifest -------------------------------------------------------------------------------------------------------------
+
+const small = (table, date, bytes) => ({ key: `curated/results/${table}/date=${date}/part.parquet`, date, bytes });
+const trades = (date, bytes) => ({ key: `curated/trades/venue=poly/date=${date}/part.parquet`, date, bytes, venue: "poly" });
+
+/** A manifest with `days` of daily_quality (the days with data), a small `pairs` table and 100 MB of `trades` on each day. */
+function manifestOf(days, tradeBytes = 100_000_000) {
+  return { generated_ms: 1796000000000, tables: {
+    "results/daily_quality": days.map((d) => small("daily_quality", d, 5)),
+    "results/pairs": days.map((d) => small("pairs", d, 20)),
+    trades: days.map((d) => trades(d, tradeBytes)),
+  } };
+}
+
+const TEN = ["2026-11-20", "2026-11-21", "2026-11-22", "2026-11-23", "2026-11-24", "2026-11-25", "2026-11-26", "2026-11-27", "2026-11-28", "2026-11-29"];
+
+// ---- the data range --------------------------------------------------------------------------------------------------------
+
+test("defaultRange: the last 7 days with data, from the 7th newest to the newest", () => {
+  assert.deepEqual(defaultRange(manifestOf(TEN)), { from: "2026-11-23", to: "2026-11-29" });
+});
+
+test("defaultRange: 7 days with data, not 7 calendar days (a gap in the data does not shorten it)", () => {
+  const gappy = ["2026-11-01", "2026-11-02", "2026-11-05", "2026-11-06", "2026-11-09", "2026-11-12", "2026-11-13", "2026-11-14", "2026-11-20"];
+  assert.deepEqual(defaultRange(manifestOf(gappy)), { from: "2026-11-05", to: "2026-11-20" });
+});
+
+test("defaultRange: whatever order the index lists the days in, and a day listed twice counts once", () => {
+  const shuffled = [TEN[4], TEN[9], TEN[0], TEN[7], TEN[7], TEN[2], TEN[8], TEN[1], TEN[6], TEN[3], TEN[5]];
+  assert.deepEqual(defaultRange(manifestOf(shuffled)), { from: "2026-11-23", to: "2026-11-29" });
+});
+
+test("defaultRange: fewer than 7 days of data is all of them; one day is that day", () => {
+  assert.deepEqual(defaultRange(manifestOf(TEN.slice(0, 4))), { from: "2026-11-20", to: "2026-11-23" });
+  assert.deepEqual(defaultRange(manifestOf(TEN.slice(0, 1))), { from: "2026-11-20", to: "2026-11-20" });
+  assert.deepEqual(defaultRange(manifestOf(TEN), 3), { from: "2026-11-27", to: "2026-11-29" });
+});
+
+test("rangeProblem: both days are needed and From may not be after To", () => {
+  assert.equal(rangeProblem("2026-11-23", "2026-11-29"), null);
+  assert.equal(rangeProblem("2026-11-29", "2026-11-29"), null);
+  assert.equal(rangeProblem("", "2026-11-29"), "Data range: choose a From date");
+  assert.equal(rangeProblem("2026-11-23", ""), "Data range: choose a To date");
+  assert.equal(rangeProblem("2026-11-30", "2026-11-29"), "Data range: From is after To");
+});
+
+// ---- the engine control ----------------------------------------------------------------------------------------------------
+
+const BIG = manifestOf(TEN);                                  // 100 MB of trades a day: 7 days is 700 MB, over the limit
+const ALL = { from: TEN[0], to: TEN[9] };
+
+test("engine control, Auto: follows chooseEngine with the tables the SQL names, over the data range", () => {
+  const week = { from: "2026-11-23", to: "2026-11-29" };
+  const heavy = sqlEngineChoice({ manifest: BIG, sql: "SELECT count(*) FROM trades", ...week, forced: null });
+  assert.deepEqual(heavy.tables, ["trades"]);
+  assert.equal(heavy.bytes, 700_000_000);
+  assert.ok(heavy.bytes > THRESHOLD_BYTES);
+  assert.deepEqual([heavy.auto, heavy.engine, heavy.forced], ["athena", "athena", null]);
+
+  const light = sqlEngineChoice({ manifest: BIG, sql: "SELECT * FROM pairs", ...week, forced: null });
+  assert.deepEqual(light.tables, ["pairs"]);
+  assert.equal(light.bytes, 200);                             // a small table is read over every day, whatever the range
+  assert.deepEqual([light.auto, light.engine], ["browser", "browser"]);
+
+  const none = sqlEngineChoice({ manifest: BIG, sql: "", ...week, forced: null });
+  assert.deepEqual([none.tables, none.bytes, none.engine], [[], 0, "browser"]);
+});
+
+test("engine control, Auto: the data range decides how much of a large table is read", () => {
+  const sql = "SELECT count(*) FROM trades";
+  assert.equal(sqlEngineChoice({ manifest: BIG, sql, from: TEN[0], to: TEN[1], forced: null }).engine, "browser");     // 200 MB
+  assert.equal(sqlEngineChoice({ manifest: BIG, sql, from: TEN[0], to: TEN[2], forced: null }).engine, "athena");      // 300 MB
+  assert.equal(sqlEngineChoice({ manifest: BIG, sql, ...ALL, forced: null }).bytes, 1_000_000_000);
+});
+
+test("engine control, Auto: names are found as the page finds them (any case, not in comments or text)", () => {
+  const week = { from: "2026-11-23", to: "2026-11-29" };
+  const pick = (sql) => sqlEngineChoice({ manifest: BIG, sql, ...week, forced: null }).engine;
+  assert.equal(pick("SELECT * FROM Trades"), "athena");
+  assert.equal(pick("SELECT * FROM pairs -- trades are big\n"), "browser");
+  assert.equal(pick("SELECT 'trades' AS name FROM pairs"), "browser");
+});
+
+test("engine control: a choice of Browser or Athena stays, whatever Auto would pick; anything else is Auto", () => {
+  const heavy = "SELECT count(*) FROM trades";
+  const week = { from: "2026-11-23", to: "2026-11-29" };
+  const browser = sqlEngineChoice({ manifest: BIG, sql: heavy, ...week, forced: "browser" });
+  assert.deepEqual([browser.auto, browser.engine, browser.forced], ["athena", "browser", "browser"]);
+  const athena = sqlEngineChoice({ manifest: BIG, sql: "SELECT 1", ...week, forced: "athena" });
+  assert.deepEqual([athena.auto, athena.engine, athena.forced], ["browser", "athena", "athena"]);
+  const same = sqlEngineChoice({ manifest: BIG, sql: "SELECT 1", ...week, forced: "browser" });        // equal to what Auto picks: still a choice
+  assert.equal(same.forced, "browser");
+  assert.equal(sqlEngineChoice({ manifest: BIG, sql: heavy, ...week, forced: "nonsense" }).forced, null);
+});
+
+test("engine control: the three segments say what Auto would pick, and which one is chosen", () => {
+  const week = { from: "2026-11-23", to: "2026-11-29" };
+  const auto = engineView(sqlEngineChoice({ manifest: BIG, sql: "SELECT * FROM pairs", ...week, forced: null }));
+  assert.deepEqual(auto.segments, [
+    { value: "auto", label: "Auto: your browser", pressed: true },
+    { value: "browser", label: "Browser", pressed: false },
+    { value: "athena", label: "Athena", pressed: false },
+  ]);
+  assert.equal(auto.text, "Your browser · reads under 1 MB");
+  const heavy = engineView(sqlEngineChoice({ manifest: BIG, sql: "SELECT count(*) FROM trades", ...week, forced: null }));
+  assert.equal(heavy.segments[0].label, "Auto: Athena");
+  assert.equal(heavy.text, "Athena · reads about 700 MB, too much for the browser");
+  const forced = engineView(sqlEngineChoice({ manifest: BIG, sql: "SELECT count(*) FROM trades", ...week, forced: "browser" }));
+  assert.deepEqual(forced.segments.map((s) => s.pressed), [false, true, false]);
+  assert.equal(forced.segments[0].label, "Auto: Athena");
+  assert.equal(forced.text, "Your browser · reads about 700 MB (your choice)");
+});
+
+// ---- Open in SQL mode ------------------------------------------------------------------------------------------------------
+
+test("ctx.openInSql: keeps the SQL (and the days of the question) for SQL mode and goes to #sql", () => {
+  const calls = [];
+  const ctx = { navigate: (hash) => calls.push(hash) };
+  openInSqlMode(ctx, "SELECT 1", { from: "2026-11-20", to: "2026-11-22" });
+  assert.deepEqual(calls, ["#sql"]);
+  assert.deepEqual(takePending(ctx), { sql: "SELECT 1", range: { from: "2026-11-20", to: "2026-11-22" } });
+});
+
+test("takePending: gives what was left once, whether it came through ctx.openInSql or guided mode's own stash", () => {
+  const ctx = {};
+  assert.equal(takePending(ctx), null);
+  ctx.pendingSql = "SELECT 2";                                // what guided mode leaves when there is no ctx.openInSql
+  assert.deepEqual(takePending(ctx), { sql: "SELECT 2", range: null });
+  assert.equal(takePending(ctx), null);
+  ctx.pendingSql = "";                                        // an empty query is still what was handed over
+  assert.deepEqual(takePending(ctx), { sql: "", range: null });
+});
+
+// ---- the run: what marks a result as out of date --------------------------------------------------------------------------
+
+function fakeUi() {
+  const ui = {
+    drawn: [], stale: false, status: "", busy: false,
+    setStatus(text) { ui.status = text; }, setStale(on) { ui.stale = on; },
+    draw(result) { ui.drawn.push(result); }, clear() { ui.stale = false; },
+    failed(error) { ui.status = `failed: ${error.message}`; }, running(on) { ui.busy = on; },
+  };
+  return ui;
+}
+
+const RUN = { sql: "SELECT 1", from: "2026-11-23", to: "2026-11-29", engine: "auto" };
+
+test("run session for SQL mode: editing the SQL, the range or the engine after a run marks the result, with SQL mode's own note", async () => {
+  const ui = fakeUi();
+  const s = createRunSession({ runner: new Runner(), ui, changedNote: SQL_CHANGED_NOTE });
+  assert.equal((await s.start(RUN, async () => "rows")).outcome, "done");
+  assert.deepEqual([ui.stale, ui.status], [false, ""]);
+  s.edited({ ...RUN, sql: "SELECT 2" });
+  assert.deepEqual([ui.stale, ui.status], [true, SQL_CHANGED_NOTE]);
+  s.edited({ ...RUN });                                       // typed back: current again
+  assert.deepEqual([ui.stale, ui.status], [false, ""]);
+  s.edited({ ...RUN, from: "2026-11-24" });
+  assert.equal(ui.stale, true);
+  s.edited({ ...RUN, engine: "athena" });
+  assert.equal(ui.stale, true);
+  assert.match(SQL_CHANGED_NOTE, /SQL/);
+  assert.notEqual(SQL_CHANGED_NOTE, CHANGED_NOTE);
+});
+
+test("run session: without a note of its own it says what guided mode says", async () => {
+  const ui = fakeUi();
+  const s = createRunSession({ runner: new Runner(), ui });
+  await s.start(RUN, async () => "rows");
+  s.edited({ ...RUN, sql: "SELECT 2" });
+  assert.equal(ui.status, CHANGED_NOTE);
+});
+
+test("queryFailedText: DuckDB's own message, and a hint about Athena only when the browser ran out of memory", () => {
+  const hint = "Try Athena.";
+  assert.equal(queryFailedText(new Error("Parser Error: syntax error at or near \"FORM\""), "browser", hint),
+               "The query failed: Parser Error: syntax error at or near \"FORM\"");
+  assert.equal(queryFailedText(new Error("Out of Memory Error: could not allocate"), "browser", hint),
+               "The query failed: Out of Memory Error: could not allocate Try Athena.");
+  assert.equal(queryFailedText(new Error("out of memory"), "athena", hint), "The query failed: out of memory");   // the hint is for the browser
+  assert.equal(queryFailedText("plain text", "browser", hint), "The query failed: plain text");
+});
+
+// ---- the editor, as a textarea ---------------------------------------------------------------------------------------------
+
+/** What the editor needs of a textarea, kept as plain data; `type` is what the user typing does to the real one. */
+function fakeTextarea() {
+  const listeners = {};
+  const t = {
+    value: "", selectionStart: 0, selectionEnd: 0, focused: false,
+    attrs: {},
+    addEventListener(type, fn) { (listeners[type] ??= []).push(fn); },
+    setAttribute(name, value) { t.attrs[name] = value; },
+    setSelectionRange(a, b) { t.selectionStart = a; t.selectionEnd = b; },
+    focus() { t.focused = true; },
+    fire(type, event = {}) { for (const fn of listeners[type] ?? []) fn(event); return event; },
+    type(text) {
+      t.value = t.value.slice(0, t.selectionStart) + text + t.value.slice(t.selectionEnd);
+      t.selectionStart = t.selectionEnd = t.selectionStart + text.length;
+      t.fire("input");
+    },
+    select(a, b = a) { t.setSelectionRange(a, b); },
+  };
+  return t;
+}
+
+function textEditor(doc = "SELECT 1") {
+  const area = fakeTextarea();
+  const heard = [];
+  const editor = createTextareaEditor(area, { doc, onChange: (text) => heard.push(text) });
+  return { area, editor, heard };
+}
+
+test("textarea editor: starts with the text it is given; getDoc is what the box holds", () => {
+  const { area, editor, heard } = textEditor("SELECT 1");
+  assert.equal(editor.kind, "textarea");
+  assert.equal(editor.getDoc(), "SELECT 1");
+  area.type(" + 1");                                          // at the end: the cursor starts after the text
+  assert.equal(editor.getDoc(), "SELECT 1 + 1");
+  assert.deepEqual(heard, ["SELECT 1 + 1"]);
+});
+
+test("textarea editor: setDoc then undo restores the previous text, as one undoable change", () => {
+  const { editor, heard } = textEditor("SELECT 1");
+  editor.setDoc("SELECT * FROM pairs");
+  assert.equal(editor.getDoc(), "SELECT * FROM pairs");
+  assert.equal(editor.undo(), true);
+  assert.equal(editor.getDoc(), "SELECT 1");
+  assert.deepEqual(heard, ["SELECT * FROM pairs", "SELECT 1"]);
+  assert.equal(editor.undo(), false);                         // nothing more to undo
+  assert.equal(editor.getDoc(), "SELECT 1");
+});
+
+test("textarea editor: each setDoc is its own step, and undo goes back one step at a time", () => {
+  const { editor } = textEditor("one");
+  editor.setDoc("two");
+  editor.setDoc("three");
+  editor.undo();
+  assert.equal(editor.getDoc(), "two");
+  editor.undo();
+  assert.equal(editor.getDoc(), "one");
+});
+
+test("textarea editor: a text set by setDoc has the cursor at its start (it is read from the top)", () => {
+  const { area, editor } = textEditor("SELECT 1");
+  area.scrollTop = 40;
+  editor.setDoc("SELECT *\nFROM pairs");
+  assert.deepEqual([area.selectionStart, area.selectionEnd, area.scrollTop], [0, 0, 0]);
+});
+
+test("textarea editor: setDoc to the text already there changes nothing and leaves nothing to undo", () => {
+  const { editor, heard } = textEditor("same");
+  editor.setDoc("same");
+  assert.deepEqual(heard, []);
+  assert.equal(editor.undo(), false);
+});
+
+test("textarea editor: setDoc after typing keeps the typing one undo away; undo brings back what the user had typed", () => {
+  const { area, editor } = textEditor("");
+  area.type("SELECT ");
+  area.type("2");
+  editor.setDoc("SELECT * FROM pairs");                       // e.g. the assistant's answer put in the editor
+  editor.undo();
+  assert.equal(editor.getDoc(), "SELECT 2");
+});
+
+test("textarea editor: a run of typing is undone in one step, and a pause (the box loses focus) starts a new run", () => {
+  const { area, editor } = textEditor("");
+  area.type("a");
+  area.type("b");
+  area.fire("blur");
+  area.type("c");
+  assert.equal(editor.getDoc(), "abc");
+  editor.undo();
+  assert.equal(editor.getDoc(), "ab");
+  editor.undo();
+  assert.equal(editor.getDoc(), "");
+});
+
+test("textarea editor: insert puts the text at the cursor, replaces a selection, and is one undoable step", () => {
+  const { area, editor, heard } = textEditor("SELECT  FROM pairs");
+  area.select(7);
+  editor.insert("pair_id");
+  assert.equal(editor.getDoc(), "SELECT pair_id FROM pairs");
+  assert.equal(area.selectionStart, 14);                      // the cursor is after what was inserted
+  area.select(7, 14);
+  editor.insert("*");
+  assert.equal(editor.getDoc(), "SELECT * FROM pairs");
+  editor.undo();
+  assert.equal(editor.getDoc(), "SELECT pair_id FROM pairs");
+  editor.undo();
+  assert.equal(editor.getDoc(), "SELECT  FROM pairs");
+  assert.equal(heard.length, 4);
+});
+
+test("textarea editor: Ctrl+Z and Cmd+Z undo through the editor's own history (the box's own is lost when the text is set)", () => {
+  const { area, editor } = textEditor("SELECT 1");
+  editor.setDoc("SELECT 2");
+  const key = (init) => area.fire("keydown", { key: "z", preventDefault() { this.prevented = true; }, ...init });
+  const e1 = key({ ctrlKey: true });
+  assert.equal(e1.prevented, true);
+  assert.equal(editor.getDoc(), "SELECT 1");
+  const e2 = key({ metaKey: true });                          // nothing to undo: the browser's own handling is left alone
+  assert.equal(e2.prevented, undefined);
+  editor.setDoc("SELECT 3");
+  const e3 = key({ ctrlKey: true, shiftKey: true });          // Ctrl+Shift+Z is redo, not ours
+  assert.equal(e3.prevented, undefined);
+  assert.equal(editor.getDoc(), "SELECT 3");
+});
+
+test("textarea editor: the history is bounded", () => {
+  const { editor } = textEditor("0");
+  for (let i = 1; i <= 500; i++) editor.setDoc(String(i));
+  let steps = 0;
+  while (editor.undo()) steps++;
+  assert.ok(steps > 50 && steps < 500, `${steps} steps kept`);
+});
+
+test("textarea editor: setCompletionSource and focus are there and harmless (a textarea completes nothing)", () => {
+  const { area, editor } = textEditor("x");
+  editor.setCompletionSource(() => null);
+  editor.focus();
+  assert.equal(area.focused, true);
+});
+
+// ---- createEditor: CodeMirror, or the textarea when it cannot be loaded ------------------------------------------------------
+
+/** The little of a document createEditor needs to put a textarea in a page. */
+function fakeHost() {
+  const made = [];
+  const doc = { createElement: (tag) => { const t = fakeTextarea(); t.tag = tag; made.push(t); return t; } };
+  const host = { ownerDocument: doc, children: [], append(...nodes) { host.children.push(...nodes); } };
+  return { host, made };
+}
+
+test("createEditor: when CodeMirror cannot be loaded the editor is a textarea in the page, with the same methods", async () => {
+  const { host, made } = fakeHost();
+  const heard = [];
+  const reasons = [];
+  const editor = await createEditor(host, { doc: "SELECT 1", onChange: (t) => heard.push(t), load: async () => { throw new Error("offline"); },
+                                      onFallback: (e) => reasons.push(e.message) });
+  assert.deepEqual(reasons, ["offline"]);                     // the reason is reported, not swallowed
+  assert.equal(editor.kind, "textarea");
+  assert.deepEqual(made.map((t) => t.tag), ["textarea"]);
+  assert.deepEqual(host.children, made);
+  for (const name of ["getDoc", "setDoc", "insert", "undo", "setCompletionSource", "focus"]) assert.equal(typeof editor[name], "function", name);
+  editor.setDoc("SELECT 2");
+  editor.undo();
+  assert.equal(editor.getDoc(), "SELECT 1");
+  assert.deepEqual(heard, ["SELECT 2", "SELECT 1"]);
+});
+
+test("vendor/codemirror.js is the bundle versions.js says: its header names every pinned package and the command that made it", () => {
+  const file = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "vendor", "codemirror.js");
+  const head = fs.readFileSync(file, "utf8").slice(0, 6000);
+  assert.ok(Object.keys(CODEMIRROR).length >= 6);
+  for (const [name, version] of Object.entries(CODEMIRROR)) assert.ok(head.includes(`${name}@${version}`), `${name}@${version} is not in the header`);
+  assert.match(head, /npm install[^\n]*esbuild@/);
+  assert.match(head, /node_modules\/\.bin\/esbuild[^\n]*--bundle --format=esm/);
+});

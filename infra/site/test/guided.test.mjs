@@ -529,3 +529,13 @@ test("openInSql: SQL mode's own function when it has one, else the SQL is kept f
   openInSql({ openInSql: (sql) => taken.push(sql), navigate: () => assert.fail("SQL mode handles it") }, "SELECT 2");
   assert.deepEqual(taken, ["SELECT 2"]);
 });
+
+test("openInSql: the days of the question go along, so SQL mode reads the days the SQL asks for", () => {
+  const range = { from: "2026-11-19", to: "2026-11-24" };
+  const taken = [];
+  openInSql({ openInSql: (sql, days) => taken.push([sql, days]), navigate: () => assert.fail("SQL mode handles it") }, "SELECT 3", range);
+  assert.deepEqual(taken, [["SELECT 3", range]]);
+  const ctx = { navigate: () => {} };
+  openInSql(ctx, "SELECT 4", range);                       // no ctx.openInSql: kept for SQL mode with the days
+  assert.deepEqual([ctx.pendingSql, ctx.pendingRange], ["SELECT 4", range]);
+});

@@ -63,9 +63,14 @@ export function estimateBytes(manifest, tables, from, to) {
   return total;
 }
 
+/** Every day with published results (the days of `results/daily_quality`), oldest first, each once. */
+export function dataDays(manifest) {
+  return [...new Set(entries(manifest, "daily_quality").map((e) => e.date).filter((d) => d !== undefined))].sort();
+}
+
 /** [first, last]: the first and last day with published results, i.e. in `results/daily_quality`. */
 export function dataDates(manifest) {
-  const days = entries(manifest, "daily_quality").map((e) => e.date).filter((d) => d !== undefined).sort();
+  const days = dataDays(manifest);
   if (days.length === 0) throw new Error("the data has no daily_quality results yet");
   return [days[0], days[days.length - 1]];
 }
