@@ -630,6 +630,7 @@ Goal: a **separate agent** that periodically compares Kalshi and Polymarket and 
 | 2026-12-04 | Researcher guide (3.L): a research walkthrough (narrative, then a route along the chain of evidence, features introduced where needed, then a reference), in its own file `docs/RESEARCH_GUIDE.md` linked from the top of the README and from the research page's header | Binoy |
 | 2026-12-04 | Researcher guide: it shows how to read the evidence and gives dated numbers from Nov 21 onward without declaring either claim proven; a researcher shares findings privately with the team (the guide names no channel) | Binoy |
 | 2026-12-05 | Researcher guide, first read: step 10's "Tests" column (which claim each starter project tests) stays as written, and the narrative keeps the numbers taken from other documents (published research's 0.8¢ vs 3¢, the laptop's 51 of 62 hours lost, the fee changes); more questions may follow as Binoy reads in detail | Binoy |
+| 2026-12-05 | The recorder and job machines keep pulling code from `arch-redesign` (the deploy default `RepoBranch`), not `main`: work happens there, and `main` catches up at the end of each stage | Binoy |
 
 ## Open questions
 1. **Recorded data is in git.** `data/books.sqlite` (86 MB) and its `-wal`/`-shm` files are committed. GitHub warns on files over 50 MB and blocks files over 100 MB. Proposal: stop tracking `data/` on this branch (`git rm --cached` + `.gitignore`) after migrating to S3. Purging it from git history is a destructive rewrite; Binoy and Vihaan decide.
