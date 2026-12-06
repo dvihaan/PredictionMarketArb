@@ -3,8 +3,8 @@
 // fill the frame's three areas themselves.
 //
 // The address is the page's state: "#guided" (the default), "#guided/<question>?<filters>", "#explorer/<pair>?<filters>" (the
-// pair explorer, js/explorer.js), "#sql". A change of the address that the page did not make itself (a link, the tabs, Back) shows
-// the mode again from scratch.
+// pair explorer, js/explorer.js), "#report/<day>?include_incomplete=yes" (the daily report, js/report.js), "#sql". A change of the
+// address that the page did not make itself (a link, the tabs, Back) shows the mode again from scratch.
 //
 // `ctx`, given to every mode:
 //     manifest   the data index ({"generated_ms", "tables"}), see js/data.js
@@ -15,7 +15,7 @@
 //     browser    the DuckDB-WASM engine (js/engines.js), started
 //     runner     Runner: take a token before a run and draw the result only if runner.isCurrent(token)
 //     fetch      the page's fetch: it sends the user to the sign-in page on a 401 (pass it to runAthena)
-//     mode       "guided", "explorer" or "sql", the mode on screen
+//     mode       "guided", "explorer", "report" or "sql", the mode on screen
 //     navigate(hash, {replace})  go to an address; with `replace` only the address changes (no new history entry, the mode is
 //                not shown again): how a mode keeps its filters in the address
 //     sqlState   what SQL mode keeps while the user is in Guided mode ({sql, from, to, forced}); SQL mode makes it
@@ -31,6 +31,7 @@ import { mountExplorer } from "./explorer.js";
 import { mountGuide } from "./guide.js";
 import { mountGuided } from "./guided.js";
 import { loadLibrary } from "./library.js";
+import { mountReport } from "./report.js";
 import { mountSqlMode, openInSqlMode } from "./sqlmode.js";
 
 const $ = (id) => document.getElementById(id);
@@ -86,8 +87,8 @@ async function loadPairs(browser, manifest, dates) {
 
 // ---- the modes ---------------------------------------------------------------------------------------------------------
 
-// Guided mode is js/guided.js, the pair explorer js/explorer.js, SQL mode js/sqlmode.js (its tables panel, checks and plain-English
-// box are mounted into its slots).
+// Guided mode is js/guided.js, the pair explorer js/explorer.js, the daily report js/report.js, SQL mode js/sqlmode.js (its tables
+// panel, checks and plain-English box are mounted into its slots).
 async function mountSql(root, ctx) {
   const sqlMode = await mountSqlMode(root, ctx);
   await mountGuide(sqlMode, ctx);                                       // the tables panel, starting points and checks (js/guide.js)
@@ -95,13 +96,13 @@ async function mountSql(root, ctx) {
   return sqlMode;
 }
 /** The modes, in the order of the tabs, each mounted as `mount(root, ctx)`. */
-export const MODES = { guided: mountGuided, explorer: mountExplorer, sql: mountSql };
-const MODE_NAMES = { guided: "Guided mode", explorer: "The pair explorer", sql: "SQL mode" };
-const TABS = { guided: "tabGuided", explorer: "tabExplorer", sql: "tabSql" };
+export const MODES = { guided: mountGuided, explorer: mountExplorer, report: mountReport, sql: mountSql };
+const MODE_NAMES = { guided: "Guided mode", explorer: "The pair explorer", report: "The daily report", sql: "SQL mode" };
+const TABS = { guided: "tabGuided", explorer: "tabExplorer", report: "tabReport", sql: "tabSql" };
 
 /** The mode an address names; Guided when it names none. */
 export function modeOf(hash) {
-  const m = /^#(guided|explorer|sql)(?:[/?]|$)/.exec(hash);
+  const m = /^#(guided|explorer|report|sql)(?:[/?]|$)/.exec(hash);
   return m ? m[1] : "guided";
 }
 
