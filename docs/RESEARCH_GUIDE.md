@@ -130,8 +130,8 @@ defined where it first appears. A question is named as the list shows it: Q1 Gap
 for the day before: a day appears the morning after (UTC). A refresh every 3 hours rebuilds only today's clean tables
 so far (`books`, `trades`, `coverage`) and runs no analyses. So today has no gaps, opportunities or fills yet, and the
 date filters stop at the last day with results. To look at today so far, write SQL on those three tables and run it on
-**"Athena"** with today's date (step 9); its numbers change as the day fills in, and Q9's counts for it come only with
-the nightly job.
+**"Athena"**, Amazon's query service (step 4), with today's date (step 9); its numbers change as the day fills in, and
+Q9's counts for it come only with the nightly job.
 
 **Keeping and sharing a result.** The address in your browser holds the question and its filters, so it reproduces a
 result: copy it to come back later or to share. A table downloads as **"CSV"** or **"Excel"**.
@@ -325,7 +325,7 @@ placing real orders would add time.
 (counted in the CSV download, step 8). Now set *Actionable only* to `yes`: 13 rows, 12 of them on Time Person of the
 Year pairs (`KXTIME-…`) and one on KXFRENCHPRES-27-DLIS. The largest `profit` is KXTIME-26-JAM's, starting at
 2026-11-26 08:29:00: $11.45 on 1,011 contracts, over 2 episodes that lasted 32,835.3 s in all. The 13 profits add up
-to $65.41. Your numbers will differ for other dates.
+to $65.41 (add the `profit` column in the CSV download, step 8). Your numbers will differ for other dates.
 
 **Try it (Q4).** The week: 49 rows, the pair with the most opportunities first: KXOSCARPIC-27-ODY, 1,894
 opportunities, of which 1.4% were still profitable 1 s later. KXTIME-26-JAM: 504 opportunities, 47.8% after 1 s. Over
@@ -532,7 +532,8 @@ news, the markets still open, the number of days): say so in any finding.
 `positive_pct` of 15.6; with `oscars`: 18 rows, the top one KXOSCARACTO-27-ANT at 91.9. To see every family at once,
 set *Family* back to `all`, press **"Open in SQL mode"**, and make a first change: replace the last `SELECT` (from
 `SELECT a.pair_id` to the end) with the lines below. **"Run"**: 9 rows, one per family, whose `n_pairs` add up to 57.
-Your numbers will differ for other dates.
+The top row is `google_yis` at a `positive_pct` of 62.4, and `alaska_statewide` comes last, with an empty
+`positive_pct`. Your numbers will differ for other dates.
 
 ```sql
 SELECT p.family, count(*) AS n_pairs,
@@ -557,9 +558,10 @@ Each of these traps can make a result look stronger or weaker than it is.
   pairs file, even with no recorded time.
 - **Template-read pairs.** Their hedge rests on rules read for another pair of the family. Show a result with *Rule
   status* `read-close` as well as `all`, and say which is which.
-- **Suspect rows and holes.** Questions leave out suspect rows, coverage holes and incomplete days by default, and
-  their shares are of the time that remains. Including suspect rows can add gaps that are data errors. Q9 shows what
-  was left out.
+- **Suspect rows and holes.** Q1 to Q8 leave out incomplete days unless you include them. The questions that read
+  `pair_quotes` (Q1, Q2, Q5, Q6, Q8) also leave out coverage holes and suspect rows (Q6 always, the others unless you
+  include them), and their shares are of the time that remains. Including suspect rows can add gaps that are data
+  errors. Q9 shows what was left out; Q10 has no such filters.
 - **Simulated fills are not real fills.** Q7's fills come from a model of the queue; a real order would change the
   queue it joins. Polymarket fills lean low (its trade history averages each order's price, and its NO-side trades have
   no receive time), and no rebates or liquidity rewards are counted.
