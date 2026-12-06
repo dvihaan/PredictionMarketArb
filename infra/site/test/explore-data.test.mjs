@@ -74,11 +74,26 @@ test("rows: the window is a filter, and by default every row of the range", () =
   assert.match(all, /ts_ms \+ q\.dur_ms > 0\b/);
 });
 
-test("minutePrices takes Q2's switches, and a read refuses 'all' for the pair", () => {
+test("minutePrices takes Q2's suspect switch, and a read refuses 'all' for the pair", () => {
   const sql = readSql("minutePrices", { pair: PAIR, from: "2026-11-24", to: "2026-11-24", include_suspect: "yes" }, world);
   assert.match(sql, /'yes' = 'yes' OR NOT q\.suspect/);
-  assert.match(sql, /'no' = 'yes' OR q\.date NOT IN/);
+  assert.match(readSql("minutePrices", { pair: PAIR, from: "2026-11-24", to: "2026-11-24" }, world), /'no' = 'yes' OR NOT q\.suspect/);
   assert.throws(() => readSql("count", { pair: "all", from: "2026-11-24", to: "2026-11-24" }, world), /'all' is not allowed/);
+});
+
+test("every read over pair_quotes or trades leaves out incomplete days unless include_incomplete is yes", () => {
+  const leftOut = (answer) =>
+    new RegExp(`\\('${answer}' = 'yes' OR [a-z]+\\.date NOT IN \\(SELECT dq\\.date FROM daily_quality dq WHERE NOT dq\\.complete\\)\\)`);
+  const days = { pair: PAIR, from: "2026-11-24", to: "2026-11-25" };
+  for (const name of ["count", "rows", "minutePrices", "trades", "stretches"]) {
+    const param = READS[name].params.find((p) => p.name === "include_incomplete");
+    assert.deepEqual([param?.kind, param?.choices, param?.default, param?.label], ["choice", ["no", "yes"], "no", "Include incomplete days"], name);
+    assert.match(readSql(name, days, world), leftOut("no"), `${name}: left out by default`);
+    assert.match(readSql(name, { ...days, include_incomplete: "no" }, world), leftOut("no"), name);
+    assert.match(readSql(name, { ...days, include_incomplete: "yes" }, world), leftOut("yes"), `${name}: kept with yes`);
+    assert.match(READS[name].meta.data, /\bdaily_quality\b/, name);
+  }
+  assert.ok(!READS.pairInfo.params.some((p) => p.name === "include_incomplete"));
 });
 
 // ---- the address ---------------------------------------------------------------------------------------------------------

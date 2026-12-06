@@ -6,10 +6,13 @@
 // The reads are written as library questions (a `-- QX1. …` title, `-- param` lines, `{{name}}` blanks) and filled by
 // js/library.js `fill`, so their values are checked and quoted exactly as a library question's are:
 //
-//     const sql = readSql("rows", { pair, from, to, start_ms, end_ms }, { dates, pairs, families });
+//     const sql = readSql("rows", { pair, from, to, include_incomplete, start_ms, end_ms }, { dates, pairs, families });
 //
 // They run in the browser only (never on Athena), so DuckDB's own SQL is allowed. Each filters pair_quotes and trades on `date`,
-// so the views read only the days in range. tools/wasm/run_explorer.mjs runs them in DuckDB-WASM for tests/test_explorer_reads.py.
+// so the views read only the days in range. Every read over pair_quotes or trades (count, rows, minutePrices, trades,
+// stretches) leaves out the days Q9 flags incomplete (daily_quality.complete false), as Q2 does, unless its include_incomplete
+// is yes: an incomplete day is out of the whole view unless "Include incomplete days" is on, and `count` counts exactly what
+// `rows` returns over the range. tools/wasm/run_explorer.mjs runs them in DuckDB-WASM for tests/test_explorer_reads.py.
 //
 // The address: "#explorer/<pair>?from=…&to=…" and, only where they are not the defaults, direction, include_suspect and
 // include_incomplete (the questions' own names), layers (the layers on, by name, comma-separated: "layers=opportunities,trades";
@@ -34,6 +37,11 @@ const MIN_MS = 60_000;
 
 const PAIR = "-- param pair: pair | Pair | default:";
 const DAYS = "-- param from: date | From | default: last\n-- param to: date | To | default: last";
+const INCOMPLETE = "-- param include_incomplete: choice(no, yes) | Include incomplete days | default: no";
+/** The filter that leaves out the days flagged incomplete unless include_incomplete is yes, for the table aliased `alias`
+ *  (Q2's own). */
+const completeDays = (alias) =>
+  `({{include_incomplete}} = 'yes' OR ${alias}.date NOT IN (SELECT dq.date FROM daily_quality dq WHERE NOT dq.complete))`;
 
 /** The explorer's six reads, each a Query of js/library.js `parse`. */
 export const READS = {
@@ -50,26 +58,31 @@ FROM (SELECT pr.*, min(pr.date) OVER () AS first_day, max(pr.date) OVER () AS la
 WHERE p.latest = 1`),
 
   count: parse(`-- QX2. The pair's rows in the range
--- row: one row: how many pair_quotes rows the pair has from From to To (holes and suspect rows too)
--- data: pair_quotes
+-- row: one row: how many pair_quotes rows the pair has from From to To (holes and suspect rows too), the rows \`rows\` reads
+--   over the whole range: days flagged incomplete are left out unless included
+-- data: pair_quotes, daily_quality
 ${PAIR}
 ${DAYS}
+${INCOMPLETE}
 SELECT count(*) AS rows
 FROM pair_quotes q
-WHERE q.date BETWEEN {{from}} AND {{to}} AND q.pair_id = {{pair}}`),
+WHERE q.date BETWEEN {{from}} AND {{to}} AND q.pair_id = {{pair}}
+  AND ${completeDays("q")}`),
 
   rows: parse(`-- QX3. The pair's rows in a window
 -- row: one pair_quotes row of the pair that overlaps the window, from Window start up to Window end (epoch ms; by default
---   every row of the range), holes and suspect rows too, in time order
--- data: pair_quotes
+--   every row of the range), holes and suspect rows too, in time order; days flagged incomplete are left out unless included
+-- data: pair_quotes, daily_quality
 ${PAIR}
 ${DAYS}
+${INCOMPLETE}
 -- param start_ms: number(0, 99999999999999) | Window start (ms) | default: 0
 -- param end_ms: number(0, 99999999999999) | Window end (ms) | default: 99999999999999
 SELECT q.ts_ms, q.dur_ms, q.covered, q.suspect, q.k_yes_bid, q.k_no_bid, q.p_yes_bid, q.p_no_bid,
        q.gap_pyes_kno_c, q.gap_pno_kyes_c, q.size_pyes_kno, q.size_pno_kyes, q.k_age_ms, q.p_age_ms
 FROM pair_quotes q
 WHERE q.date BETWEEN {{from}} AND {{to}} AND q.pair_id = {{pair}}
+  AND ${completeDays("q")}
   AND q.ts_ms < {{end_ms}} AND q.ts_ms + q.dur_ms > {{start_ms}}
 ORDER BY q.ts_ms, q.dur_ms`),
 
@@ -80,7 +93,7 @@ ORDER BY q.ts_ms, q.dur_ms`),
 ${PAIR}
 ${DAYS}
 -- param include_suspect: choice(no, yes) | Include suspect rows | default: no
--- param include_incomplete: choice(no, yes) | Include incomplete days | default: no
+${INCOMPLETE}
 WITH
 -- the rows Q2 counts, each with its start in ms of the day (rows never cross midnight)
 r AS (
@@ -88,7 +101,7 @@ r AS (
   FROM pair_quotes q
   WHERE q.date BETWEEN {{from}} AND {{to}} AND q.pair_id = {{pair}} AND q.dur_ms > 0
     AND q.covered AND ({{include_suspect}} = 'yes' OR NOT q.suspect)
-    AND ({{include_incomplete}} = 'yes' OR q.date NOT IN (SELECT dq.date FROM daily_quality dq WHERE NOT dq.complete))),
+    AND ${completeDays("q")}),
 -- each row once for every minute it overlaps: from the minute it starts in to the minute of its last millisecond
 ov AS (SELECT r.*, unnest(range(r.s // 60000, (r.s + r.dur_ms - 1) // 60000 + 1)) AS m FROM r),
 -- a pair's rows do not overlap, so in each minute the row that starts last holds the minute's last recorded instant
@@ -100,27 +113,32 @@ ORDER BY minute_utc`),
 
   trades: parse(`-- QX5. The trades of the pair's two markets
 -- row: one trade of the pair's Kalshi market or Polymarket YES token (pairs.kalshi_ticker and pairs.poly_yes_token, from the
---   pair's row on the trade's day), at the venue's own time
--- data: trades, pairs
+--   pair's row on the trade's day), at the venue's own time; days flagged incomplete are left out unless included
+-- data: trades, pairs, daily_quality
 ${PAIR}
 ${DAYS}
+${INCOMPLETE}
 SELECT t.venue, t.ts_ms, t.yes_price, t.size, t.taker
 FROM trades t
 JOIN pairs p ON p.pair_id = {{pair}} AND p.date = t.date
             AND ((t.venue = 'kalshi' AND t.market = p.kalshi_ticker) OR (t.venue = 'poly' AND t.market = p.poly_yes_token))
 WHERE t.date BETWEEN {{from}} AND {{to}}
+  AND ${completeDays("t")}
 ORDER BY t.ts_ms, t.venue, t.trade_id`),
 
   stretches: parse(`-- QX6. The pair's holes and suspect stretches
 -- row: one stretch of the pair's rows of one kind, hole (covered false) or suspect (covered, suspect true): consecutive rows of
---   the kind are one stretch when each starts where the one before it ends (a row with no length is skipped)
--- data: pair_quotes
+--   the kind are one stretch when each starts where the one before it ends (a row with no length is skipped); days flagged
+--   incomplete are left out unless included
+-- data: pair_quotes, daily_quality
 ${PAIR}
 ${DAYS}
+${INCOMPLETE}
 WITH r AS (
   SELECT CASE WHEN NOT q.covered THEN 'hole' WHEN q.suspect THEN 'suspect' END AS kind, q.ts_ms, q.dur_ms
   FROM pair_quotes q
-  WHERE q.date BETWEEN {{from}} AND {{to}} AND q.pair_id = {{pair}} AND q.dur_ms > 0),
+  WHERE q.date BETWEEN {{from}} AND {{to}} AND q.pair_id = {{pair}} AND q.dur_ms > 0
+    AND ${completeDays("q")}),
 -- a row starts a stretch unless the row before it is of the same kind and ends where it starts
 marked AS (
   SELECT r.*, CASE WHEN lag(r.kind) OVER w = r.kind AND lag(r.ts_ms + r.dur_ms) OVER w = r.ts_ms THEN 0 ELSE 1 END AS starts
