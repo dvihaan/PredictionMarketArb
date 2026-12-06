@@ -1242,8 +1242,8 @@ The guide's first part, at this level of detail; the writer polishes the wording
   page (comments skipped), that every italic filter name is a query's filter label, and that query ids exist and links
   resolve. They also check for secrets in the guide and the README, and the length.
 - **Links:** the README's first line, and a "Researcher guide" link in the page header (both modes) to the guide on
-  GitHub's `main` (9c1170a, underlined in fcddd30). The header link goes live when `main` holds the guide and the page
-  is published (`infra/update.sh site`).
+  GitHub's `main` (9c1170a, underlined in fcddd30). Live since 2026-12-05: `main` merged (6b61a4e) and pushed, the page
+  published with `infra/update.sh site`, and the link checked in both modes (it opens the guide in a new tab).
 - **Examples:** every "try it" is on Nov 24–30. "What we know so far" covers Nov 21–Dec 3, and Nov 16–20 is kept apart
   as before the fee change. They come from 28 runs of the library on the laptop over the published results.
 - **Checks:**
