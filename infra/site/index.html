@@ -7,27 +7,31 @@
 <style>
   :root { color-scheme: light dark; --bg: #f6f7f9; --card: #fff; --fg: #1d2330; --muted: #5d6675; --accent: #2b62d9;
           --line: #d9dde4; --bad: #b42318; --code: #eef1f5; --rail: #f3f5f8; --sel: #dfe8fb; --mark: #ffe9a8; --ok: #2f9e44;
-          --tok-kw: #6b3fe0; --tok-str: #0b7a3e; --tok-num: #a14f00; --tok-type: #1560b7; }
+          --tok-kw: #6b3fe0; --tok-str: #0b7a3e; --tok-num: #a14f00; --tok-type: #1560b7;
+          --kal: #1c7ed6; --poly: #e8590c; --dir1: #7048e8; --dir2: #0ca678; --opp: #2f9e44; --hole: #868e96; --suspect: #e03131; }
   @media (prefers-color-scheme: dark) {
     :root { --bg: #14171c; --card: #1d2129; --fg: #e6e9ef; --muted: #9aa3b2; --accent: #7aa2ff; --line: #2e3440;
             --bad: #ff8a80; --code: #262b35; --rail: #191d24; --sel: #24324f; --mark: #6b5a1e; --ok: #4cc26a;
-            --tok-kw: #b79cff; --tok-str: #7fd99c; --tok-num: #f2b77a; --tok-type: #7db4f0; } }
+            --tok-kw: #b79cff; --tok-str: #7fd99c; --tok-num: #f2b77a; --tok-type: #7db4f0;
+            --kal: #3d8fe0; --poly: #e06a22; --dir1: #8f6ef0; --dir2: #16a07a; --opp: #4cc26a; --hole: #8b95a5; --suspect: #ff6b6b; } }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+         display: flex; flex-direction: column; min-height: 100vh; }
 
   /* The frame: header (title, mode tabs, data range, researcher guide link, sign out) over three columns, the question list or tables panel on
      the left (#rail), the working area (#main) and a side panel that is hidden until a mode uses it (#panel). A mode fills
-     these three; js/app.js empties them when the mode changes. */
+     these three; js/app.js empties them when the mode changes. The body is a column, so the frame takes whatever height the
+     header leaves (a header that wraps on a phone adds no scroll). */
   header { padding: 8px 16px; border-bottom: 1px solid var(--line); background: var(--card); display: flex; gap: 12px;
            align-items: center; flex-wrap: wrap; }
-  header h1 { font-size: 15px; margin: 0; }
+  header h1 { font-size: 15px; line-height: 24px; margin: 0; }   /* whole pixels: a header that wraps stays on whole pixels */
   header .grow { flex: 1; }
   header .guidelink { color: var(--muted); text-decoration: underline; text-underline-offset: 2px; }
   header .guidelink:hover, header .guidelink:focus-visible { color: var(--accent); text-decoration: underline; }
   .tabs { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
   .tabs a { padding: 3px 14px; color: inherit; text-decoration: none; }
   .tabs a[aria-current="page"] { background: var(--accent); color: #fff; font-weight: 600; }
-  #frame { display: grid; grid-template-columns: 220px minmax(0, 1fr) auto; min-height: calc(100vh - 50px); }
+  #frame { flex: 1; display: grid; grid-template-columns: 220px minmax(0, 1fr) auto; }
   #rail { background: var(--rail); border-right: 1px solid var(--line); padding: 8px 0; min-width: 0; }
   #main { padding: 12px 16px; min-width: 0; }
   #panel { width: 340px; background: var(--card); border-left: 1px solid var(--line); padding: 12px 16px; min-width: 0;
@@ -182,6 +186,51 @@
   .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px; margin-bottom: 14px; }
   .cards .qcard { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; min-width: 0; }
 
+  /* Pair explorer (js/explorer.js): the pair list in #rail; the heading, controls, legend, status line and chart in #main; the
+     clicked row in #panel (the .qpanel look of the question details). The chart's colours are the variables above, read by
+     js/charts.js. */
+  .xsearch { display: block; width: calc(100% - 20px); margin: 0 10px 8px; padding: 4px 8px; }
+  #rail button.xfam { display: flex; justify-content: space-between; gap: 8px; width: 100%; padding: 4px 12px; border: 0; border-radius: 0;
+                      background: none; color: var(--muted); font-size: 12.5px; font-weight: 600; text-align: left; }
+  #rail button.xfam:hover, #rail button.xfam:focus-visible { color: var(--fg); }
+  #rail a.xpair { display: block; padding: 2px 12px 2px 19px; border-left: 3px solid transparent; color: inherit; text-decoration: none;
+                  font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #rail a.xpair:hover, #rail a.xpair:focus-visible { background: var(--sel); }
+  #rail a.xpair.on { background: var(--sel); border-left-color: var(--accent); font-weight: 600; }
+  .xnone { margin: 4px 12px; font-size: 12.5px; }
+  @media (max-width: 800px) { .xpairs { max-height: 40vh; overflow: auto; } }
+  .xhead { margin-bottom: 8px; }
+  .xhead .row { gap: 4px 8px; }
+  .xhead .gtitle { margin: 0; overflow-wrap: anywhere; }
+  .xq { font-size: 13px; }
+  .xbadge { padding: 0 8px; border: 1px solid var(--line); border-radius: 10px; font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+  .xbadge.warn { border-color: var(--tok-num); color: var(--tok-num); }
+  .xcontrols .row { gap: 6px 10px; margin: 4px 0; }
+  .xcontrols input[type="date"] { padding: 3px 6px; }
+  .xcontrols .seg button { padding: 3px 10px; font-size: 12.5px; }
+  .xcontrols button.primary { padding: 4px 16px; }
+  .xchk { display: inline-flex; gap: 5px; align-items: center; color: var(--fg); }
+  .xlegend { display: flex; flex-wrap: wrap; gap: 2px 14px; margin: 6px 0 2px; font-size: 12px; color: var(--muted); }
+  .xclock { flex-basis: 100%; }
+  .xsw { display: inline-block; width: 14px; height: 9px; margin-right: 5px; border-radius: 2px; vertical-align: middle; }
+  .xsw.kal { background: var(--kal); opacity: .5; }
+  .xsw.poly { background: var(--poly); opacity: .5; }
+  .xsw.dir1 { height: 3px; background: var(--dir1); }
+  .xsw.dir2 { height: 3px; background: var(--dir2); }
+  .xsw.opp { background: var(--opp); opacity: .3; }
+  .xsw.hole { background: repeating-linear-gradient(-45deg, var(--hole) 0 2px, transparent 2px 5px); }
+  .xsw.suspect { background: repeating-linear-gradient(-45deg, var(--suspect) 0 2px, transparent 2px 5px); }
+  .xchart { width: 100%; height: 500px; }
+  .xchart.stale { opacity: .55; }
+  .xmsg { margin: 14px 0; }
+  .xreadout { min-width: 210px; font-size: 12px; line-height: 1.45; }
+  .xreadout div { display: flex; justify-content: space-between; gap: 14px; }
+  .xkv { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 10px; margin: 8px 0; font-size: 12.5px; }
+  .xkv dt { color: var(--muted); }
+  .xkv dd { margin: 0; overflow-wrap: anywhere; }
+  .qpanel .acts { flex-wrap: wrap; align-items: center; }
+  .qpanel .acts a { color: var(--accent); }
+
   /* assistant (Task 17): the plain-English box above the editor in SQL mode (js/assistant.js): the question, the progress, the answer card */
   .assistant .aask { flex-wrap: nowrap; }
   .assistant .aask input { flex: 1 1 160px; min-width: 0; }
@@ -206,7 +255,7 @@
 <body>
 <header>
   <h1>Prediction Market Research</h1>
-  <nav class="tabs" aria-label="Mode"><a id="tabGuided" href="#guided">Guided</a><a id="tabSql" href="#sql">SQL</a></nav>
+  <nav class="tabs" aria-label="Mode"><a id="tabGuided" href="#guided">Guided</a><a id="tabExplorer" href="#explorer">Pair explorer</a><a id="tabSql" href="#sql">SQL</a></nav>
   <span class="grow"></span>
   <span class="muted" id="manifestInfo">Loading file index…</span>
   <a class="guidelink" href="https://github.com/dvihaan/PredictionMarketArb/blob/main/docs/RESEARCH_GUIDE.md" target="_blank" rel="noopener">Researcher guide</a>

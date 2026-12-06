@@ -22,3 +22,6 @@ export const CODEMIRROR = {
 
 // SheetJS, for the Excel download of a result.
 export const SHEETJS = "0.20.3";
+
+// ECharts, for the charts of the pair explorer and the daily report (js/charts.js), loaded only when one of them opens.
+export const ECHARTS = "6.1.0";

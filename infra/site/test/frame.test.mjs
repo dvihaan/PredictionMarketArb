@@ -18,7 +18,7 @@ test("the page loads js/app.js as a module and has no script of its own", () => 
 
 test("every id app.js looks up is in the frame", () => {
   const ids = new Set([...app.matchAll(/\$\("([A-Za-z]+)"\)/g)].map((m) => m[1]));
-  for (const id of ["rail", "main", "panel", "tabGuided", "tabSql"]) {            // looked up through a list: $(id)
+  for (const id of ["rail", "main", "panel", "tabGuided", "tabExplorer", "tabSql"]) {   // looked up through a list: $(id)
     assert.ok(app.includes(`"${id}"`), `app.js no longer uses #${id}`);
     ids.add(id);
   }
@@ -26,8 +26,10 @@ test("every id app.js looks up is in the frame", () => {
   for (const id of ids) assert.match(html, new RegExp(`\\bid="${id}"`), `index.html has no #${id}`);
 });
 
-test("the tabs are the two modes, the side panel starts hidden, and the dark colours are kept", () => {
-  assert.match(html, /<a id="tabGuided" href="#guided">Guided<\/a><a id="tabSql" href="#sql">SQL<\/a>/);
+test("the tabs are the modes in the order Guided, Pair explorer, SQL; the side panel starts hidden; the dark colours are kept", () => {
+  const tabs = html.match(/<nav class="tabs"[^>]*>(.*?)<\/nav>/)[1];
+  assert.deepEqual([...tabs.matchAll(/<a id="(\w+)" href="([^"]+)">([^<]+)<\/a>/g)].map((m) => m.slice(1)),
+                   [["tabGuided", "#guided", "Guided"], ["tabExplorer", "#explorer", "Pair explorer"], ["tabSql", "#sql", "SQL"]]);
   assert.match(html, /<aside id="panel"[^>]* hidden>/);
   assert.match(html, /prefers-color-scheme: dark/);
   assert.match(html, /--accent: #2b62d9/);
@@ -43,10 +45,36 @@ test("the header, shown in both modes, links to the researcher guide on GitHub i
   assert.doesNotMatch(link[0], /\bon[a-z]+=/i);
 });
 
+test("the frame fills the window below the header, whatever the header's height", () => {
+  const rule = (selector) => {
+    const m = html.match(new RegExp(`(?:^|\\n)\\s*${selector} \\{([^}]*)\\}`));
+    assert.ok(m, `index.html has no rule for ${selector}`);
+    return m[1];
+  };
+  const frame = rule("#frame");
+  assert.doesNotMatch(frame, /calc\(100vh -/);                                          // no guess at the header's height
+  assert.match(frame, /flex: 1;/);
+  const body = rule("body");
+  assert.match(body, /display: flex;/);
+  assert.match(body, /flex-direction: column;/);
+  assert.match(body, /min-height: 100vh;/);
+});
+
 // ---- reading the data index ----------------------------------------------------------------------------------------------
 // app.js starts the page only where there is a document, so it can be imported here for the parts that take `fetch`.
 
-const { loadManifest } = await import("../js/app.js");
+const { loadManifest, MODES, modeOf } = await import("../js/app.js");
+
+test("the modes: Guided, the pair explorer and SQL, each named by its address", () => {
+  assert.deepEqual(Object.keys(MODES), ["guided", "explorer", "sql"]);
+  assert.equal(modeOf("#explorer"), "explorer");
+  assert.equal(modeOf("#explorer/KXTIME-26-ZOH?from=2026-11-28&to=2026-11-28"), "explorer");
+  assert.equal(modeOf("#sql"), "sql");
+  assert.equal(modeOf("#guided/q01_gap_overview"), "guided");
+  assert.equal(modeOf(""), "guided");
+  assert.equal(modeOf("#explorerx"), "guided");
+});
+
 const answer = (status, body) => async () => ({ ok: status >= 200 && status < 300, status, json: async () => { if (body === undefined) throw new SyntaxError("bad json"); return body; } });
 
 test("loadManifest: the index, and an empty one for 404 (the nightly job has not made it yet)", async () => {

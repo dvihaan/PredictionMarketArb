@@ -2,18 +2,20 @@
 // family lists, then show the mode the address names. The only module that touches the page's DOM at start-up; the modes
 // fill the frame's three areas themselves.
 //
-// The address is the page's state: "#guided" (the default), "#guided/<question>?<filters>", "#sql". A change of the address
-// that the page did not make itself (a link, the tabs, Back) shows the mode again from scratch.
+// The address is the page's state: "#guided" (the default), "#guided/<question>?<filters>", "#explorer/<pair>?<filters>" (the
+// pair explorer, js/explorer.js), "#sql". A change of the address that the page did not make itself (a link, the tabs, Back) shows
+// the mode again from scratch.
 //
 // `ctx`, given to every mode:
 //     manifest   the data index ({"generated_ms", "tables"}), see js/data.js
 //     library    {index, queries}: library/index.json and the parsed queries (Map of id to Query), see js/library.js
 //     dates      [first, last] day with results
-//     pairs      every pair id (array), families: every family (array): the latest row of each pair in `pairs`
+//     pairs      every pair id (array), families: every family (array), familyOf: Map of pair id to its family (null for
+//                none): the latest row of each pair in `pairs`
 //     browser    the DuckDB-WASM engine (js/engines.js), started
 //     runner     Runner: take a token before a run and draw the result only if runner.isCurrent(token)
 //     fetch      the page's fetch: it sends the user to the sign-in page on a 401 (pass it to runAthena)
-//     mode       "guided" or "sql", the mode on screen
+//     mode       "guided", "explorer" or "sql", the mode on screen
 //     navigate(hash, {replace})  go to an address; with `replace` only the address changes (no new history entry, the mode is
 //                not shown again): how a mode keeps its filters in the address
 //     sqlState   what SQL mode keeps while the user is in Guided mode ({sql, from, to, forced}); SQL mode makes it
@@ -25,6 +27,7 @@
 import { mountAssistant } from "./assistant.js";
 import { dataDates, dataSummary, viewPlan } from "./data.js";
 import { Browser, Runner } from "./engines.js";
+import { mountExplorer } from "./explorer.js";
 import { mountGuide } from "./guide.js";
 import { mountGuided } from "./guided.js";
 import { loadLibrary } from "./library.js";
@@ -71,28 +74,34 @@ export async function loadManifest(get = authFetch) {
 const LATEST_PAIRS = "SELECT pair_id, family FROM (SELECT pair_id, family, " +
                      "row_number() OVER (PARTITION BY pair_id ORDER BY date DESC) AS latest FROM pairs) WHERE latest = 1 ORDER BY pair_id";
 
-/** {pairs, families}: arrays of every pair id and every family of the `pairs` view (empty without any pairs file). */
+/** {pairs, families, familyOf}: every pair id and every family of the `pairs` view (arrays), and each pair's family (a Map; null
+ *  for none): empty without any pairs file. */
 async function loadPairs(browser, manifest, dates) {
-  if (!("pairs" in viewPlan(manifest, ["pairs"], dates[0], dates[1]))) return { pairs: [], families: [] };
+  if (!("pairs" in viewPlan(manifest, ["pairs"], dates[0], dates[1]))) return { pairs: [], families: [], familyOf: new Map() };
   const { rows } = await browser.runWith(manifest, ["pairs"], dates[0], dates[1], LATEST_PAIRS);
-  const families = new Set(rows.map((r) => r[1]).filter((f) => f !== null && f !== ""));
-  return { pairs: rows.map((r) => r[0]), families: [...families].sort() };
+  const familyOf = new Map(rows.map((r) => [r[0], r[1] === "" ? null : r[1]]));
+  const families = new Set([...familyOf.values()].filter((f) => f !== null));
+  return { pairs: rows.map((r) => r[0]), families: [...families].sort(), familyOf };
 }
 
 // ---- the modes ---------------------------------------------------------------------------------------------------------
 
-// Guided mode is js/guided.js, SQL mode js/sqlmode.js (its tables panel, checks and plain-English box are mounted into its slots).
+// Guided mode is js/guided.js, the pair explorer js/explorer.js, SQL mode js/sqlmode.js (its tables panel, checks and plain-English
+// box are mounted into its slots).
 async function mountSql(root, ctx) {
   const sqlMode = await mountSqlMode(root, ctx);
   await mountGuide(sqlMode, ctx);                                       // the tables panel, starting points and checks (js/guide.js)
   mountAssistant(sqlMode, ctx);                                         // the plain-English box above the editor (js/assistant.js)
   return sqlMode;
 }
-const MODES = { guided: mountGuided, sql: mountSql };
+/** The modes, in the order of the tabs, each mounted as `mount(root, ctx)`. */
+export const MODES = { guided: mountGuided, explorer: mountExplorer, sql: mountSql };
+const MODE_NAMES = { guided: "Guided mode", explorer: "The pair explorer", sql: "SQL mode" };
+const TABS = { guided: "tabGuided", explorer: "tabExplorer", sql: "tabSql" };
 
 /** The mode an address names; Guided when it names none. */
-function modeOf(hash) {
-  const m = /^#(guided|sql)(?:[/?]|$)/.exec(hash);
+export function modeOf(hash) {
+  const m = /^#(guided|explorer|sql)(?:[/?]|$)/.exec(hash);
   return m ? m[1] : "guided";
 }
 
@@ -112,7 +121,7 @@ function start(ctx) {
     const showing = ++shown;
     ctx.mode = modeOf(location.hash);
     ctx.runner.next();                                                  // a run still going belongs to the old view: drop its result
-    for (const [id, mode] of [["tabGuided", "guided"], ["tabSql", "sql"]]) {
+    for (const [mode, id] of Object.entries(TABS)) {
       if (ctx.mode === mode) $(id).setAttribute("aria-current", "page");
       else $(id).removeAttribute("aria-current");
     }
@@ -120,7 +129,7 @@ function start(ctx) {
     $("panel").hidden = true;
     const mode = ctx.mode;
     const failed = (e) => {                                             // a mode that cannot be shown must not leave a blank page
-      if (showing === shown) showMessage(`${mode === "sql" ? "SQL" : "Guided"} mode could not be shown: ${e?.message ?? e}`, true);
+      if (showing === shown) showMessage(`${MODE_NAMES[mode]} could not be shown: ${e?.message ?? e}`, true);
     };
     try {
       Promise.resolve(MODES[mode](root, ctx)).catch(failed);            // a mode may be asynchronous
@@ -169,8 +178,8 @@ async function main() {
   showMessage("Starting DuckDB in your browser…");
   const browser = new Browser();
   await browser.init();
-  const { pairs, families } = await loadPairs(browser, manifest, dates);
-  start({ manifest, library, dates, pairs, families, browser, runner: new Runner(), fetch: authFetch, navigate: null, openInSql: null, sqlState: null, mode: null });
+  const { pairs, families, familyOf } = await loadPairs(browser, manifest, dates);
+  start({ manifest, library, dates, pairs, families, familyOf, browser, runner: new Runner(), fetch: authFetch, navigate: null, openInSql: null, sqlState: null, mode: null });
 }
 
 // Only where there is a page: the tests import this file for `loadManifest`.
