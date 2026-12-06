@@ -23,8 +23,8 @@ themselves: to change the watched pairs, replace that file in S3. A market that 
 The original recorder, the fee-aware edge math, the maker simulation and the first analyzers are Vihaan's, built on his
 hand-matched, rule-checked pairs; `analysis/edge.py` and `analysis/maker.py` are kept unchanged. The AWS system, nightly
 publishing and research page are built around them. How to do research with the data is in the researcher guide
-([`docs/RESEARCH_GUIDE.md`](docs/RESEARCH_GUIDE.md), in progress: TASKS.md 3.L). The first version, a laptop recorder
-writing SQLite, is in [`deprecated/README.md`](deprecated/README.md).
+([`docs/RESEARCH_GUIDE.md`](docs/RESEARCH_GUIDE.md), written and checked against the data and the live page on
+2026-12-04/05). The first version, a laptop recorder writing SQLite, is in [`deprecated/README.md`](deprecated/README.md).
 
 ## How it works
 
@@ -113,8 +113,8 @@ Later commands reuse the `out` helper.
   question and filters, so a link reproduces a result.
 - **SQL mode.** An editor with highlighting and autocomplete. A panel lists the nine tables with plain descriptions, columns
   and rough size per day, and inserts them on click. Start from any library query or from building blocks (a date filter,
-  read-close pairs only, per-minute buckets, share of time). Checks run as you type (a big table without a date filter,
-  DuckDB-only SQL sent to Athena). They warn and never block Run.
+  read-close pairs only, pair names, per-minute buckets, share of time). Checks run as you type (a big table without a
+  date filter, DuckDB-only SQL sent to Athena). They warn and never block Run.
 - **Assistant.** Type a question in English. Claude (Opus 5.5 by default) writes SQL and a short explanation for the engine you
   chose. The page checks that the SQL compiles (a plan, no data read) and asks once more on an error. Nothing runs until you
   press Run, and the SQL goes into the editor only on "Put in the editor". It is available from both modes. Limits: **$50 per
@@ -185,12 +185,13 @@ time, and the web password and the Kalshi key live in SSM.
 **Deploy.** `infra/deploy.sh` creates or updates the stack, then uploads the pages. Look first, then deploy:
 
 ```bash
-PLAN_ONLY=1 ALERT_EMAILS="you@example.com" infra/deploy.sh       # show what would change, then stop
-ALERT_EMAILS="you@example.com" infra/deploy.sh                   # deploy
+PLAN_ONLY=1 ALERT_EMAILS="first@example.com,second@example.com" infra/deploy.sh   # show what would change, then stop
+ALERT_EMAILS="first@example.com,second@example.com" infra/deploy.sh               # deploy
 ```
 
-`ALERT_EMAILS` is one or two comma-separated addresses; each must click the confirmation link AWS sends. A first deploy also
-needs `DEPLOY_BUCKET=<an existing bucket in us-east-2>` to stage the template (it is over CloudFormation's inline limit) and
+`ALERT_EMAILS` is one or two comma-separated addresses; each must click the confirmation link AWS sends. On an existing
+stack, pass every address it already has: one left out is unsubscribed. A first deploy also needs
+`DEPLOY_BUCKET=<an existing bucket in us-east-2>` to stage the template (it is over CloudFormation's inline limit) and
 takes about 10 minutes; the recorder's first boot then installs its software. The script:
 
 - Creates the web password in SSM if missing (only its SHA-256 goes to CloudFormation).
@@ -260,7 +261,9 @@ The budget emails at 80% of its amount spent and at a forecast of 100%.
 
 ## Cost
 
-Rough monthly figures and where each comes from. None is a bill: the Cost Explorer check is still open (TASKS.md 6.5).
+Rough monthly figures and where each comes from; none is a bill. Cost Explorer filtered on the `Project` tag (TASKS.md 6.5,
+2026-12-05) shows the project's EC2, VPC, S3, Athena and Bedrock costs by day: tagged costs without the assistant were
+$0.42–0.44 on Dec 1, 3 and 4 and $0.86 on Dec 2. Untagged items such as CloudWatch don't appear under the tag.
 
 | What | About | Source |
 |---|---|---|
@@ -273,8 +276,8 @@ Rough monthly figures and where each comes from. None is a bill: the Cost Explor
 
 Without the assistant that is about $15.50 a month (the first two rows) plus storage growth. The **AWS Budget** is $70 a month
 (the stack's `BudgetAmount` default, `BUDGET_AMOUNT`) on costs tagged `Project=prediction-market-arb`: the recorder, the jobs
-and up to the assistant's cap. The assistant's calls carry that tag through tagged Bedrock inference profiles; whether Cost
-Explorer shows them under it is a follow-up (TASKS.md 3.K).
+and up to the assistant's cap. The assistant's calls carry that tag through tagged Bedrock inference profiles, and Cost
+Explorer shows them under it: "Claude Opus 5.5 (Amazon Bedrock Edition)" was $2.34 on Dec 4, the day of the live checks.
 
 ## Tests
 
@@ -298,8 +301,10 @@ Before you delete:
 
 1. Write down the bucket name, because the stack's outputs go with the stack: `out DataBucketName`.
 2. Stop the recorder cleanly, so its open raw files are closed and uploaded: `infra/ops.sh stop`.
-3. Check that `infra/ops.sh jobs` shows no running job machine. They sit in the stack's network, so one still running will
-   likely block the delete.
+3. Turn the job machines' schedules off, so none starts during the delete (pass the stack's current addresses, as for any
+   update): `SCHEDULES_STATE=DISABLED ALERT_EMAILS="first@example.com,second@example.com" infra/deploy.sh`. Then check that
+   `infra/ops.sh jobs` shows no running job machine: they sit in the stack's network, so one still running will likely
+   block the delete.
 
 ```bash
 aws cloudformation delete-stack --region us-east-2 --stack-name prediction-market-arb
@@ -328,6 +333,6 @@ remove it (use the name you wrote down).
 | [`docs/RESEARCH_QUESTIONS.md`](docs/RESEARCH_QUESTIONS.md) | The hypothesis and the ten research questions the library answers |
 | [`docs/TAKER_REVIEW.md`](docs/TAKER_REVIEW.md) | A review of the taker analysis's assumptions and which changes were adopted |
 | [`docs/KALSHI_API_KEY.md`](docs/KALSHI_API_KEY.md) | Creating the read-only Kalshi key and storing it |
-| [`docs/RESEARCH_GUIDE.md`](docs/RESEARCH_GUIDE.md) | The researcher guide: the data, the questions and how to use the page (in progress, TASKS.md 3.L) |
+| [`docs/RESEARCH_GUIDE.md`](docs/RESEARCH_GUIDE.md) | The researcher guide: the data, the questions and how to use the page (written and checked 2026-12-04/05) |
 | [`docs/superpowers/plans/`](docs/superpowers/plans/) | The implementation plan written for each stage |
 | [`deprecated/README.md`](deprecated/README.md) | The original laptop recorder and what replaced each file |

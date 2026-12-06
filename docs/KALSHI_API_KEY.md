@@ -118,16 +118,17 @@ an authorization error, check this notice first.
 **Running locally:** leave the private key at `~/.kalshi/kalshi_private.pem`
 (`C:\Users\<you>\.kalshi\kalshi_private.pem` on Windows) and give the recorder the Key ID.
 Run it with both: `python -m recorder.main --kalshi-key-file ~/.kalshi/kalshi_private.pem --kalshi-key-id <key id>`
-(without `--kalshi-key-file` it reads both values from SSM, as on AWS; `--region` picks the region).
+(without `--kalshi-key-file` it reads both values from SSM, as on AWS; `--region` picks the region, by default
+`$AWS_REGION` or else us-east-1, while the project keeps its keys in us-east-2).
 
 **On AWS:** store both values as encrypted SecureString parameters in SSM Parameter Store, which is free.
 Run this from the folder containing the key, with AWS CLI credentials for the project account:
 
 ```bash
-aws ssm put-parameter --name /prediction-market-arb/kalshi/key-id \
+aws ssm put-parameter --region us-east-2 --name /prediction-market-arb/kalshi/key-id \
   --type SecureString --value "<KEY-ID-UUID>" --overwrite
 
-aws ssm put-parameter --name /prediction-market-arb/kalshi/private-key \
+aws ssm put-parameter --region us-east-2 --name /prediction-market-arb/kalshi/private-key \
   --type SecureString --value file://kalshi_private.pem --overwrite
 ```
 

@@ -50,7 +50,7 @@ contracts are not quite the same bet.
 - every trade, because a maker's bid fills only when someone trades into it;
 - when the recorder was blind (disconnects, restarts, repairs), because otherwise a hole in the data looks like a gap;
 - 57 pairs matched by hand, each one Kalshi market and one Polymarket market, with their rules read on both venues
-  (for some, only on a sibling market): rule differences decide which pairs we trust;
+  (for 26, only on one pair of their family): rule differences decide which pairs we trust;
 - each day's fees, expected resolution dates and the 3-month T-bill yield, because capital tied up until resolution
   has a cost.
 
@@ -76,8 +76,8 @@ topics: a result carried by one pair is a story about that pair, not about the m
 measurement, not a verdict: the conclusions are yours to draw, after weeks of data.
 
 **Limits.** This is research only: Polymarket's international venue, the one recorded, is not tradable from the US. The
-fills are simulated, not real orders. Some pairs' rules were read only on a sibling market. The data has holes, and
-they are marked rather than guessed.
+fills are simulated, not real orders. For 26 of the 57 pairs, the rules were read on one pair of their family and
+assumed for the rest. The data has holes, and they are marked rather than guessed.
 
 **What comes next.** More weeks of data; the starter projects of [step 10](#step-10-starter-projects); charts of a
 pair over time; finding new pairs automatically. The last two are planned stages of the project.
@@ -116,13 +116,15 @@ defined where it first appears. A question is named as the list shows it: Q1 Gap
   to equivalent. `template-read`: they were read on one pair of the family and assumed alike for the rest, so the hedge
   may not hold. Neither mark clears a pair for trading.
 - **Suspect rows.** A book row whose best level may be wrong: on Kalshi after a missed message, on Polymarket between
-  a check that matched and one that found a mismatch. Questions leave them out unless you set *Include suspect rows*
-  to `yes`.
+  a check that matched and one that found a mismatch. Q1, Q2, Q5 and Q8 leave them out unless you set *Include suspect
+  rows* to `yes`; Q6 always does. Q3, Q4 and Q7 are built from the books as recorded and keep them: `episodes` marks a
+  walk that used a suspect level `uncertain` (or `uncertain_any`), `maker_fills_live` marks such a fill `uncertain`
+  (Q7a shows it), and Q7c's fills carry no mark.
 - **Coverage holes and incomplete days.** Time when the recorder was not covering a market is left out, never counted
   as "no gap". A day whose results were built from incomplete inputs is **incomplete**; Q1 to Q8 leave such days out
   unless you set *Include incomplete days* to `yes`, Q9 shows them, and Q10 (the list of pairs) has no such filter.
 - **The data range.** Results start on 2026-11-16; the **"Data from"** line shows the range you can query.
-- **Fees.** Every analysis uses each day's published taker fee rates. Polymarket changed most of its rates from
+- **Fees.** Every analysis uses each day's published taker fee rates. Polymarket changed all of its rates from
   2026-11-21 (29 pairs 0.05 → 0.01, 3 pairs 0.04 → 0.01, 25 pairs 0.04 → 0.05), so days before and after are not
   directly comparable. The days from 2026-11-21 on were rebuilt with the new rates on 2026-12-02.
 
@@ -305,7 +307,8 @@ claim 2, they can be traded (Q3's card says both claims).
 
 **Reading an opportunity (Q3).** An **episode** is one run of time in which buying both sides, walking the full books,
 locked in a profit after fees. An **opportunity** groups the episodes of one pair and direction that only a short
-recorder gap or midnight split apart; one row is one opportunity. Its numbers are those of its start, what a trader
+recorder gap or midnight split apart, or that started in the same second (most merges are such flickers); one row is
+one opportunity. Its numbers are those of its start, what a trader
 acting then would get: `profit` and `size` within the *Capital budget* (default `1k`: at most $1,000 spent),
 `capital_kalshi` and `capital_poly` (the money needed on each venue to take the full books), `duration_s`, `episodes`,
 `peak_profit` (the best moment, which a trader at the start would not get) and `end_reason`. `actionable` is step 6's
@@ -376,10 +379,10 @@ realistic delays and price moves? **Tests:** claim 2, by its second route.
 its price, and fills only when trades reach it. Two settings change the answer, and each combination is a separate
 run with its own fills:
 
-- *Cancel model.* When the size shown at our price drops without a trade, someone cancelled. `pessimistic`, the
+- *Cancel model*: when the size shown at our price drops without a trade, someone cancelled. `pessimistic`, the
   default and the cautious choice, assumes every such cancel was behind us, so we move up the queue only when the
   shown size falls below our place; `pro-rata` shares the cancels between the orders ahead of us and behind us.
-- *Latency (ms).* Our round trip for everything: `250`, `1000` (the default) or `5000`. A fill counts only on trades
+- *Latency (ms)*: our round trip for everything, `250`, `1000` (the default) or `5000`. A fill counts only on trades
   received at least that long after we decided, and the hedge buys the other book as it stood that long after the
   fill.
 
@@ -559,9 +562,10 @@ Each of these traps can make a result look stronger or weaker than it is.
 - **Template-read pairs.** Their hedge rests on rules read for another pair of the family. Show a result with *Rule
   status* `read-close` as well as `all`, and say which is which.
 - **Suspect rows and holes.** Q1 to Q8 leave out incomplete days unless you include them. The questions that read
-  `pair_quotes` (Q1, Q2, Q5, Q6, Q8) also leave out coverage holes and suspect rows (Q6 always, the others unless you
-  include them), and their shares are of the time that remains. Including suspect rows can add gaps that are data
-  errors. Q9 shows what was left out; Q10 has no such filters.
+  `pair_quotes` (Q1, Q2, Q5, Q6, Q8) also leave out coverage holes, always, and suspect rows (Q6 always; Q1, Q2, Q5 and
+  Q8 unless you include them); their shares are of the time that remains, and including suspect rows can add gaps that
+  are data errors. Q3, Q4 and Q7 keep suspect data, marked `uncertain` in their tables (section 2). Q9 shows what was
+  left out; Q10 has no such filters.
 - **Simulated fills are not real fills.** Q7's fills come from a model of the queue; a real order would change the
   queue it joins. Polymarket fills lean low (its trade history averages each order's price, and its NO-side trades have
   no receive time), and no rebates or liquidity rewards are counted.
@@ -644,7 +648,7 @@ this repository is public. Send:
   moved against us.
 - **Move, follow** (Q6): a change of a venue's YES midpoint of at least the minimum; the other venue's first move the
   same way after it.
-- **Opportunity:** episodes of one pair and direction split only by a short recorder gap or midnight; a row of Q3.
+- **Opportunity** (Q3): episodes of one pair and direction split only by a short gap or midnight, or same-second starts.
 - **Pair:** one Kalshi market matched by hand to one Polymarket market.
 - **Read-close, template-read:** rules read on the pair (or a same-event sibling) and judged close; rules read on one
   pair of the family and assumed alike.
@@ -652,7 +656,7 @@ this repository is public. Send:
 - **Return per year:** profit over capital, scaled to a year until the expected resolution date.
 - **Spread** (Q8): the best YES offer minus the best YES bid on one venue, in cents.
 - **Stale quote** (Q5): a best price older than the chosen number of seconds while the other venue's is fresh.
-- **Suspect row:** a book row whose best level may be wrong; left out unless included.
+- **Suspect row:** a book row whose best level may be wrong; out of Q1, Q2, Q5, Q6, Q8 by default, kept in Q3, Q4, Q7.
 - **T-bill:** the 3-month US Treasury bill yield, the hurdle a return must beat; `excess_pct` is the return above it.
 - **Tradable** (Q1): a positive gap whose size can be bought: profitable after Kalshi's rounded fee, at least
   Polymarket's minimum order.
