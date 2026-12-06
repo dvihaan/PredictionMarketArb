@@ -29,31 +29,34 @@ questions without running a script.
 - **The 57 pairs and your rule checks are kept** in `watchlist.json`: 31 `read-close` and 26 `template-read`. Your
   rule status now decides what counts. Only `read-close` pairs can be "actionable" (section 3), and the maker results
   lead with `read-close` pairs. When your fee rates were checked against the venues' own market records, all 114
-  matched.
+  matched at the time of the check.
 - **Your analyzers were reproduced exactly.** On your SQLite recording, the new taker code gives 157 of 157 episodes,
   identical in all 17 original columns and in the same order. Your maker simulation, run by the new code, gives 39 of
   39 fills, row for row. Both are permanent tests: `tests/test_episodes.py` and `tests/test_maker_baseline.py`. Your
   recording itself was copied into the new tables and reconciled row for row, so those hours are not lost.
-- **Your original scripts live in `deprecated/`** and still run: the two tests above run your `analyze_stream.py` and
-  `analyze_maker.py` as the reference the new code must match. Each file's header names what replaced it, and
-  [`deprecated/README.md`](../deprecated/README.md) lists them all.
-- **Your maker simulation runs unchanged as a baseline**, every night, on the new data. On the research page it is
-  Q7c, "Baseline models", with your `queue` and `through` fill models. One artifact to know: on the live feed, "hedge
+- **Your original scripts live in `deprecated/`, for reading.** Two of them, `analyze_stream.py` and
+  `analyze_maker.py`, are still run by the tests above as the reference the new code must match. Each file's header
+  names what replaced it, and [`deprecated/README.md`](../deprecated/README.md) lists them all.
+- **Your maker simulation runs unchanged as a baseline**, every night, on the new data. On the research page (the
+  password-protected site for querying the results, section 3) it is question Q7c, "Baseline models", with your
+  `queue` and `through` fill models. One artifact to know: on the live feed, "hedge
   at the next book recorded" happens milliseconds after a fill, not about 5 s later as with polling, so the baseline
   hedges faster than a real trader could. The new maker model uses an explicit hedge delay instead.
 
 ## 3. What changed and why
 
+The notes below the table explain its terms.
+
 | | Before | Now | Why |
 |---|---|---|---|
 | Recording | `record.py` polled REST every 5 s on your laptop; sleep and Windows Update left 51.5 h of gaps in a 61.7 h span | WebSocket feeds from both venues, on a small AWS machine that runs nothing else (`recorder/`) | A 5 s poll misses the changes in between, and a server doesn't sleep |
 | Storage | SQLite | Raw files in S3, turned each night into clean Parquet tables | Everything can be reprocessed; storage is cheap; SQL works from a browser, a laptop or Athena |
-| Trades | A poll that re-read the last 60 s | For Polymarket, a poll that re-reads the last 60 min, plus a nightly re-fetch of the previous day | Polymarket publishes trades minutes late, so the live poll missed about two thirds of them |
-| Processing | Scripts you ran by hand | Job machines, nightly and every 3 hours, that build and publish the results, then delete themselves | Results are ready each morning, and processing can never cause a gap in the recording |
-| Taker analysis | Episodes at their peak, fees from the pairs file | Seven additions: daily published fees, T-bill hurdle, carry, capital per venue, "actionable", reaction-time delays, rule status | To test whether a real trader could capture a gap, and whether it is worth the money it ties up |
+| Trades | A poll that re-read the last 60 s | For Polymarket, a poll that re-reads the last 60 min, plus a nightly re-fetch of the previous day | Polymarket publishes trades minutes late: with your 60 s look-back, the new recorder's poll missed about two thirds of them |
+| Processing | Scripts you ran by hand | Job machines that delete themselves when done: nightly, building and publishing the results; every 3 hours, rebuilding today's clean tables only | Results are ready each morning, and processing can never cause a gap in the recording |
+| Taker analysis | Episodes at their peak, fees from the pairs file (`watchlist.json`) | Seven additions: daily published fees, T-bill hurdle, carry, capital per venue, "actionable", reaction-time delays, rule status | To test whether a real trader could capture a gap, and whether it is worth the money it ties up |
 | Maker analysis | Your `QuoteSim` | Your `QuoteSim` as a baseline, plus a new model: queue position, cancel models, hedge latency, markouts, caps; no rebates or rewards | The polling-era workarounds don't fit a live feed; the new model times fills and hedges explicitly |
 | Getting answers | Running the analyzers, reading CSVs | The research page: Guided mode, SQL mode and a plain-English assistant | Anyone with the password can ask, with no AWS access and no scripts |
-| Status email | `digest.py`'s daily digest, sent via AgentMail | CloudWatch alarms by email | The digest read the laptop's SQLite file, which is no longer written; alarms email when something breaks |
+| Status email | `digest.py`'s daily digest, sent via AgentMail | Alarms by email from CloudWatch, Amazon's monitoring service | The digest read the laptop's SQLite file, which is no longer written; alarms email when something breaks |
 
 **Recording.** A WebSocket is a connection the venue keeps open and pushes every change down, so the recorder sees
 each book change within milliseconds instead of one view every 5 s. Kalshi's feed needs an API key, even for public
@@ -63,9 +66,10 @@ and it checks each book against REST every 30 s (section 4). It runs on a t4g.mi
 Kalshi's servers.
 
 **Storage.** S3 is Amazon's file storage. The recorder uploads every message, with its receive time, in 5-minute
-files that are kept forever. Each night a job turns them into Parquet, a compressed column format that DuckDB and
-Athena (Amazon's SQL service over files in S3) read directly. The clean tables are `books` (one row per book change,
-in your format), `trades` and `coverage` (when the recorder was blind). Your 86 MB SQLite file became 5.5 MB of Parquet.
+files that are kept forever. Each night a job turns them into Parquet, a compressed column format that DuckDB (a SQL
+engine that runs inside a program or a web browser) and Athena (Amazon's SQL service over files in S3) read
+directly. The clean tables are `books` (one row per book change, in your format), `trades` and `coverage` (when the
+recorder was blind). Your 86 MB SQLite file became 5.5 MB of Parquet.
 
 **Processing.** The nightly job starts at 00:30 UTC. It re-fetches yesterday's Polymarket trades, builds the clean
 tables, and saves a daily snapshot of the pairs, the market rules, the fees and the 3-month T-bill yield. Then it runs
@@ -97,7 +101,8 @@ Summaries count **opportunities**: episodes of one pair and direction that only 
 apart, or that started in the same second, count as one.
 
 **Maker analysis.** The new model (`analysis/maker_live.py`; Q7a and Q7b on the page) keeps your quoting policy: join
-the best bid when the hedged edge clears the hurdle. It changes how fills and hedges happen:
+the best bid when the hedged edge clears your annualized minimum (`--min-ann`, by default 10% a year on the capital
+until resolution, not the T-bill). It changes how fills and hedges happen:
 
 - *Queue position:* a new order joins the back of the queue at its price, and trades at that price use up the queue
   ahead of it first.
@@ -117,10 +122,11 @@ the best bid when the hedged edge clears the hurdle. It changes how fills and he
 filters and read a table; the SQL it runs is shown beside the filters. In SQL mode you write your own SQL, with a panel
 of tables and checks as you type. The assistant takes a question in plain English and writes SQL and an explanation.
 It is Claude, on Amazon Bedrock, capped at $50 a month for everyone together, and nothing runs until you press Run.
-Queries run in your browser (DuckDB) or on Athena.
+Queries run in your browser (DuckDB) or on Athena. The [researcher guide](RESEARCH_GUIDE.md) ("the guide" below)
+explains how to do the research with the page.
 
-**Alarms.** Nine CloudWatch alarms watch the recorder, both feeds, the uploads and the nightly jobs. They email Binoy
-and you.
+**Alarms.** Nine CloudWatch alarms watch the recorder, both feeds, the uploads and the nightly jobs. They email the
+two addresses Binoy set at deploy time; ask him to make sure one of them is yours.
 
 ## 4. What we learned on the way
 
@@ -129,29 +135,33 @@ and you.
   and a fresh snapshot both left out the change behind it for over 25 s, and nothing ever reversed it. Polymarket's
   feed has no sequence numbers (Kalshi's has), so a wrong book can't be seen from the feed itself. That is why the
   recorder checks every Polymarket book against REST every 30 s. On a mismatch it applies the REST book and marks the
-  time since the last matching check as **suspect**, level by level. An episode or fill is marked `uncertain` only if it used a
-  suspect level, and those are rarely at the best price.
+  time since the last matching check as **suspect**, level by level. An episode or fill is marked `uncertain` only if
+  it used a suspect level, and those are rarely at the best price.
 - **Polymarket's trades arrive late.** Its trade history publishes trades minutes after they happen, seemingly in
   batches about every 5 minutes; in one probe only 22% appeared within 60 s. You expected some lateness, which is why
-  your poll re-read the last minute. Polymarket is later than that, so about two thirds of its trades were never
-  fetched. Kalshi's were complete. The fix is the longer look-back and the nightly re-fetch (section 3). One limit
-  remains: Polymarket's history gives one price per taker order (its average), and its NO-side trades carry no receive
-  time, so simulated fills with the bid resting on Polymarket lean low.
+  your poll re-read the last minute. Polymarket is later than that: the new recorder's poll, still using your 60 s
+  look-back, missed about two thirds of Polymarket's trades. Your laptop recording probably lost a similar share, but
+  no one measured it. Kalshi's trades were complete. The fix is the longer look-back and the nightly re-fetch
+  (section 3). One limit remains: Polymarket's history gives one price per taker order (its average), and its NO-side
+  trades carry no receive time, so simulated fills with the bid resting on Polymarket lean low.
 - **Polymarket changed its taker fee rates on every pair on 2026-11-21:** 29 pairs from 0.05 to 0.01, 3 from 0.04 to
-  0.01, and 25 from 0.04 to 0.05. For a 50¢ contract that moves the fee by 0.25¢ to 1¢, against typical gaps of about
-  1¢. The analyses took fees from the pairs file, so the change went unnoticed until the fee check was run on the
-  daily snapshots. They now use each day's published rates, and the nightly log says how many differ from the pairs
-  file. Days before and after the change are not directly comparable.
-- **The results so far**, at the current fee rates and with each question's default filters (the exact figures and
-  their dates are in the guide's [section 5](RESEARCH_GUIDE.md#5-what-we-know-so-far-and-sharing-a-finding)):
-  - 54 of the 57 pairs had some time with a positive gap after fees; for the median pair it was 12% of its counted
-    time.
+  0.01, and 25 from 0.04 to 0.05. At a 50¢ price (the fee is rate × p × (1 − p)) that cuts the fee by 0.75¢ to 1¢ on
+  32 pairs and raises it by 0.25¢ on 25, against typical gaps of about 1¢. The analyses took fees from the pairs
+  file, so the change went unnoticed until the fee check was run on the daily snapshots. They now use each day's
+  published rates, and the nightly log says how many differ from the pairs file. Days before and after the change are
+  not directly comparable.
+- **The results so far**, since the fee change, with the questions' other filters at their defaults (the exact
+  figures and their dates are in the guide's
+  [section 5](RESEARCH_GUIDE.md#5-what-we-know-so-far-and-sharing-a-finding)):
+  - 54 of the 55 pairs with counted time had some time with a positive gap after fees; for the median pair it was 12%
+    of its counted time.
   - In about 4% of the time with a positive gap, one venue's price was more than a minute old while the other's was
     fresh (Q5's measure of stale quotes).
   - Under half of the opportunities (44%) were still profitable 1 s after they appeared, and fewer than 1 in 100 was
     actionable.
-  - The maker model made money with its bids resting on Kalshi and lost a little with them resting on Polymarket.
-    One pair, KXTIME-26-ZOH, made about a quarter of the total.
+  - In the simulation, across all pairs (template-read included) at the page's default settings, the maker model
+    made money with its bids resting on Kalshi and lost a little with them resting on Polymarket. One pair,
+    KXTIME-26-ZOH with bids resting on Kalshi, made a little over a quarter of the total.
 
   These are early measurements, not a verdict. Whether claim 1 (gaps exist) and claim 2 (they can be traded) hold is
   for you to decide, with more data and the checks in the guide's
@@ -163,14 +173,18 @@ and you.
   `deprecated/record.py` is kept for reading only.
 
 > **Remove your scheduled task.** `predictionmarketarb-daily-update` runs `python digest.py`. `digest.py` is in
-> `deprecated/` now, so once you pull, the task fails every time it runs. Remove it; the alarm emails replace it.
+> `deprecated/` now, so once you pull, the task fails every time it runs. Remove it; the alarm emails replace it
+> (section 3: ask Binoy to make sure they reach you).
 
 - **Getting in.** Binoy gives you the page's address and password; they are not written in this public repository.
   How to do research with the page is in the [researcher guide](RESEARCH_GUIDE.md): start with its
   [section 2](RESEARCH_GUIDE.md#2-before-you-start), then follow [the route](RESEARCH_GUIDE.md#3-the-route).
-- **Querying from your laptop.** The same tables come to your laptop as DuckDB views, with a local cache. Set
-  `PMA_URL` and `PMA_PASSWORD` to the page's address and password, then follow the README's
-  [Querying from a laptop](../README.md#querying-from-a-laptop).
+- **Querying from your laptop.** The same tables come to your laptop as DuckDB views, with a local cache; the README's
+  [Querying from a laptop](../README.md#querying-from-a-laptop) shows how. Skip its `out` and `aws` lines, which need
+  AWS access, and set `PMA_URL` and `PMA_PASSWORD` yourself to the address and password Binoy gives you. Its commands
+  are for macOS and Linux. On Windows, set the variables in PowerShell with `$env:PMA_URL = "<address>"` (or
+  `set PMA_URL=<address>` in Command Prompt), and use `.venv\Scripts\python` where it says `.venv/bin/python`. These
+  Windows forms are untested.
 - **The folders.** `recorder/` is the live recorder and the processing code. `analysis/` holds your `edge.py` and
   `maker.py` and the ported analyses (`python -m analysis.run` rebuilds them on a laptop). `jobs/` is what the job
   machines run. `research/` holds the query library, one `.sql` file per question. `infra/` holds the AWS stack, the
@@ -184,7 +198,8 @@ and you.
   .venv/bin/python -m unittest discover -s tests
   ```
 
-  On Windows the interpreter is `.venv\Scripts\python`. Your tests are in `tests/` with the rest.
+  On Windows use `.venv\Scripts\python` (and `.venv\Scripts\pip` in the setup) instead; none of these commands has
+  been tested on Windows. Your tests are in `tests/` with the rest.
 - **Branches.** Finished stages are merged into `main`; the redesign work happens on `arch-redesign`.
 
 ## 6. What's waiting on you
@@ -212,9 +227,11 @@ and you.
   is to stop tracking `data/`; purging it from git's history is a destructive rewrite, for you and Binoy to decide. The
   two reproduction tests read that file and skip without it, so keep a copy where they can find it.
 - **The Kalshi API key is Binoy's for now** and can move to your account, as the key guide's
-  [rotation section](KALSHI_API_KEY.md#rotating-or-revoking-a-key) describes. You create your own read-only key with
-  its Steps 1 and 2 (on your laptop, which also tests the Windows steps). Storing it on AWS (Step 3) needs AWS access,
-  so plan that step with Binoy; then his key is deleted.
+  [rotation section](KALSHI_API_KEY.md#rotating-or-revoking-a-key) describes. You need a verified Kalshi account first
+  (18 or older, with identity verification). Then you create your own read-only key with its Steps 1 and 2 (on your
+  laptop, which also tests the Windows steps). Storing it on AWS (Step 3) needs AWS access, which you don't have, and
+  the key guide says never to share a private key with another person. So work out with Binoy how to store it
+  without sending him the private key; then his key is deleted.
 
 ## 7. Where to read more
 
