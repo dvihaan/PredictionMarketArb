@@ -2,8 +2,9 @@
 -- asks: For each day and venue in the chosen dates: how many hours was the feed up, how many disconnects and recorder
 --   restarts were there, what share of book changes (and of best levels) was marked suspect, how many book repairs,
 --   how many trades, what share of them has no receive time, and are the day's results complete (and if not, why)?
--- why: Decides which days and pairs to trust before drawing conclusions. This is the one query that shows the days
---   flagged incomplete, which every other query leaves out unless asked.
+-- why: Decides which days and pairs to trust before drawing conclusions. This is the one query that always shows the
+--   days flagged incomplete: the other questions leave them out unless their "Include incomplete days" filter is yes,
+--   and Q10 has no such filter.
 -- row: one day and venue
 -- data: daily_quality, coverage
 -- caveats: Hours with the feed up are 24 minus the minutes from each disconnect or recorder stop to the next reconnect

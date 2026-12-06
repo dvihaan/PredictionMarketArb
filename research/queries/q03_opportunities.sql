@@ -1,8 +1,8 @@
 -- Q3. Taker opportunities
--- asks: Which opportunities were there in the chosen dates: when each began, how long it lasted, how many episodes and
---   days it spanned, the profit and size available at its start (walking the full books, or within a $1k, $10k or $50k
---   budget), the capital needed on each venue, the return per year with interest against the T-bill, and whether it
---   was actionable?
+-- asks: Which opportunities were there in the chosen dates: when each began and ended, how long it lasted, how many
+--   episodes and days it spanned, the profit and size available at its start (walking the full books, or within a
+--   $1k, $10k or $50k budget), the capital needed on each venue, the return per year with interest against the
+--   T-bill, and whether it was actionable?
 -- why: What a trader could actually have bought, not just the top price.
 -- row: one opportunity (one pair and direction)
 -- data: episodes, pairs, daily_quality
@@ -16,7 +16,9 @@
 --   acting then would get. Profit and size are at the chosen budget; the capital and returns are for the full books
 --   whatever the budget. Duration and the counts are over all its episodes (the time between them is not counted), the
 --   peak profit is the largest of any, and the end reason is that of the episode that ended last (the latest start,
---   the longest of equal starts). Actionable means any episode of its first piece, its true start, was (read-close
+--   the longest of equal starts). The end is when that episode ended, its start plus its duration rounded up to the
+--   second (midnight is the next day's 00:00:00); the duration does not count the time between episodes, so the end
+--   minus the start can be longer. Actionable means any episode of its first piece, its true start, was (read-close
 --   rules, at least $1 at a $1k budget, a total return above the T-bill, still profitable 1 s later); it is empty when
 --   none could be assessed. The dates and the other filters apply to the day the opportunity starts: one that starts
 --   in the range keeps all its episodes, also those after the last date; one that began before the range is not shown,
@@ -69,9 +71,12 @@ chain AS (
 -- start, then the longest (episodes of a pair and direction do not overlap), then the reverse of the other keys. There
 -- is no start time finer than a second, so episodes can tie on all those keys: the columns read from the chosen
 -- episode are appended to its order (the larger first, an empty one last, the end reason alphabetical) so that tied
--- episodes give the same answer in every engine
+-- episodes give the same answer in every engine. end_s is the second of its day at which an episode ended: the second
+-- of its start plus its duration, rounded up (an episode never crosses midnight, so at most 86400)
 oe AS (
   SELECT e.*, c.opp_no, c.part_start,
+         CAST(ceil(CAST(substr(e.start_utc, 12, 2) AS INTEGER) * 3600 + CAST(substr(e.start_utc, 15, 2) AS INTEGER) * 60
+                   + CAST(substr(e.start_utc, 18, 2) AS INTEGER) + e.duration_s) AS INTEGER) AS end_s,
          min(c.part_start) OVER (PARTITION BY e.pair_id, e.basket, c.opp_no) AS opp_start,
          row_number() OVER (PARTITION BY e.pair_id, e.basket, c.opp_no
                             ORDER BY e.start_utc ASC NULLS LAST, e.start_profit DESC NULLS LAST,
@@ -90,17 +95,21 @@ oe AS (
   FROM episodes e
   JOIN chain c ON c.date = e.date AND c.pair_id = e.pair_id AND c.basket = e.basket
               AND c.opportunity_id = e.opportunity_id),
--- the totals over the episodes of each opportunity. Actionable is judged on the first part only, the opportunity's
--- true start (an empty answer is ignored). The durations are summed as exact decimals: a sum of doubles depends on
--- the order the engine adds in, which differs between engines and can flip a rounded digit
+-- the totals over the episodes of each opportunity. The end is that of the episode that ends last (its day and its
+-- second of the day). Actionable is judged on the first part only, the opportunity's true start (an empty answer is
+-- ignored). The durations are summed as exact decimals: a sum of doubles depends on the order the engine adds in,
+-- which differs between engines and can flip a rounded digit
 tot AS (
   SELECT o.pair_id, o.basket, o.opp_no, sum(CAST(o.duration_s AS DECIMAL(38, 12))) AS duration_s, count(*) AS episodes,
          count(DISTINCT o.date) AS days, max(o.peak_profit) AS peak_profit,
          max(CASE WHEN o.opp_last = 1 THEN o.end_reason END) AS end_reason,
+         max(CASE WHEN o.opp_last = 1 THEN o.date END) AS last_date,
+         max(CASE WHEN o.opp_last = 1 THEN o.end_s END) AS last_end_s,
          bool_or(o.actionable) FILTER (WHERE o.part_start = o.opp_start) AS actionable
   FROM oe o
   GROUP BY o.pair_id, o.basket, o.opp_no),
--- the opportunities: the first episode's fields (profit and size at the budget) with the totals
+-- the opportunities: the first episode's fields (profit and size at the budget) with the totals. An end at midnight
+-- (86400 s) is the next day's second 0
 opp AS (
   SELECT f.date, f.pair_id, f.basket, f.start_utc,
          CASE WHEN {{budget}} = 'full' THEN f.start_profit WHEN {{budget}} = '1k' THEN f.profit_1k
@@ -109,11 +118,21 @@ opp AS (
               WHEN {{budget}} = '10k' THEN f.size_10k ELSE f.size_50k END AS size,
          f.start_capital_kalshi AS capital_kalshi, f.start_capital_poly AS capital_poly,
          f.start_total_annualized_pct AS total_return_pct, f.tbill_pct, f.start_excess_pct AS excess_pct,
-         t.duration_s, t.episodes, t.days, t.peak_profit, t.end_reason, t.actionable
+         t.duration_s, t.episodes, t.days, t.peak_profit, t.end_reason, t.actionable,
+         CASE WHEN t.last_end_s >= 86400
+              THEN CAST(CAST(CAST(t.last_date AS DATE) + INTERVAL '1' DAY AS DATE) AS VARCHAR)
+              ELSE t.last_date END AS end_date,
+         t.last_end_s % 86400 AS end_sod
   FROM oe f
   JOIN tot t ON t.pair_id = f.pair_id AND t.basket = f.basket AND t.opp_no = f.opp_no
   WHERE f.opp_first = 1)
-SELECT o.start_utc, o.date, o.pair_id, o.basket AS direction, p.kalshi_question, p.rule_status,
+-- the end as text: its date and the hour, minute and second of the day, each of two digits. The hour and minute are
+-- floored from a double (an integer or decimal division would truncate or round on Athena)
+SELECT o.start_utc,
+       o.end_date || ' ' || lpad(CAST(CAST(floor(CAST(o.end_sod AS DOUBLE) / 3600.0) AS INTEGER) AS VARCHAR), 2, '0')
+       || ':' || lpad(CAST(CAST(floor(CAST(o.end_sod % 3600 AS DOUBLE) / 60.0) AS INTEGER) AS VARCHAR), 2, '0')
+       || ':' || lpad(CAST(o.end_sod % 60 AS VARCHAR), 2, '0') AS end_utc,
+       o.date, o.pair_id, o.basket AS direction, p.kalshi_question, p.rule_status,
        CAST(round(o.duration_s, 1) AS DECIMAL(18, 1)) AS duration_s, o.episodes, o.days,
        CAST(round(o.profit, 2) AS DECIMAL(18, 2)) AS profit,
        CAST(round(o.size, 0) AS DECIMAL(18, 0)) AS size,

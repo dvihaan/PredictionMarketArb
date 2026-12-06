@@ -308,11 +308,12 @@ claim 2, they can be traded (Q3's card says both claims).
 **Reading an opportunity (Q3).** An **episode** is one run of time in which buying both sides, walking the full books,
 locked in a profit after fees. An **opportunity** groups the episodes of one pair and direction that only a short
 recorder gap or midnight split apart, or that started in the same second (most merges are such flickers); one row is
-one opportunity. Its numbers are those of its start, what a trader
-acting then would get: `profit` and `size` within the *Capital budget* (default `1k`: at most $1,000 spent),
-`capital_kalshi` and `capital_poly` (the money needed on each venue to take the full books), `duration_s`, `episodes`,
-`peak_profit` (the best moment, which a trader at the start would not get) and `end_reason`. `actionable` is step 6's
-test.
+one opportunity. `start_utc` is when it began and `end_utc` when its last episode ended (rounded up to the second;
+`duration_s` does not count the time between episodes, so the two can be further apart). Its numbers are those of its
+start, what a trader acting then would get: `profit` and `size` within the *Capital budget* (default `1k`: at most
+$1,000 spent), `capital_kalshi` and `capital_poly` (the money needed on each venue to take the full books),
+`duration_s`, `episodes`, `peak_profit` (the best moment, which a trader at the start would not get) and `end_reason`.
+`actionable` is step 6's test.
 
 **Look at (Q4).** For each pair, the opportunities that appeared in your dates and the share still profitable if you
 acted 50 ms, 250 ms, 1 s or 5 s later (`still_1s_pct` and the others), with the profit left at each delay as a share

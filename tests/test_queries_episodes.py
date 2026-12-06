@@ -27,9 +27,9 @@ from tests.research_fixtures import Fixture, as_plain, episode, pair, quality  #
 D20, D21, D22, D23, D24 = "2026-11-20", "2026-11-21", "2026-11-22", "2026-11-23", "2026-11-24"
 YES_NO, NO_YES = "P_YES+K_NO", "P_NO+K_YES"
 
-Q03_COLUMNS = ["start_utc", "date", "pair_id", "direction", "kalshi_question", "rule_status", "duration_s", "episodes",
-               "days", "profit", "size", "capital_kalshi", "capital_poly", "total_return_pct", "tbill_pct",
-               "excess_pct", "peak_profit", "end_reason", "actionable"]
+Q03_COLUMNS = ["start_utc", "end_utc", "date", "pair_id", "direction", "kalshi_question", "rule_status",
+               "duration_s", "episodes", "days", "profit", "size", "capital_kalshi", "capital_poly",
+               "total_return_pct", "tbill_pct", "excess_pct", "peak_profit", "end_reason", "actionable"]
 Q04_COLUMNS = ["pair_id", "kalshi_question", "rule_status", "opportunities",
                "known_50ms", "still_50ms_pct", "profit_left_50ms_pct",
                "known_250ms", "still_250ms_pct", "profit_left_250ms_pct",
@@ -155,15 +155,16 @@ class Q03Test(EpisodeCase):
     def test_q03_chains(self):
         self.put(chain_a())
         rows = self.q3()
-        self.assertEqual([(r[0], r[6], r[7], r[8], r[9], r[18]) for r in rows], [
+        self.assertEqual([(r[0], r[7], r[8], r[9], r[10], r[19]) for r in rows], [
             ("2026-11-20 10:00:00", 30.1, 2, 1, 5.0, True),
             ("2026-11-20 23:00:00", 90600.0, 3, 3, 10.0, False),
             ("2026-11-22 01:00:00", 70.0, 2, 1, 4.0, True),
             ("2026-11-24 00:00:00", 100.0, 1, 1, 2.0, None),       # a continues piece with no 11-23 piece before it
             ("2026-11-24 05:00:00", 10.0, 1, 1, 6.0, True)])
         # the first opportunity in full: its fields are the first episode's, its totals those of both episodes
-        self.assertEqual(rows[0], ("2026-11-20 10:00:00", D20, "A", YES_NO, "Will A?", "read-close", 30.1, 2, 1, 5.0,
-                                   100.0, 100.46, 200.0, 12.3, 4.0, 8.3, 7.0, "edge_gone", True))
+        self.assertEqual(rows[0], ("2026-11-20 10:00:00", "2026-11-20 10:00:30", D20, "A", YES_NO, "Will A?",
+                                   "read-close", 30.1, 2, 1, 5.0, 100.0, 100.46, 200.0, 12.3, 4.0, 8.3, 7.0,
+                                   "edge_gone", True))
         # from 11-21 the 11-20 openers are gone, and the 11-21 piece does not become an opportunity of its own
         self.assertEqual([r[0] for r in self.q3(**{"from": D21})],
                          ["2026-11-22 01:00:00", "2026-11-24 00:00:00", "2026-11-24 05:00:00"])
@@ -185,7 +186,7 @@ class Q03Test(EpisodeCase):
         expected = sorted((min(e["start_utc"] for e in rs), rs[0]["pair_id"], len(rs), answer(rs))
                           for rs in counted.values())
         self.put(episodes)
-        self.assertEqual(sorted((r[0], r[2], r[7], r[18]) for r in self.q3()), expected)
+        self.assertEqual(sorted((r[0], r[3], r[8], r[19]) for r in self.q3()), expected)
         # the shapes themselves: five of chain_a, then S and T as one opportunity each
         self.assertEqual(len(expected), 7)
         self.assertEqual([x for x in expected if x[1] in ("S", "T")],
@@ -193,35 +194,72 @@ class Q03Test(EpisodeCase):
 
     def test_the_budget_picks_profit_and_size(self):
         self.put(chain_a())
-        self.assertEqual([(r[9], r[10]) for r in self.q3(budget="1k")[:2]], [(4.0, 80.0), (8.0, 250.0)])
-        self.assertEqual([(r[9], r[10]) for r in self.q3(budget="10k")[:2]], [(4.5, 90.0), (9.0, 280.0)])
-        self.assertEqual([(r[9], r[10]) for r in self.q3(budget="50k")[:2]], [(4.9, 99.0), (9.5, 290.0)])
-        self.assertEqual([(r[9], r[10]) for r in self.q3(budget="full")[:2]], [(5.0, 100.0), (10.0, 300.0)])
+        self.assertEqual([(r[10], r[11]) for r in self.q3(budget="1k")[:2]], [(4.0, 80.0), (8.0, 250.0)])
+        self.assertEqual([(r[10], r[11]) for r in self.q3(budget="10k")[:2]], [(4.5, 90.0), (9.0, 280.0)])
+        self.assertEqual([(r[10], r[11]) for r in self.q3(budget="50k")[:2]], [(4.9, 99.0), (9.5, 290.0)])
+        self.assertEqual([(r[10], r[11]) for r in self.q3(budget="full")[:2]], [(5.0, 100.0), (10.0, 300.0)])
         # an opportunity with no figure at a budget stays, with an empty profit
-        self.assertEqual([r[9] for r in self.q3(budget="1k")], [4.0, 8.0, None, None, None])
+        self.assertEqual([r[10] for r in self.q3(budget="1k")], [4.0, 8.0, None, None, None])
         # the default budget is $1k
-        self.assertEqual([r[9] for r in self.rows("q03", Q03_COLUMNS, **{"from": D20, "to": D24})],
+        self.assertEqual([r[10] for r in self.rows("q03", Q03_COLUMNS, **{"from": D20, "to": D24})],
                          [4.0, 8.0, None, None, None])
 
     def test_the_range_filters_the_start_day_only(self):
         self.put(chain_a())
         # the opportunity that started on 11-20 keeps its episodes on later days, and shows with them
         rows = self.q3(to=D20)
-        self.assertEqual([(r[0], r[7], r[8], r[6]) for r in rows],
+        self.assertEqual([(r[0], r[8], r[9], r[7]) for r in rows],
                          [("2026-11-20 10:00:00", 2, 1, 30.1), ("2026-11-20 23:00:00", 3, 3, 90600.0)])
         # one starting on the last day in range keeps an episode after it
-        self.assertEqual([(r[0], r[7]) for r in self.q3(**{"from": D22, "to": D22})], [("2026-11-22 01:00:00", 2)])
+        self.assertEqual([(r[0], r[8]) for r in self.q3(**{"from": D22, "to": D22})], [("2026-11-22 01:00:00", 2)])
         self.assertEqual(self.q3(**{"from": D21, "to": D21}), [])
 
     def test_the_last_ending_episode_gives_the_end_reason(self):
         self.put(chain_a())
         # e1 (30 s) and e2 (0.1 s) start in the same second: e1 lasts past it, so it is the last to end
-        self.assertEqual([r[17] for r in self.q3()],
+        self.assertEqual([r[18] for r in self.q3()],
                          ["edge_gone", "edge_gone", "edge_gone", "edge_gone", "closed"])
 
     def test_peak_profit_is_the_largest_over_the_episodes(self):
         self.put(chain_a())
-        self.assertEqual([r[16] for r in self.q3()], [7.0, 15.0, 9.0, 2.0, 6.0])
+        self.assertEqual([r[17] for r in self.q3()], [7.0, 15.0, 9.0, 2.0, 6.0])
+
+    def test_end_utc_is_the_end_of_the_last_episode(self):
+        # two episodes of one opportunity split by a 60 s recorder gap: the opportunity ends where the second ends
+        # (10:01:30 + 10.5 s, rounded up to the second); the gap between them is not in the duration
+        self.put(ep("2026-11-20 10:00:00", 30.2), ep("2026-11-20 10:01:30", 10.5, opp="2026-11-20 10:00:00"))
+        row, = self.q3()
+        self.assertEqual((row[0], row[1], row[7], row[8]), ("2026-11-20 10:00:00", "2026-11-20 10:01:41", 40.7, 2))
+
+    def test_end_utc_at_midnight_is_the_next_day(self):
+        self.put(ep("2026-11-20 23:59:50", 10.0, end_reason="midnight"))
+        row, = self.q3()
+        self.assertEqual((row[0], row[1]), ("2026-11-20 23:59:50", "2026-11-21 00:00:00"))
+
+    def test_end_utc_follows_a_chain_across_midnight(self):
+        self.put(ep("2026-11-20 23:59:00", 60.0, end_reason="midnight"),
+                 ep("2026-11-21 00:00:00", 5.2, continues=True))
+        row, = self.q3()
+        self.assertEqual((row[0], row[1], row[8], row[9]), ("2026-11-20 23:59:00", "2026-11-21 00:00:06", 2, 2))
+
+    def test_end_utc_is_rounded_up_to_the_second_and_padded(self):
+        # a whole-second end stays; a fraction goes up; single-digit hours, minutes and seconds keep their zeros, and a
+        # carry from 59 to the next minute and hour is the clock's (08:59:59 + 0.3 s is 09:00:00)
+        self.put(ep("2026-11-20 01:02:03", 4.0, pair_id="A"), ep("2026-11-20 01:02:03", 4.1, pair_id="B"),
+                 ep("2026-11-20 08:59:59", 0.3, pair_id="C"), ep("2026-11-20 00:00:00", 0.1, pair_id="D"),
+                 ep("2026-11-20 00:00:00", 86400.0, pair_id="E", end_reason="midnight"),
+                 ep("2026-11-20 22:59:59", 0.1, pair_id="F"))
+        self.assertEqual({r[3]: r[1] for r in self.q3()},
+                         {"A": "2026-11-20 01:02:07", "B": "2026-11-20 01:02:08", "C": "2026-11-20 09:00:00",
+                          "D": "2026-11-20 00:00:01", "E": "2026-11-21 00:00:00", "F": "2026-11-20 23:00:00"})
+
+    def test_end_utc_at_midnight_carries_into_the_next_month_and_year(self):
+        for day, next_day in (("2026-11-30", "2026-12-01"), ("2026-12-31", "2027-01-01"), ("2028-02-28", "2028-02-29")):
+            self.setUp()
+            self.fx.add("daily_quality", day, [quality(venue="kalshi"), quality(venue="poly")])
+            self.put(ep(day + " 23:59:59", 0.4, end_reason="midnight"))
+            row, = self.q3(**{"from": day, "to": day})
+            self.assertEqual((row[0], row[1]), (day + " 23:59:59", next_day + " 00:00:00"))
 
     def test_q03_incomplete_day(self):
         self.put(chain_a())
@@ -230,7 +268,7 @@ class Q03Test(EpisodeCase):
         rows = self.q3()
         self.assertEqual([r[0] for r in rows],
                          ["2026-11-20 10:00:00", "2026-11-20 23:00:00", "2026-11-24 00:00:00", "2026-11-24 05:00:00"])
-        self.assertEqual(rows[1][8], 3)
+        self.assertEqual(rows[1][9], 3)
         self.assertEqual(len(self.q3(include_incomplete="yes")), 5)
 
     def test_the_chain_is_built_before_the_range_is_applied(self):
@@ -263,11 +301,11 @@ class Q03Test(EpisodeCase):
             self.fx.add("pairs", day, [pair(pair_id="B", kalshi_question="Will B?", rule_status="template-read")])
         self.put(ep("2026-11-20 12:00:00", 5, pair_id="B", start_profit=1, actionable=False),
                  ep("2026-11-24 12:00:00", 5, pair_id="B", start_profit=2, actionable=False))
-        self.assertEqual({r[2] for r in self.q3()}, {"A", "B"})
-        self.assertEqual([(r[2], r[4], r[5]) for r in self.q3(pair="B")],
+        self.assertEqual({r[3] for r in self.q3()}, {"A", "B"})
+        self.assertEqual([(r[3], r[5], r[6]) for r in self.q3(pair="B")],
                          [("B", "Will B?", "template-read")] * 2)
-        self.assertEqual({r[2] for r in self.q3(rule_status="read-close")}, {"A"})
-        self.assertEqual({r[2] for r in self.q3(rule_status="template-read")}, {"B"})
+        self.assertEqual({r[3] for r in self.q3(rule_status="read-close")}, {"A"})
+        self.assertEqual({r[3] for r in self.q3(rule_status="template-read")}, {"B"})
         self.assertEqual(len(self.q3(pair="A", rule_status="template-read")), 0)
 
     def test_chains_are_per_pair_and_direction(self):
@@ -277,7 +315,7 @@ class Q03Test(EpisodeCase):
                  ep("2026-11-21 00:00:00", 100, continues=True, start_profit=3, basket=NO_YES),
                  ep("2026-11-21 00:00:00", 50, continues=True, start_profit=4))
         rows = self.q3()
-        self.assertEqual([(r[0], r[2], r[3], r[7]) for r in rows],
+        self.assertEqual([(r[0], r[3], r[4], r[8]) for r in rows],
                          [("2026-11-20 23:00:00", "A", YES_NO, 2),
                           ("2026-11-21 00:00:00", "A", NO_YES, 1),
                           ("2026-11-21 00:00:00", "B", YES_NO, 1)])
@@ -293,7 +331,7 @@ class Q03Test(EpisodeCase):
             # a piece that continues a day that did not end at midnight
             ep("2026-11-20 23:00:00", 3600, end_reason="edge_gone", start_profit=1, pair_id="E"),
             ep("2026-11-21 00:00:00", 100, continues=True, start_profit=2, pair_id="E"))
-        self.assertEqual([(r[2], r[0], r[7]) for r in self.q3()], [
+        self.assertEqual([(r[3], r[0], r[8]) for r in self.q3()], [
             ("C", "2026-11-20 23:00:00", 1), ("D", "2026-11-20 23:00:00", 1), ("E", "2026-11-20 23:00:00", 1),
             ("D", "2026-11-21 00:00:00", 1), ("E", "2026-11-21 00:00:00", 1), ("C", "2026-11-22 00:00:00", 1)])
 
@@ -303,7 +341,7 @@ class Q03Test(EpisodeCase):
         # way, so the "high" episode is the last to end when the keys differ in duration
         self.put(tied("B", "start_profit", 6, 5), tied("C", "start_size", 11, 10), tied("D", "duration_s", 31, 30),
                  tied("F", "peak_profit", 8, 7))
-        self.assertEqual([(r[2], r[11], r[17], r[7]) for r in self.q3()],
+        self.assertEqual([(r[3], r[12], r[18], r[8]) for r in self.q3()],
                          [("B", 111.0, "edge_gone", 2), ("C", 111.0, "edge_gone", 2), ("D", 111.0, "closed", 2),
                           ("F", 111.0, "edge_gone", 2)])
 
@@ -321,9 +359,9 @@ class Q03Test(EpisodeCase):
                      tied("N%d" % n, key, high, low),
                      ep("2026-11-21 00:00:00", 50, continues=True, pair_id="N%d" % n, start_profit=1))
         rows = self.q3()
-        self.assertEqual([(r[2], r[0][5:10], r[7]) for r in rows if r[2][0] in "HL"],
+        self.assertEqual([(r[3], r[0][5:10], r[8]) for r in rows if r[3][0] in "HL"],
                          [("%s%d" % (x, n), "11-20", 3) for x in "HL" for n in range(4)])
-        self.assertEqual([(r[2], r[0][5:10], r[7]) for r in rows if r[2][0] == "N"],
+        self.assertEqual([(r[3], r[0][5:10], r[8]) for r in rows if r[3][0] == "N"],
                          [("N%d" % n, "11-20", 2) for n in range(4)] + [("N%d" % n, "11-21", 1) for n in range(4)])
 
     def test_a_part_continues_if_any_of_its_episodes_does(self):
@@ -337,9 +375,9 @@ class Q03Test(EpisodeCase):
                      ep("2026-11-20 23:00:00", 3600, end_reason="midnight", pair_id="N%d" % n, start_profit=1),
                      tied("N%d" % n, key, high, low, start=day))
         rows = self.q3()
-        self.assertEqual([(r[2], r[7]) for r in rows if r[2][0] in "FS"],
+        self.assertEqual([(r[3], r[8]) for r in rows if r[3][0] in "FS"],
                          [("%s%d" % (x, n), 3) for x in "FS" for n in range(4)])
-        self.assertEqual([(r[2], r[0][5:10], r[7]) for r in rows if r[2][0] == "N"],
+        self.assertEqual([(r[3], r[0][5:10], r[8]) for r in rows if r[3][0] == "N"],
                          [("N%d" % n, "11-20", 1) for n in range(4)] + [("N%d" % n, "11-21", 2) for n in range(4)])
 
     def test_actionable_is_judged_on_the_first_part(self):
@@ -351,16 +389,16 @@ class Q03Test(EpisodeCase):
                  ep("2026-11-21 00:00:00", 3600, pair_id="U", continues=True, end_reason="midnight"),
                  ep("2026-11-22 00:00:00", 300, pair_id="U", continues=True, end_reason="coverage_gap"),
                  ep("2026-11-22 00:06:00", 100, pair_id="U", opp="2026-11-22 00:00:00", actionable=True))
-        self.assertEqual([(r[2], r[0], r[7], r[18]) for r in self.q3()],
+        self.assertEqual([(r[3], r[0], r[8], r[19]) for r in self.q3()],
                          [("T", "2026-11-20 23:00:00", 3, False), ("U", "2026-11-21 00:00:00", 3, None)])
         self.assertEqual(self.q3(actionable_only="yes"), [])
 
     # what Q3 reads from an opportunity's first episode besides the five keys of its order, in the order of the
     # tie-break, each larger first with an empty value last: (column, budget that shows it, output column)
-    TIE_COLUMNS = (("profit_1k", "1k", 9), ("size_1k", "1k", 10), ("profit_10k", "10k", 9), ("size_10k", "10k", 10),
-                   ("profit_50k", "50k", 9), ("size_50k", "50k", 10), ("start_capital_kalshi", "full", 11),
-                   ("start_capital_poly", "full", 12), ("start_total_annualized_pct", "full", 13),
-                   ("tbill_pct", "full", 14), ("start_excess_pct", "full", 15))
+    TIE_COLUMNS = (("profit_1k", "1k", 10), ("size_1k", "1k", 11), ("profit_10k", "10k", 10), ("size_10k", "10k", 11),
+                   ("profit_50k", "50k", 10), ("size_50k", "50k", 11), ("start_capital_kalshi", "full", 12),
+                   ("start_capital_poly", "full", 13), ("start_total_annualized_pct", "full", 14),
+                   ("tbill_pct", "full", 15), ("start_excess_pct", "full", 16))
 
     def test_ties_on_the_keys_of_the_first_episode_are_broken_by_what_is_read_from_it(self):
         # two same-second episodes of one opportunity equal on start profit, size, duration and peak profit: the
@@ -377,13 +415,13 @@ class Q03Test(EpisodeCase):
         rows += pair_of("Y", dict(profit_1k=4, size_1k=50), dict(profit_1k=4, size_1k=90))
 
         def by_budget():
-            return {b: {r[2]: r for r in self.q3(budget=b)} for b in ("1k", "10k", "50k", "full")}
+            return {b: {r[3]: r for r in self.q3(budget=b)} for b in ("1k", "10k", "50k", "full")}
         got = self.both_orders(rows, by_budget)
         for n, (column, budget, out) in enumerate(self.TIE_COLUMNS):
             self.assertEqual(got[budget]["K%d" % n][out], 2.0, column)
             self.assertEqual(got[budget]["N%d" % n][out], 3.0, column)
-        self.assertEqual(got["1k"]["X"][9:11], (6.0, 50.0))
-        self.assertEqual(got["1k"]["Y"][9:11], (4.0, 90.0))
+        self.assertEqual(got["1k"]["X"][10:12], (6.0, 50.0))
+        self.assertEqual(got["1k"]["Y"][10:12], (4.0, 90.0))
 
     def test_ties_on_the_keys_of_the_last_ending_episode_are_broken_by_its_end_reason(self):
         def pair_of(pair_id, a, b):
@@ -391,7 +429,7 @@ class Q03Test(EpisodeCase):
             return [ep("2026-11-20 10:00:00", 30, **same, end_reason=a), ep("2026-11-20 10:00:00", 30, **same,
                                                                               end_reason=b)]
         rows = pair_of("B", "edge_gone", "closed") + pair_of("C", None, "edge_gone")
-        got = self.both_orders(rows, lambda: {r[2]: r[17] for r in self.q3()})
+        got = self.both_orders(rows, lambda: {r[3]: r[18] for r in self.q3()})
         self.assertEqual(got, {"B": "closed", "C": "edge_gone"})
 
     def test_the_duration_is_an_exact_sum(self):
@@ -399,7 +437,7 @@ class Q03Test(EpisodeCase):
         # rounds down to 6.1, but the durations total exactly 6.15 s, which is 6.2
         self.put(ep("2026-11-20 10:00:00", 1.3), ep("2026-11-20 10:00:00", 4.85))
         row, = self.q3()
-        self.assertEqual((row[6], row[7]), (6.2, 2))
+        self.assertEqual((row[7], row[8]), (6.2, 2))
 
     def test_the_duration_is_summed_beyond_six_decimals(self):
         # a sum rounded to 6 decimals per value first gets 0.0249995 + 0.0249995 wrong: DuckDB rounds each value to
@@ -407,7 +445,7 @@ class Q03Test(EpisodeCase):
         # 0.049999 s, which is 0.0
         self.put(ep("2026-11-20 10:00:00", 0.0249995), ep("2026-11-20 10:00:00", 0.0249995))
         row, = self.q3()
-        self.assertEqual((row[6], row[7]), (0.0, 2))
+        self.assertEqual((row[7], row[8]), (0.0, 2))
 
     def test_lint_clean(self):
         self.assertEqual(lint(load("q03")), [])
@@ -544,8 +582,8 @@ class Q04Test(EpisodeCase):
         continuing = {(e["pair_id"], e["basket"], e["start_utc"]) for e in episodes if e["continues"]}
         opportunities, continued = {}, {}
         for r in self.q3(**shared):
-            side = continued if (r[2], r[3], r[0]) in continuing else opportunities
-            side[r[2]] = side.get(r[2], 0) + 1
+            side = continued if (r[3], r[4], r[0]) in continuing else opportunities
+            side[r[3]] = side.get(r[3], 0) + 1
         self.assertEqual(continued, {"A": 1})          # the shape that tells the two counts apart is there
         self.assertEqual(opportunities, {"A": 4, "S": 1, "T": 1})
         self.assertEqual({r[0]: r[3] for r in self.q4(**shared)}, opportunities)
