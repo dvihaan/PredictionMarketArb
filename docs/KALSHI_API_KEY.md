@@ -2,7 +2,7 @@
 
 The recorder needs a Kalshi API key, because Kalshi's live order-book feed (WebSocket) only accepts
 authenticated connections, even for public market data. This guide creates a **read-only** key using a
-key pair **you generate yourself**, so the private key never leaves your computer.
+key pair **you generate yourself**, so Kalshi never sees the private key.
 
 ## How it works
 
@@ -147,7 +147,7 @@ If a private key may have leaked, **delete it on Kalshi first**. That revokes it
 ## Do / don't
 
 - **Do** keep a backup of the private key in a password manager if you want one.
-- **Don't** commit `.pem` files, paste them into chat, email them, or put them in the repository folder.
+- **Don't** commit `.pem` files, put them in the repository folder, or post them anywhere public.
 - **Don't** share a private key with anyone outside the project. For this project, the key's owner sends it privately
   to Binoy, who stores it in SSM (Step 3).
 

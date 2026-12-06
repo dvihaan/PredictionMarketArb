@@ -516,7 +516,7 @@ Goal: a **separate agent** that periodically compares Kalshi and Polymarket and 
 - [~] 7.2 Handoff notes for Vihaan (what changed and why): [docs/HANDOFF_NOTES.md](docs/HANDOFF_NOTES.md), outline approved by Binoy 2026-12-05 (no repeat of the guide or README; findings undated); written (96f1ea1), fact-checked against the sources and the code, fixed (05ce3e4), re-checked clean. **Next:** Binoy's read, then merge to `main`
 - [x] 7.3 `docs/KALSHI_API_KEY.md`: key-pair generation (macOS/Linux + Windows), read-only key creation, SSM storage, rotation. `*.pem` added to `.gitignore`.
   - [x] Fill in the recorder's key flags (`--kalshi-key-file`, `--kalshi-key-id`; SSM by default), 2026-12-04
-  - [ ] Confirm the Windows steps on a Windows machine
+  - [x] ~~Confirm the Windows steps on a Windows machine~~ dropped (Binoy, 2026-12-05: only he runs terminal commands; anyone on Windows sorts out problems with their own assistant)
 
 ---
 
@@ -631,6 +631,9 @@ Goal: a **separate agent** that periodically compares Kalshi and Polymarket and 
 | 2026-12-04 | Researcher guide: it shows how to read the evidence and gives dated numbers from Nov 21 onward without declaring either claim proven; a researcher shares findings privately with the team (the guide names no channel) | Binoy |
 | 2026-12-05 | Researcher guide, first read: step 10's "Tests" column (which claim each starter project tests) stays as written, and the narrative keeps the numbers taken from other documents (published research's 0.8¢ vs 3¢, the laptop's 51 of 62 hours lost, the fee changes); more questions may follow as Binoy reads in detail | Binoy |
 | 2026-12-05 | The recorder and job machines keep pulling code from `arch-redesign` (the deploy default `RepoBranch`), not `main`: work happens there, and `main` catches up at the end of each stage | Binoy |
+| 2026-12-05 | Binoy is the project's owner (he pays for the API keys, the cloud and the LLM tokens) and is never treated as an outside party: a key's owner may send it to him privately to store in SSM (the handoff notes and the Kalshi key guide say so) | Binoy |
+| 2026-12-05 | Only Binoy runs terminal commands; researchers use the page. Docs carry no Windows variants or Windows-test caveats, and 7.3's Windows check is dropped | Binoy |
+| 2026-12-05 | Handoff notes: the alarms email Binoy and Vihaan (stated plainly); no speculation about what the laptop recording lost | Binoy |
 
 ## Open questions
 1. **Recorded data is in git.** `data/books.sqlite` (86 MB) and its `-wal`/`-shm` files are committed. GitHub warns on files over 50 MB and blocks files over 100 MB. Proposal: stop tracking `data/` on this branch (`git rm --cached` + `.gitignore`) after migrating to S3. Purging it from git history is a destructive rewrite; Binoy and Vihaan decide.
