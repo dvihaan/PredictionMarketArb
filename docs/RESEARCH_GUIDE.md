@@ -79,19 +79,20 @@ measurement, not a verdict: the conclusions are yours to draw, after weeks of da
 fills are simulated, not real orders. For 26 of the 57 pairs, the rules were read on one pair of their family and
 assumed for the rest. The data has holes, and they are marked rather than guessed.
 
-**What comes next.** More weeks of data; the starter projects of [step 10](#step-10-starter-projects); charts of a
-pair over time; finding new pairs automatically. The last two are planned stages of the project.
+**What comes next.** More weeks of data; the starter projects of [step 10](#step-10-starter-projects); finding new
+pairs automatically, a planned stage of the project.
 
 ## 2. Before you start
 
 **Getting in.** The page's address and password come from whoever runs the system; they are not written here.
 **"Sign out"** is at the top right.
 
-**The page in one paragraph.** The header has two tabs, **"Guided"** and **"SQL"**, and a line that starts
-**"Data from"**: the first and last day with results. In Guided mode you pick one of the library's questions from the
-list on the left, set its filters, press **"Run"** and read a table. The whole route below works in Guided mode. In SQL
-mode you write or change SQL yourself, with a panel of tables and checks, or ask an assistant in plain English
-([step 9](#step-9-going-beyond-the-library)).
+**The page in one paragraph.** The header has four tabs, **"Guided"**, **"Pair explorer"**, **"Daily report"** and
+**"SQL"**, and a line that starts **"Data from"**: the first and last day with results. In Guided mode you pick one of
+the library's questions from the list on the left, set its filters, press **"Run"** and read a table. The whole route
+below works in Guided mode; the two views, which draw what the questions count, are [described after step
+10](#the-pair-explorer-and-the-daily-report). In SQL mode you write or change SQL yourself, with a panel of tables and
+checks, or ask an assistant in plain English ([step 9](#step-9-going-beyond-the-library)).
 
 **How this guide writes the page.** Words in bold quotes are the page's own, as its files spell them:
 **"Open in SQL mode"**; on screen, a few show in capitals (the list's group names, the card's labels, the tables
@@ -244,7 +245,8 @@ and pick a pair whose `hours_covered` is above 0.00. A pair with none, or whose 
 is 2026-11-28 08:17, a gap of 4.65¢ with 461 contracts at the best prices, in a minute when Kalshi's best price changed
 70 times and Polymarket's 31. All 30 minutes with a positive gap in either direction fall between 08:10 and 10:51.
 Sort `kalshi_price_changes` descending: the top row is 08:22, with 810 changes. Here the gaps opened while prices were
-moving fast: the kind of pattern Q2 is for. Your numbers will differ for other dates.
+moving fast: the kind of pattern Q2 is for. To see those minutes drawn, press **"Explore ▸"** on a row
+([the pair explorer](#the-pair-explorer-and-the-daily-report)). Your numbers will differ for other dates.
 
 **Links that reproduce a result.** The address now ends in
 `#guided/q02_gap_by_minute?pair=KXTAIPEIMAYOR-26NOV28-CWAN&from=2026-11-28&to=2026-11-28`. It holds the question and its
@@ -308,12 +310,13 @@ claim 2, they can be traded (Q3's card says both claims).
 **Reading an opportunity (Q3).** An **episode** is one run of time in which buying both sides, walking the full books,
 locked in a profit after fees. An **opportunity** groups the episodes of one pair and direction that only a short
 recorder gap or midnight split apart, or that started in the same second (most merges are such flickers); one row is
-one opportunity. `start_utc` is when it began and `end_utc` when its last episode ended (rounded up to the second;
-`duration_s` does not count the time between episodes, so the two can be further apart). Its numbers are those of its
-start, what a trader acting then would get: `profit` and `size` within the *Capital budget* (default `1k`: at most
-$1,000 spent), `capital_kalshi` and `capital_poly` (the money needed on each venue to take the full books),
-`duration_s`, `episodes`, `peak_profit` (the best moment, which a trader at the start would not get) and `end_reason`.
-`actionable` is step 6's test.
+one opportunity. `start_utc` is when it began and `end_utc` when the last of its episodes ended (the latest end of any
+of them, rounded up to the second; `duration_s` does not count the time between episodes, so the two can be further
+apart). Its numbers are those of its start, what a trader acting then would get: `profit` and `size` within the
+*Capital budget* (default `1k`: at most $1,000 spent), `capital_kalshi` and `capital_poly` (the money needed on each
+venue to take the full books), `duration_s`, `episodes`, `peak_profit` (the best moment, which a trader at the start
+would not get) and `end_reason`. `actionable` is step 6's test. To see an opportunity drawn, press **"Explore ▸"** on its
+row ([the pair explorer](#the-pair-explorer-and-the-daily-report)).
 
 **Look at (Q4).** For each pair, the opportunities that appeared in your dates and the share still profitable if you
 acted 50 ms, 250 ms, 1 s or 5 s later (`still_1s_pct` and the others), with the profit left at each delay as a share
@@ -547,7 +550,62 @@ GROUP BY p.family
 ORDER BY positive_pct DESC NULLS LAST
 ```
 
-**Next.** Section 4, before you share anything.
+**Next.** The two views below, then section 4, before you share anything.
+
+### The pair explorer and the daily report
+
+The tabs **"Daily report"** and **"Pair explorer"** draw what the questions count. They add no measure: every number on
+them is a question's (the explorer's prices and trades are rows of `pair_quotes` and `trades`), so open that question in
+Guided with the same filters and it should match; if it does not, tell whoever runs the system.
+
+**The daily report** is the start of a working day. It opens on the latest complete day (Q9, step 2); **"Day"** and its
+◂ ▸ change it, and a line names its fee rates. *Include incomplete days* works as in the questions: an incomplete day is
+left out, with a banner giving Q9's `incomplete_reason`, "—" in the tiles and grey hatched bars. Check that the day is
+complete, whether its bars are ordinary beside the last 14, then Q3's largest `profit` rows. Top to bottom:
+
+- **"Last 14 days"**: four small bar charts ending on the chosen day: opportunities and actionable (Q3 rows), maker
+  profit (the sum of Q7b's `profit`) and `feed_up_hours` (the lower venue). A dashed line marks a day the fee rates
+  changed; a click on a bar opens that day.
+- **"Headlines"**: four tiles taken from the sections below.
+- Six sections, each a question run for that day with its other filters at their defaults: Q9 Data quality, Q3
+  Opportunities, Q4 Survival, Q1 Gap overview, Q7b Maker results, Q7c Baseline models. **"Open in Guided"** opens the
+  question for that day; a note at the foot names the questions left out (Q2, Q5, Q6, Q7a, Q8, Q10).
+
+**The pair explorer.** **"Pick a pair on the left."** Set *From* and *To* (the latest day with results to start with, at
+most 7 days in all), *Direction*, *Include suspect rows*, *Include incomplete days* and the layers
+**"Opportunities (Q3, 1k budget)"**, **"Maker fills (Q7a, pessimistic, 1000 ms)"** and **"Trades"**, then press
+**"Draw"**. One UTC time axis, three panels: **"Best YES bid and ask (¢)"** for both venues; **"Gap after fees (¢)"**,
+with each Q3 opportunity shaded and numbered from its `start_utc` to its `end_utc`; and **"Maker fills (Q7a)"**, a
+triangle a fill. Drag the strip under the panels, or the panels, to zoom. In a window of 2 hours or less, or for a pair
+with at most 50,000 rows in the range, every change is drawn; otherwise one point a minute (Q2's largest gap in each
+minute). The line above the chart says which. Under the pointer: each venue's bid and ask, each direction's gap and
+size, and, when every change is drawn, **"Kalshi price age"** and **"Polymarket price age"** (step 4's staleness). A
+click on an opportunity or a fill opens its Q3 or Q7a row, with **"Open in Guided"** and **"Open in SQL mode"**.
+
+**Hatching.** Grey is **"Not recorded"**, a coverage hole: lines break there, so it is not a flat price or "no gap". Red
+is **"Suspect"** (suspect rows, section 2): their gaps are drawn only when *Include suspect rows* is on, still hatched.
+Q3 and Q7a have no suspect filter, so an opportunity (dashed red outline) or a fill (red ring) in a suspect stretch is
+shown, marked. A day Q9 marks incomplete is left out unless *Include incomplete days* is on, and a line names it.
+
+**From the questions.** **"Explore ▸"** ends the rows of Q1, Q2, Q3 and Q7a in Guided (and of the report's Q3 and Q1).
+It opens the explorer on the row's pair: Q1's dates (the last 7 days of them), Q2's minute with 30 minutes either side,
+a Q3 opportunity or a Q7a fill with 5 minutes either side. The layers use the questions' defaults (Q3 at
+*Capital budget* `1k`, Q7a at `pessimistic` and `1000` ms); for other settings open the question in Guided. Look at:
+
+- **A gap's opening and closing** (step 5): which venue's line moves when it opens and when it closes, and whether the
+  other follows or stands still (the price ages say how old each quote was). A gap that rises above zero for a moment
+  and falls back, over and over, is a flicker (Q3 merges such episodes into one opportunity); one that holds for minutes
+  is a window. Hatching inside the shading is time the recorder missed.
+- **Fills against gaps** (step 7): was a gap open when the fill's trade reached us, and what did both venues do in the
+  seconds after? The hedge buys the other book as it stood *Latency (ms)* later.
+
+A picture is one example, not a count: it shows what a number looks like, not how often it happens. Q4, Q5, Q6 and Q7b
+count, so take what you saw there; to share one, send its link, and name the pair, dates and settings.
+
+**Limits.** The explorer runs in your browser only, for at most 7 days. If the days would download too much it says
+**"Choose fewer days"**: use Q1 or Q2 in Guided for longer. A pair with nothing recorded says
+**"No recorded prices for this pair in these days"**; check Q1's `hours_covered` (step 3). Prices and opportunities are
+at our receive time, trades at the venue's own, so a trade's dot can sit a little before or after the move it caused.
 
 ## 4. Reading results honestly
 

@@ -85,7 +85,7 @@ since. Where documents and code disagree, the code and TASKS.md win.
 | `jobs/` | What a job machine runs: nightly, refresh and rebuild, the S3 lock, day status files, the parallel job runner |
 | `research/` | The query library (`queries/*.sql`, one file per question) and its loader, the page's shared data (`site_data/`), and the checks that compare engines and the live page |
 | `infra/` | The stack, `deploy.sh`, `update.sh`, `ops.sh`, the change-set guard, the API functions (`api/`), the research page (`site/`), and the machines' start-up scripts (`server/`, `jobs/`) |
-| `tools/` | Utilities outside the running system: `query.py` (SQL from a laptop), `migrate_sqlite.py`, `probe_ws.py`, `wasm/` (browser parity check) |
+| `tools/` | Utilities outside the running system: `query.py` (SQL from a laptop), `migrate_sqlite.py`, `probe_ws.py`, `wasm/` (the browser parity check and the explorer reads check, which share `wasm_store.mjs`) |
 | `tests/` | All tests, with captured feed messages in `tests/fixtures/` |
 | `docs/` | Designs, the research questions and guides ([Documents](#documents)) |
 | `deprecated/` | The original laptop recorder, Vihaan's original analyzers (`analyze_stream.py`, `analyze_maker.py`) and scripts, reference only |
@@ -111,6 +111,9 @@ Later commands reuse the `out` helper.
   you do. The list is the query library: ten questions as twelve queries (Q7 is three), in four groups. Results can be sorted,
   filtered, and downloaded as CSV or Excel. "Open in SQL mode" copies the SQL into the editor, and the address keeps the
   question and filters, so a link reproduces a result.
+- **Pair explorer and daily report.** Two views that draw what the questions count: one pair's prices on both venues and the
+  gap after fees over time, with the evidence marked, and one day from six questions with a 14-day strip. Rows of Q1, Q2, Q3
+  and Q7a link to the explorer. Charts are drawn with ECharts, loaded from jsDelivr when either view opens.
 - **SQL mode.** An editor with highlighting and autocomplete. A panel lists the nine tables with plain descriptions, columns
   and rough size per day, and inserts them on click. Start from any library query or from building blocks (a date filter,
   read-close pairs only, pair names, per-minute buckets, share of time). Checks run as you type (a big table without a
@@ -329,11 +332,12 @@ remove it (use the name you wrote down).
 | [`TASKS.md`](TASKS.md) | The tracker: stages, status, the decisions log (who decided what, when) and open questions |
 | [`docs/ARCHITECTURE_PLAN.md`](docs/ARCHITECTURE_PLAN.md) | The foundational plan (2026-11-15): analysis of the original, decisions, first architecture. A note at its top lists what changed |
 | [`docs/STAGE3_DESIGN.md`](docs/STAGE3_DESIGN.md) | The analysis design: episodes, the live maker model, upstream data changes, the checks. History for stages 3.A–3.E |
-| [`docs/RESEARCH_PAGE_DESIGN.md`](docs/RESEARCH_PAGE_DESIGN.md) | The research tables (§3), nightly publishing on job machines (§4), the query library (§5), the page, SQL guidance and assistant (§6), and the rulings made while building them |
+| [`docs/RESEARCH_PAGE_DESIGN.md`](docs/RESEARCH_PAGE_DESIGN.md) | The research tables (§3), nightly publishing on job machines (§4), the query library (§5), the page, SQL guidance and assistant (§6), the guide (§7), the pair explorer and daily report (§8), and the rulings made while building them |
 | [`docs/RESEARCH_QUESTIONS.md`](docs/RESEARCH_QUESTIONS.md) | The hypothesis and the ten research questions the library answers |
 | [`docs/TAKER_REVIEW.md`](docs/TAKER_REVIEW.md) | A review of the taker analysis's assumptions and which changes were adopted |
 | [`docs/KALSHI_API_KEY.md`](docs/KALSHI_API_KEY.md) | Creating the read-only Kalshi key and storing it |
 | [`docs/RESEARCH_GUIDE.md`](docs/RESEARCH_GUIDE.md) | The researcher guide: the data, the questions and how to use the page (written and checked 2026-12-04/05) |
+| [`docs/mockups/`](docs/mockups/) | The approved mockups of the pair explorer and daily report (their numbers are made up; where they differ from the design's §8.4, the text wins) |
 | [`docs/HANDOFF_NOTES.md`](docs/HANDOFF_NOTES.md) | Handoff notes for Vihaan: what stayed his, what changed since 2026-11-15 and why, and what is waiting on him |
 | [`docs/superpowers/plans/`](docs/superpowers/plans/) | The implementation plan written for each stage |
 | [`deprecated/README.md`](deprecated/README.md) | The original laptop recorder and analyzers, and what replaced each file |

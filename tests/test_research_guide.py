@@ -5,17 +5,18 @@
 - Every page word the guide quotes, written as bold double-quoted text (**"Open in SQL mode"**), is text the page
   shows: it occurs in a string literal of infra/site/js/*.js ('…', "…" or a piece of `…${…}…`) or in the text or an
   attribute value of infra/site/index.html, never only in a comment, in CSS or inside a longer word. A phrase of
-  several words may be part of a literal ("Caveats (" + count, ruling P1), with word boundaries at its ends; a single
-  word must be the whole literal or its first word, so "To" is not found in "Too many" or in "From is after To". A
-  label the page composes from pieces ("Open " + "Q4") is not written that way.
+  several words may be part of a literal, with word boundaries at its ends. A single word must be a whole literal, so
+  "To" is not found in "Too many" or in "From is after To", and "Run" not in "Run again"; the one exception is a word
+  the page composes ("Caveats (" + count), listed in COMPOSED. A label the page composes from pieces ("Open " + "Q4")
+  is not written that way. The renames test renames words on a copy of the page, so a label that changed is caught.
 - Every *italic* name in the guide is a filter label of a query (`-- param name: kind | Label | default: …`).
 - Every question the guide names (Q1 to Q10, Q7a, Q7b, Q7c, or a file id such as q03_opportunities) is in the library.
 - Every relative link, and every #anchor within the guide, leads somewhere; the same for the handoff notes
   (docs/HANDOFF_NOTES.md).
 - The repository is public: no account number, site or bucket address, bucket-style or database name, key id, access
-  key, private key or email in the guide, the README or the handoff notes (an @example.com address and an
-  s3://<placeholder> are fine).
-- Its length stays within the design's 400 to 700 lines (design §7.8).
+  key, private key or email in the guide, the README or the handoff notes (README's first@example.com and
+  second@example.com and an s3://<placeholder> are fine).
+- Its length stays within 400 to 760 lines (design §7.8 and §8.6).
 
 The guide's numbers are checked by rerunning its examples (the plan's Task 4), not here.
 """
@@ -43,11 +44,20 @@ LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
 HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 FENCE = re.compile(r"^\s*(```|~~~)")
 
+# Single words the page builds from pieces, so that only the first word is a literal: a word here may be quoted as the first
+# word of a longer literal. The value says where the page composes it. Every other single word must be a whole literal.
+COMPOSED = {
+    "Caveats": '"Caveats (" + count: the card, the details panel and the side panel (js/details.js, js/guided.js)',
+}
+
+# An address that is not one of README's two placeholders (the lookbehind stops a match from starting inside one).
+EMAIL = (r"(?<![\w.+-])(?!(?:first|second)@example\.com(?![\w-]|\.[\w-]))[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+
 SECRETS = {
     "a 12-digit number (an account id)": r"(?<!\d)\d{12}(?!\d)",
     "a CloudFront address": r"cloudfront\.net",
     "an AWS address": r"amazonaws\.com",
-    "an email address other than an @example.com placeholder": r"[\w.+-]+@(?!example\.com\b)[\w-]+(?:\.[\w-]+)+",
+    "an email address other than the README's placeholders (first@example.com, second@example.com)": EMAIL,
     "a bucket-style name": r"prediction-market-arb-",
     "an S3 address that is not a placeholder (s3://<bucket>, s3://$X, s3://{x})": r"s3://(?![<${])",
     "the Glue database name": r"prediction_market_arb",
@@ -148,10 +158,14 @@ def _regex(src, i):
     raise ValueError(f"an unterminated regex literal at offset {i}")
 
 
+class Part(str):
+    """A text piece of a template literal that has `${…}` in it: part of a longer string, not a whole literal."""
+
+
 def _template(src, i, pieces):
-    """Adds the text pieces of the `…${…}…` literal starting at i (its expressions scanned as code) to `pieces`;
-    returns the index after it."""
-    j, buf = i + 1, []
+    """Adds the text pieces of the `…${…}…` literal starting at i (its expressions scanned as code) to `pieces`, each as
+    (start, end, text), a `Part` when the literal has an expression; returns the index after it."""
+    j, buf, start, own = i + 1, [], i + 1, []
     while j < len(src):
         c = src[j]
         if c == "\\":
@@ -159,12 +173,18 @@ def _template(src, i, pieces):
             j += 2
             continue
         if c == "`":
-            pieces.append("".join(buf))
+            own.append(len(pieces))
+            pieces.append((start, j, "".join(buf)))
+            if len(own) > 1:
+                for k in own:
+                    pieces[k] = (*pieces[k][:2], Part(pieces[k][2]))
             return j + 1
         if src.startswith("${", j):
-            pieces.append("".join(buf))
+            own.append(len(pieces))
+            pieces.append((start, j, "".join(buf)))
             buf = []
             j = _code(src, j + 2, pieces, in_expression=True)
+            start = j
             continue
         buf.append(c)
         j += 1
@@ -172,8 +192,9 @@ def _template(src, i, pieces):
 
 
 def _code(src, i, pieces, in_expression=False):
-    """Scans JavaScript code from i, adding every string literal's text to `pieces` and skipping comments and regex
-    literals. Inside a template expression it returns the index after the } that closes it, else the end."""
+    """Scans JavaScript code from i, adding every string literal's text to `pieces` (as (start, end, text): where the text
+    lies in `src`, the quotes left out) and skipping comments and regex literals. Inside a template expression it returns
+    the index after the } that closes it, else the end."""
     depth, last = 0, ""
     while i < len(src):
         c = src[i]
@@ -188,8 +209,9 @@ def _code(src, i, pieces, in_expression=False):
                 raise ValueError(f"an unterminated comment at offset {i}")
             i = end + 2
         elif c in "'\"":
-            text, i = _quoted(src, i)
-            pieces.append(text)
+            text, end = _quoted(src, i)
+            pieces.append((i + 1, end - 1, text))
+            i = end
             last = "literal"
         elif c == "`":
             i = _template(src, i, pieces)
@@ -217,11 +239,30 @@ def _code(src, i, pieces, in_expression=False):
     return i
 
 
-def js_literals(src):
-    """The text of every string literal of JavaScript `src` (a template literal as its pieces), comments left out."""
+def _literal_spans(src):
+    """(start, end, text) of every string literal of JavaScript `src` in order (a template literal as its pieces):
+    src[start:end] is the text between the quotes."""
     pieces = []
     _code(src, 0, pieces)
-    return pieces
+    return sorted(pieces)
+
+
+def js_literals(src):
+    """The text of every string literal of JavaScript `src` (a template literal as its pieces), comments left out."""
+    return [text for _, _, text in _literal_spans(src)]
+
+
+def rename_literal(source, old, new):
+    """JavaScript `source` with every string literal whose whole value is `old` (found as js_literals finds them: '…',
+    "…" and a `…` without an expression) rewritten to `new`. Nothing else changes: not a comment, a longer literal that
+    holds `old`, or a piece of a template literal with an expression."""
+    out, last = [], 0
+    for start, end, text in _literal_spans(source):
+        if text == old and not isinstance(text, Part):
+            out += [source[last:start], new]
+            last = end
+    out.append(source[last:])
+    return "".join(out)
 
 
 class _HtmlText(html.parser.HTMLParser):
@@ -242,7 +283,7 @@ class _HtmlText(html.parser.HTMLParser):
 
     def handle_data(self, data):
         if not self.skipping and data.strip():
-            self.pieces.append(data)
+            self.pieces.append(" ".join(data.split()))
 
 
 def page_text(site):
@@ -260,11 +301,14 @@ def page_text(site):
 
 
 def shows(pieces, word):
-    """Whether `word` is in one of the pieces as the guide uses it: a single word as a whole piece or its first word, a
-    phrase anywhere in a piece with word boundaries at its ends."""
+    """Whether `word` is in one of the pieces as the guide uses it: a phrase anywhere in a piece with word boundaries at
+    its ends; a single word as a whole literal (not a piece of a template literal with an expression), or, for a word in
+    COMPOSED, as the first word of a piece. So "Run" is not found in "Run again" or in "Run (Ctrl+Enter)"."""
     if not re.search(r"\s", word):
-        first = re.compile(r"\s*" + re.escape(word) + (r"(?!\w)" if re.match(r"\w", word[-1]) else ""))
-        return any(piece.strip() == word or first.match(piece) for piece in pieces)
+        if word in COMPOSED:
+            first = re.compile(r"\s*" + re.escape(word) + (r"(?!\w)" if re.match(r"\w", word[-1]) else ""))
+            return any(first.match(piece) for piece in pieces)
+        return any(piece == word and not isinstance(piece, Part) for piece in pieces)
     lead = r"(?<!\w)" if re.match(r"\w", word[0]) else ""
     tail = r"(?!\w)" if re.match(r"\w", word[-1]) else ""
     phrase = re.compile(lead + re.escape(word) + tail)
@@ -298,21 +342,47 @@ class ResearchGuideTest(unittest.TestCase):
                          "page words quoted in the guide that the page does not show (infra/site/index.html, js/*.js)")
 
     def test_page_word_check_catches_renames(self):
-        """A renamed label is caught even where a comment, a longer word or another sentence still holds the old
-        text: each rename, on a copy of the page, makes its word go missing."""
-        renames = [("details.js", '}, "Pin details")', '}, "Keep open")', "Pin details"),
-                   ("guide.js", '"Building blocks"', '"Snippets"', "Building blocks"),
-                   ("sqlmode.js", '"To"', '"Until"', "To")]
-        for name, old, new, word in renames:
+        """A renamed label is caught wherever the page has it as a whole literal, and still where a comment, a longer
+        word or another sentence holds the old text: each rename, on a copy of the page, makes its word go missing.
+        Each (file, word, new word) renames the word in every js file of the copy, and the named file must have it."""
+        renames = [("details.js", "Pin details", "Keep open"),
+                   ("guide.js", "Building blocks", "Snippets"),
+                   ("sqlmode.js", "To", "Until"),
+                   ("guided.js", "Run", "Go"),
+                   ("assistant.js", "Ask", "Send"),
+                   ("sqlmode.js", "Undo", "Revert")]
+        for name, word, new in renames:
             with self.subTest(word=word), tempfile.TemporaryDirectory() as tmp:
                 site = os.path.join(tmp, "site")
                 shutil.copytree(SITE, site, ignore=shutil.ignore_patterns("test", "vendor"))
-                path = os.path.join(site, "js", name)
-                source = read(path)
-                self.assertIn(old, source)
-                with open(path, "w", encoding="utf-8") as f:
-                    f.write(source.replace(old, new))
+                self.assertNotEqual(rename_literal(read(os.path.join(site, "js", name)), word, new),
+                                    read(os.path.join(site, "js", name)), f"{name} has no literal {word!r}")
+                for path in glob.glob(os.path.join(site, "js", "*.js")):
+                    renamed = rename_literal(read(path), word, new)
+                    with open(path, "w", encoding="utf-8") as f:
+                        f.write(renamed)
                 self.assertIn(word, missing_page_words(self.text, site))
+
+    def test_rename_literal_changes_whole_literals_only(self):
+        """Only a '…', "…" or expression-free `…` literal that is the word: not a comment, a longer literal or a piece of
+        a template literal with an expression."""
+        source = 'a = "Run"; b = \'Run again\'; // "Run"\nc = `Run ${x}`; d = `${y}Run`; e = "A \\"Run\\" b"; f = `Run`;'
+        self.assertEqual(rename_literal(source, "Run", "Go"),
+                         'a = "Go"; b = \'Run again\'; // "Run"\nc = `Run ${x}`; d = `${y}Run`; e = "A \\"Run\\" b"; f = `Go`;')
+
+    def test_single_words_are_whole_literals(self):
+        """Only a word in COMPOSED is found as the first word of a longer literal; any other single word needs a literal
+        of its own, not a piece of a composed one ("Open " + an id, `Open ${id}`); a phrase may be part of one."""
+        pieces = js_literals('a("Run again"); b("Run (Ctrl+Enter)"); c("Open " + id); d(`Open ${id}`); e(`Caveats (${n})`);'
+                             ' f("Choose fewer days: too many"); g("Go")')
+        self.assertEqual(COMPOSED.keys(), {"Caveats"})
+        self.assertFalse(shows(pieces, "Run"))
+        self.assertFalse(shows(pieces, "Open"))
+        self.assertTrue(shows(pieces, "Caveats"))
+        self.assertTrue(shows(pieces, "Go"))
+        self.assertTrue(shows(pieces, "Choose fewer days"))
+        self.assertTrue(shows(pieces, "Run again"))
+        self.assertFalse(shows(pieces, "fewer"))
 
     def test_italic_names_are_filter_labels(self):
         labels = {m for path in glob.glob(os.path.join(QUERIES, "*.sql")) for m in PARAM.findall(read(path))}
@@ -352,6 +422,12 @@ class ResearchGuideTest(unittest.TestCase):
             with self.subTest(file=os.path.relpath(doc, ROOT)):
                 self.assertEqual(broken, [], "relative links that lead nowhere")
 
+    def test_email_pattern_allows_only_the_placeholders(self):
+        self.assertEqual(re.findall(EMAIL, 'ALERT_EMAILS="first@example.com,second@example.com"; see first@example.com.', re.I), [])
+        for text in ("someone@example.com", "first@example.com.example.org", "xfirst@example.com", "first@example.org",
+                     "a.b+c@mail.example.co.uk"):
+            self.assertNotEqual(re.findall(EMAIL, text, re.I), [], text)
+
     def test_no_secrets(self):
         for path in (GUIDE, README, HANDOFF):
             text = read(path)
@@ -360,9 +436,10 @@ class ResearchGuideTest(unittest.TestCase):
                 self.assertEqual({what: hits for what, hits in found.items() if hits}, {})
 
     def test_length(self):
+        """400 to 760 lines: the design's 400 to 700 (§7.8), with 60 more for the pair explorer and daily report (§8.6)."""
         lines = len(self.text.splitlines())
         self.assertGreaterEqual(lines, 400)
-        self.assertLessEqual(lines, 700)
+        self.assertLessEqual(lines, 760)
 
 
 if __name__ == "__main__":
