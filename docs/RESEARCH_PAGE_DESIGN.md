@@ -26,7 +26,7 @@ web page:
 | 3.J | SQL-mode guidance | done 2026-12-04 |
 | 3.K | Plain-English assistant | done 2026-12-04 |
 | 3.L | Researcher guide | done 2026-12-05 (§7.12, §7.13) |
-| 3.M | Pair explorer and daily report view | design proposed 2026-12-06 (§8) |
+| 3.M | Pair explorer and daily report view | design approved 2026-12-06 (§8); in progress |
 | 3.N | Move the old analyzer scripts to `deprecated/` | done 2026-12-05 (TASKS.md) |
 
 ## 3. Stage 3.F: research tables (approved by Binoy, 2026-11-28)
@@ -1287,7 +1287,7 @@ are in TASKS.md's decisions log. These numbers are this stage's, so a reference 
 | R7 | The fix wave's guide wording minors (Q3, Q4 and Q7b don't show the `uncertain` mark, only Q7a; the glossary's "by default" for Q6; a ragged wrap) wait for Binoy's next round on the guide; no second fix wave | A reader may look for an `uncertain` column in Q3, Q4 or Q7b until then |
 | R8 | Hardening of the page-word test waits for 3.M, the next page work: a first-word match only for composed strings (renames of "Run", "Ask", "Undo" pass today while a longer string starting with the word remains), a renames test less tied to exact source text, a tighter email allowance | A 3.M rename of one of those labels passes the test; 3.M's live walk still catches it |
 
-## 8. Stage 3.M: pair explorer and daily report (proposed 2026-12-06, awaiting Binoy's approval)
+## 8. Stage 3.M: pair explorer and daily report (approved by Binoy, 2026-12-06)
 
 ### 8.1 Why
 

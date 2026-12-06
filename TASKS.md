@@ -2,7 +2,7 @@
 
 Branch: `arch-redesign` · Foundational plan: [docs/ARCHITECTURE_PLAN.md](docs/ARCHITECTURE_PLAN.md)
 
-**Now (2026-12-05):** Stages 0, 2 and 5 done; Stage 1 done except watching Polymarket's book-mismatch rate; Stage 6 done except 6.4's re-verify method; 3.A–3.K done (merged to `main` 2026-12-04, deployed and checked live); 3.L researcher guide done 2026-12-05 (merged and pushed; the page's header link is live). 3.N and 7.2 (handoff notes) done 2026-12-05 and merged to `main`. **Next:** 3.M or Stage 4 (pair discovery). **Open follow-ups:** a Content-Security-Policy for the page; the final reviews' parked items (3.K, 3.L); open questions below.
+**Now (2026-12-05):** Stages 0, 2 and 5 done; Stage 1 done except watching Polymarket's book-mismatch rate; Stage 6 done except 6.4's re-verify method; 3.A–3.K done (merged to `main` 2026-12-04, deployed and checked live); 3.L researcher guide done 2026-12-05 (merged and pushed; the page's header link is live). 3.N and 7.2 (handoff notes) done 2026-12-05 and merged to `main`. **In progress:** 3.M pair explorer and daily report (design approved 2026-12-06, design §8; plan being written). **Then:** Stage 4 (pair discovery). **Open follow-ups:** a Content-Security-Policy for the page; the final reviews' parked items (3.K, 3.L); open questions below.
 
 Status legend: `[ ]` not started · `[~]` in progress · `[x]` done · `[?]` blocked on a decision
 
@@ -367,7 +367,7 @@ Each stage gets a short design for Binoy's approval and is checked before the ne
   - [ ] follow-up (with 3.M, design §7.13 R8): harden the page-word test (first-word match only for composed strings, so renames of "Run", "Ask", "Undo" fail it; the renames test less tied to exact source text; a tighter email allowance)
   - [ ] follow-up (next query-library change): `q09_data_quality.sql`'s header says every other question leaves out incomplete days "unless asked"; Q10 has no such filter
   - [ ] follow-up (with 3.M): `#frame`'s minimum height in `infra/site/index.html` assumes a one-line header (one row of extra scroll when the header wraps on phones)
-- [ ] 3.M Pair explorer (both venues' prices and the gap over time, with episodes and fills marked) and a daily report page (was 3.H)
+- [~] 3.M Pair explorer (both venues' prices and the gap over time, with episodes and fills marked) and a daily report, as a view on the page that reuses the library questions (was 3.H). **Design approved 2026-12-06** ([RESEARCH_PAGE_DESIGN.md §8](docs/RESEARCH_PAGE_DESIGN.md), mockup in `docs/mockups/`); plan `docs/superpowers/plans/2026-12-06-pair-explorer-and-report.md`
 - [x] 3.N Move the old `analysis/analyze_stream.py` and `analyze_maker.py` to `deprecated/`; update the docs (was 3.I). **Done 2026-12-05:** moved with `git mv` (history follows), each with the "DEPRECATED - do not use" header naming its replacement and how to run it from there (`PYTHONPATH=analysis`); the two reproduction tests (`tests/test_episodes.py`, `tests/test_maker_baseline.py`) still run his originals as the reference, now from `deprecated/`, and pass; `deprecated/README.md`, README, the layout table and the ported modules' docstrings updated
 - Earlier notes folded into the design: per-level suspect flag; `pairs` table; research queries (DuckDB has `ASOF JOIN`, Athena doesn't)
 
@@ -634,6 +634,8 @@ Goal: a **separate agent** that periodically compares Kalshi and Polymarket and 
 | 2026-12-05 | Binoy is the project's owner (he pays for the API keys, the cloud and the LLM tokens) and is never treated as an outside party: a key's owner may send it to him privately to store in SSM (the handoff notes and the Kalshi key guide say so) | Binoy |
 | 2026-12-05 | Only Binoy runs terminal commands; researchers use the page. Docs carry no Windows variants or Windows-test caveats, and 7.3's Windows check is dropped | Binoy |
 | 2026-12-05 | Handoff notes: the alarms email Binoy and Vihaan (stated plainly); no speculation about what the laptop recording lost | Binoy |
+| 2026-12-05 | 3.M keeps both parts: the pair explorer, and the daily report as a view on the page that reuses the library questions (not a nightly static page); the report shows one day plus a 14-day strip of headline numbers (option B) | Binoy |
+| 2026-12-06 | 3.M design approved (RESEARCH_PAGE_DESIGN.md §8): layout and behaviour as mocked; Claude's calls checked with it: ECharts 6.1.0 pinned from jsDelivr, Q3 gains `end_utc`, the report follows the questions on incomplete days and opens on the latest complete day, trades drawn at the venue's time, the explorer browser-only and at most 7 days | Binoy |
 
 ## Open questions
 1. **Recorded data is in git.** `data/books.sqlite` (86 MB) and its `-wal`/`-shm` files are committed. GitHub warns on files over 50 MB and blocks files over 100 MB. Proposal: stop tracking `data/` on this branch (`git rm --cached` + `.gitignore`) after migrating to S3. Purging it from git history is a destructive rewrite; Binoy and Vihaan decide.
