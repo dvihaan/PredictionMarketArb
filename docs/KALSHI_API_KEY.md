@@ -148,7 +148,8 @@ If a private key may have leaked, **delete it on Kalshi first**. That revokes it
 
 - **Do** keep a backup of the private key in a password manager if you want one.
 - **Don't** commit `.pem` files, paste them into chat, email them, or put them in the repository folder.
-- **Don't** share the private key between people. Each person creates their own key from their own account.
+- **Don't** share a private key with anyone outside the project. For this project, the key's owner sends it privately
+  to Binoy, who stores it in SSM (Step 3).
 
 ## Current key
 

@@ -125,8 +125,8 @@ It is Claude, on Amazon Bedrock, capped at $50 a month for everyone together, an
 Queries run in your browser (DuckDB) or on Athena. The [researcher guide](RESEARCH_GUIDE.md) ("the guide" below)
 explains how to do the research with the page.
 
-**Alarms.** Nine CloudWatch alarms watch the recorder, both feeds, the uploads and the nightly jobs. They email the
-two addresses Binoy set at deploy time; ask him to make sure one of them is yours.
+**Alarms.** Nine CloudWatch alarms watch the recorder, both feeds, the uploads and the nightly jobs. They email Binoy
+and you.
 
 ## 4. What we learned on the way
 
@@ -140,10 +140,10 @@ two addresses Binoy set at deploy time; ask him to make sure one of them is your
 - **Polymarket's trades arrive late.** Its trade history publishes trades minutes after they happen, seemingly in
   batches about every 5 minutes; in one probe only 22% appeared within 60 s. You expected some lateness, which is why
   your poll re-read the last minute. Polymarket is later than that: the new recorder's poll, still using your 60 s
-  look-back, missed about two thirds of Polymarket's trades. Your laptop recording probably lost a similar share, but
-  no one measured it. Kalshi's trades were complete. The fix is the longer look-back and the nightly re-fetch
-  (section 3). One limit remains: Polymarket's history gives one price per taker order (its average), and its NO-side
-  trades carry no receive time, so simulated fills with the bid resting on Polymarket lean low.
+  look-back, missed about two thirds of Polymarket's trades. Kalshi's trades were complete. The fix is the longer
+  look-back and the nightly re-fetch (section 3). One limit remains: Polymarket's history gives one price per taker
+  order (its average), and its NO-side trades carry no receive time, so simulated fills with the bid resting on
+  Polymarket lean low.
 - **Polymarket changed its taker fee rates on every pair on 2026-11-21:** 29 pairs from 0.05 to 0.01, 3 from 0.04 to
   0.01, and 25 from 0.04 to 0.05. At a 50¢ price (the fee is rate × p × (1 − p)) that cuts the fee by 0.75¢ to 1¢ on
   32 pairs and raises it by 0.25¢ on 25, against typical gaps of about 1¢. The analyses took fees from the pairs
@@ -173,33 +173,19 @@ two addresses Binoy set at deploy time; ask him to make sure one of them is your
   `deprecated/record.py` is kept for reading only.
 
 > **Remove your scheduled task.** `predictionmarketarb-daily-update` runs `python digest.py`. `digest.py` is in
-> `deprecated/` now, so once you pull, the task fails every time it runs. Remove it; the alarm emails replace it
-> (section 3: ask Binoy to make sure they reach you).
+> `deprecated/` now, so once you pull, the task fails every time it runs. Remove it; the alarm emails replace it.
 
 - **Getting in.** Binoy gives you the page's address and password; they are not written in this public repository.
   How to do research with the page is in the [researcher guide](RESEARCH_GUIDE.md): start with its
   [section 2](RESEARCH_GUIDE.md#2-before-you-start), then follow [the route](RESEARCH_GUIDE.md#3-the-route).
-- **Querying from your laptop.** The same tables come to your laptop as DuckDB views, with a local cache; the README's
-  [Querying from a laptop](../README.md#querying-from-a-laptop) shows how. Skip its `out` and `aws` lines, which need
-  AWS access, and set `PMA_URL` and `PMA_PASSWORD` yourself to the address and password Binoy gives you. Its commands
-  are for macOS and Linux. On Windows, set the variables in PowerShell with `$env:PMA_URL = "<address>"` (or
-  `set PMA_URL=<address>` in Command Prompt), and use `.venv\Scripts\python` where it says `.venv/bin/python`. These
-  Windows forms are untested.
 - **The folders.** `recorder/` is the live recorder and the processing code. `analysis/` holds your `edge.py` and
-  `maker.py` and the ported analyses (`python -m analysis.run` rebuilds them on a laptop). `jobs/` is what the job
-  machines run. `research/` holds the query library, one `.sql` file per question. `infra/` holds the AWS stack, the
-  scripts and the research page. `tools/` has utilities such as `query.py`. `tests/` has all the tests, `deprecated/`
-  your originals, and `data/` your SQLite recording. The README's [layout table](../README.md#repository-layout) has
-  more.
-- **Running the tests.** Set up the virtual environment as in the README's
-  [Setup and deploy](../README.md#setup-and-deploy), then run:
-
-  ```bash
-  .venv/bin/python -m unittest discover -s tests
-  ```
-
-  On Windows use `.venv\Scripts\python` (and `.venv\Scripts\pip` in the setup) instead; none of these commands has
-  been tested on Windows. Your tests are in `tests/` with the rest.
+  `maker.py` and the ported analyses. `jobs/` is what the job machines run. `research/` holds the query library, one
+  `.sql` file per question. `infra/` holds the AWS stack, the scripts and the research page. `tools/` has utilities
+  such as `query.py`. `tests/` has all the tests, `deprecated/` your originals, and `data/` your SQLite recording. The
+  README's [layout table](../README.md#repository-layout) has more.
+- **Terminal commands are Binoy's;** you work on the page. For anyone who wants them, the README covers
+  [querying from a laptop](../README.md#querying-from-a-laptop) and [the tests](../README.md#tests). Your tests are
+  in `tests/` with the rest.
 - **Branches.** Finished stages are merged into `main`; the redesign work happens on `arch-redesign`.
 
 ## 6. What's waiting on you
@@ -216,8 +202,6 @@ two addresses Binoy set at deploy time; ask him to make sure one of them is your
 - **Stage 4, pair discovery.** A planned agent will compare the two venues, propose new pairs and spot pairs to drop.
   The first design question is how free it should be: may it add or drop pairs on its own, or only propose them for
   someone to approve? Your rule check is what makes a pair a real hedge, so this is your call as much as Binoy's.
-- **The Windows steps of [`KALSHI_API_KEY.md`](KALSHI_API_KEY.md)** still need confirming on a Windows machine, such
-  as your laptop.
 - **[Same-second opportunity ids](../TASKS.md#open-questions) (open question 5).** An opportunity's id is its pair,
   direction and start time to the second. So separate episodes that start in the same second count as one
   opportunity, and one second apart they count as two. A cleaner rule needs millisecond start times and a chosen
@@ -228,10 +212,9 @@ two addresses Binoy set at deploy time; ask him to make sure one of them is your
   two reproduction tests read that file and skip without it, so keep a copy where they can find it.
 - **The Kalshi API key is Binoy's for now** and can move to your account, as the key guide's
   [rotation section](KALSHI_API_KEY.md#rotating-or-revoking-a-key) describes. You need a verified Kalshi account first
-  (18 or older, with identity verification). Then you create your own read-only key with its Steps 1 and 2 (on your
-  laptop, which also tests the Windows steps). Storing it on AWS (Step 3) needs AWS access, which you don't have, and
-  the key guide says never to share a private key with another person. So work out with Binoy how to store it
-  without sending him the private key; then his key is deleted.
+  (18 or older, with identity verification). Then create your own read-only key with its Steps 1 and 2, and send
+  Binoy the key ID and the private key privately (never commit them). He stores them in SSM Parameter Store, AWS's
+  store for secrets (Step 3), and restarts the recorder; then his key is deleted.
 
 ## 7. Where to read more
 
