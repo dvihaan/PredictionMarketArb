@@ -624,6 +624,122 @@ test("renderResults: a result too large to read is its size and a link to the fi
   assert.match(root.textContent, /3\.0 s on Athena · 2\.0 GB scanned/);
 });
 
+// ---- a link at the end of each row, and a starting sort (3.M) ---------------------------------------------------------------
+
+const exploreAt = (row) => ({ text: "Explore ▸", href: `#explorer/${row[0]}` });
+const links = (root) => byCheck(root, "row-link");
+
+test("renderResults with rowLink: a last column with no header holds one link per row, as the function gave it", () => {
+  const root = mount(sample(), { rowLink: exploreAt });
+  assert.deepEqual(headers(root).map((th) => th.textContent), ["pair_id", "positive_pct", "n", ""]);          // no header text: a label for assistive technology
+  assert.equal(headers(root)[3].getAttribute("aria-label"), "Links");
+  assert.equal(headers(root)[3].getAttribute("scope"), "col");
+  assert.equal(all(headers(root)[3], tag("BUTTON")).length, 0);                                                // nothing to sort by
+  const trs = one(root, tag("TBODY")).children;
+  assert.equal(trs.length, 4);
+  for (const tr of trs) {
+    assert.equal(tr.children.length, 4);
+    assert.equal(all(tr, (n) => n.attributes["data-check"] === "row-link").length, 1);
+  }
+  assert.deepEqual(links(root).map((a) => [a.tagName, a.href, a.textContent]), [
+    ["A", "#explorer/KXOSCARPIC-27-ART", "Explore ▸"], ["A", "#explorer/KXFRENCHPRES-27-EPHI", "Explore ▸"],
+    ["A", "#explorer/KXOSCARACTO-27-ANT", "Explore ▸"], ["A", "#explorer/KXNOPE", "Explore ▸"]]);
+  assert.deepEqual(trs[0].children.slice(0, 3).map((td) => td.textContent), ["KXOSCARPIC-27-ART", "84.3", "592"]);   // the data cells are as before
+});
+
+test("renderResults with rowLink: a row the function gives null for has an empty cell, and a table without rowLink has no extra column", () => {
+  const root = mount(sample(), { rowLink: (row) => (row[2] > 100n ? exploreAt(row) : null) });
+  assert.deepEqual(links(root).map((a) => a.href), ["#explorer/KXOSCARPIC-27-ART", "#explorer/KXFRENCHPRES-27-EPHI"]);
+  assert.deepEqual(one(root, tag("TBODY")).children.map((tr) => tr.children.length), [4, 4, 4, 4]);             // the column is kept, so the cells line up
+  assert.equal(one(root, tag("TBODY")).children[2].children[3].textContent, "");
+  const plain = mount(sample());
+  assert.equal(headers(plain).length, 3);
+  assert.equal(links(plain).length, 0);
+  assert.equal(headers(mount(sample(), { rowLink: null })).length, 3);                                         // null means no links, not an error
+});
+
+test("renderResults with rowLink: each link stays with its row through a sort, a filter and Show more", () => {
+  const rows = Array.from({ length: 1500 }, (_, i) => [`id${i}`, i]);
+  const root = mount({ columns: ["id", "i"], types: ["Utf8", "Int32"], rows, engine: "browser", ms: 1, scannedBytes: null }, { rowLink: exploreAt });
+  const pairs = () => one(root, tag("TBODY")).children.map((tr) => [tr.children[0].textContent, tr.children[2].children[0].href]);
+  const consistent = () => pairs().every(([id, href]) => href === `#explorer/${id}`);
+  assert.equal(pairs().length, 1000);
+  assert.ok(consistent());
+  one(headers(root)[1], tag("BUTTON")).click();
+  one(headers(root)[1], tag("BUTTON")).click();                                                                // i descending
+  assert.deepEqual(pairs()[0], ["id1499", "#explorer/id1499"]);
+  assert.ok(consistent());
+  buttonLabelled(root, "Show more").click();
+  assert.equal(pairs().length, 1500);
+  assert.ok(consistent());
+  one(root, (n) => n.tagName === "INPUT").value = "id14";
+  one(root, (n) => n.tagName === "INPUT").dispatch("input");
+  assert.equal(pairs().length, 111);
+  assert.ok(consistent());
+});
+
+test("renderResults with rowLink: toCsv is unchanged, and the CSV and Excel downloads leave the link column out", async () => {
+  assert.equal(toCsv(["a", "b"], [["x", 1]], ["Utf8", "Int32"]), "a,b\r\nx,1\r\n");
+  const { XLSX, calls } = fakeSheetJs();
+  const root = mount(sample(), { rowLink: exploreAt, load: async () => XLSX });
+  await withDownloads(async (made) => {
+    buttonLabelled(root, "CSV").click();
+    await flush();
+    const lines = new TextDecoder().decode(new Uint8Array(await made[0].arrayBuffer()).subarray(3)).split("\r\n");
+    assert.deepEqual(lines, ["pair_id,positive_pct,n", "KXOSCARPIC-27-ART,84.3,592", "KXFRENCHPRES-27-EPHI,90.5,1400", "KXOSCARACTO-27-ANT,86.4,26", "KXNOPE,,5", ""]);
+    buttonLabelled(root, "Excel").click();
+    await flush();
+    assert.equal(made.length, 2);
+    const [header, ...body] = calls.writes[0].book.sheets[0].sheet.aoa;
+    assert.deepEqual(header, ["pair_id", "positive_pct", "n"]);
+    assert.ok(body.every((r) => r.length === 3));
+  });
+});
+
+test("renderResults with sort: the table starts in that order, marked ▲ or ▼, and a click goes on from there", () => {
+  const sorts = [];
+  const root = mount(sample(), { sort: { col: 1, dir: "desc" }, onSort: (s) => sorts.push(s) });
+  const names = () => bodyRows(root).map((r) => r[0]);
+  assert.equal(bodyRows(root)[0][1], "90.5");                                                                  // the largest of column 1 first
+  assert.deepEqual(names(), ["KXFRENCHPRES-27-EPHI", "KXOSCARACTO-27-ANT", "KXOSCARPIC-27-ART", "KXNOPE"]);     // the empty value last
+  assert.deepEqual(headers(root).map((th) => th.textContent), ["pair_id", "positive_pct ▼", "n"]);
+  assert.equal(headers(root)[1].getAttribute("aria-sort"), "descending");
+  assert.deepEqual(sorts, []);                                                                                 // nothing was clicked
+
+  one(headers(root)[1], tag("BUTTON")).click();                                                                // as after a click to descending: the next is none
+  assert.deepEqual(names(), ["KXOSCARPIC-27-ART", "KXFRENCHPRES-27-EPHI", "KXOSCARACTO-27-ANT", "KXNOPE"]);     // the order of the result
+  assert.deepEqual(headers(root).map((th) => th.textContent), ["pair_id", "positive_pct", "n"]);
+  assert.equal(headers(root)[1].getAttribute("aria-sort"), null);
+  one(headers(root)[1], tag("BUTTON")).click();
+  assert.deepEqual(sorts, [null, { col: 1, dir: "asc" }]);
+
+  const asc = mount(sample(), { sort: { col: 2, dir: "asc" }, onSort: (s) => sorts.push(s) });
+  assert.deepEqual(bodyRows(asc).map((r) => r[2]), ["5", "26", "592", "1400"]);
+  assert.equal(headers(asc)[2].textContent, "n ▲");
+  assert.equal(headers(asc)[2].getAttribute("aria-sort"), "ascending");
+  one(headers(asc)[2], tag("BUTTON")).click();
+  assert.deepEqual(bodyRows(asc).map((r) => r[2]), ["1400", "592", "26", "5"]);
+  assert.deepEqual(sorts.at(-1), { col: 2, dir: "desc" });
+});
+
+test("renderResults with sort: it holds under the filter and the downloads, and a sort that names no column of the result is ignored", async () => {
+  const root = mount(sample(), { sort: { col: 1, dir: "desc" } });
+  one(root, (n) => n.tagName === "INPUT").value = "OSCAR";
+  one(root, (n) => n.tagName === "INPUT").dispatch("input");
+  assert.deepEqual(bodyRows(root).map((r) => r[0]), ["KXOSCARACTO-27-ANT", "KXOSCARPIC-27-ART"]);
+  await withDownloads(async (made) => {
+    buttonLabelled(root, "CSV").click();
+    await flush();
+    const lines = new TextDecoder().decode(new Uint8Array(await made[0].arrayBuffer()).subarray(3)).split("\r\n");
+    assert.deepEqual(lines.slice(1, 3), ["KXOSCARACTO-27-ANT,86.4,26", "KXOSCARPIC-27-ART,84.3,592"]);
+  });
+  for (const bad of [{ col: -1, dir: "asc" }, { col: 3, dir: "asc" }, { col: 0, dir: "sideways" }, { col: "x", dir: "asc" }, null]) {
+    const same = mount(sample(), { sort: bad });
+    assert.deepEqual(bodyRows(same).map((r) => r[0]), ["KXOSCARPIC-27-ART", "KXFRENCHPRES-27-EPHI", "KXOSCARACTO-27-ANT", "KXNOPE"], JSON.stringify(bad));
+    assert.deepEqual(headers(same).map((th) => th.textContent), ["pair_id", "positive_pct", "n"], JSON.stringify(bad));
+  }
+});
+
 // ---- the page's CSS covers the classes results.js uses ---------------------------------------------------------------------
 
 test("results.js has no invisible character in it: the byte-order mark is written as an escape", () => {

@@ -4,7 +4,10 @@
 // so do the downloads, which hold the rows loaded; Athena's own file is offered as a link. A result too large to read at all
 // (`tooLarge`) is that link and its size, with no table.
 //
-//     renderResults(container, result, {onSort, onFilter})          // result: the Result of js/engines.js
+//     renderResults(container, result, {onSort, onFilter, rowLink, sort})    // result: the Result of js/engines.js
+//
+// `rowLink(row)` ({text, href} or null) adds a last column with no header and a link in each row that has one (the explorer's
+// "Explore ▸" in Guided); the downloads leave it out. `sort` ({col, dir}) is the order the table starts in, as after a click.
 //
 // Everything before the last section ("the table on the page") is pure (no DOM), so Node tests it. A row is an array of values
 // as the engine gave them (Arrow values in the browser, strings from the CSV on Athena); `types` are the Arrow type names
@@ -285,8 +288,12 @@ function save(doc, blob, name) {
 /** Draws `result` in `container` (replacing what is there): a toolbar (row count, time and engine, filter box, CSV and Excel),
  *  the table with sortable headers (a click: ascending ▲, descending ▼, none) and "Show more" under each page of 1,000 rows.
  *  `onSort({col, dir})` (null when the sort is cleared) and `onFilter(text)` hear each change; `debounceMs` is the pause after
- *  typing before the filter is applied; `load` gives SheetJS for the Excel download (a test passes a fake). */
-export function renderResults(container, result, { onSort, onFilter, debounceMs = 150, load } = {}) {
+ *  typing before the filter is applied; `load` gives SheetJS for the Excel download (a test passes a fake).
+ *  `rowLink(row)` gives {text, href} or null: with it the table has one more column, last, whose header has no text (a screen reader
+ *  hears "Links") and which holds an <a data-check="row-link"> for each row that has a link. CSV and Excel do not hold it.
+ *  `sort` ({col, dir}: a column of the result and "asc" or "desc", the values `nextSort` makes) is the order the table starts in,
+ *  marked and continued by a click exactly as if the user had clicked to it; `onSort` is not told of it. Anything else is ignored. */
+export function renderResults(container, result, { onSort, onFilter, debounceMs = 150, load, rowLink, sort: startSort } = {}) {
   const doc = container.ownerDocument;
   const { columns, rows } = result;
   const capped = result.capped ?? null;
@@ -303,10 +310,12 @@ export function renderResults(container, result, { onSort, onFilter, debounceMs 
   const kinds = columns.map((_, j) => columnKind(rows, j, types[j]));
   const align = (j) => (kinds[j] === "number" ? "n" : "");
 
-  let sort = null;                                                     // {col, dir} or null
+  const startsSorted = Number.isInteger(startSort?.col) && startSort.col >= 0 && startSort.col < columns.length
+    && (startSort.dir === "asc" || startSort.dir === "desc");
+  let sort = startsSorted ? { col: startSort.col, dir: startSort.dir } : null;   // {col, dir} or null
   let filter = "";
   let filtered = rows;                                                 // the rows that match the filter
-  let view = rows;                                                     // ... in the sort order: what the table and the downloads hold
+  let view = sort ? sortRows(rows, sort.col, sort.dir, types) : rows;  // ... in the sort order: what the table and the downloads hold
   let shownRows = 0;                                                   // how many of `view` are in the table
 
   const total = el(doc, "b", { "data-check": "results-count" });
@@ -336,10 +345,22 @@ export function renderResults(container, result, { onSort, onFilter, debounceMs 
   const tbody = el(doc, "tbody");
   const more = el(doc, "div", { className: "results-more" });
   const moreButton = el(doc, "button", { "data-check": "more" }, "Show more");
-  const wrap = el(doc, "div", { className: "tablewrap" }, el(doc, "table", {}, el(doc, "thead", {}, el(doc, "tr", {}, ...heads)), tbody));
+  const linkHead = [];                                                 // the last column of row links, outside `heads` (nothing to sort or mark)
+  if (rowLink) {
+    const th = el(doc, "th", {});
+    th.setAttribute("scope", "col");
+    th.setAttribute("aria-label", "Links");
+    linkHead.push(th);
+  }
+  const wrap = el(doc, "div", { className: "tablewrap" }, el(doc, "table", {}, el(doc, "thead", {}, el(doc, "tr", {}, ...heads, ...linkHead)), tbody));
 
+  const linkCell = (row) => {
+    const link = rowLink(row);
+    return el(doc, "td", {}, ...(link ? [el(doc, "a", { href: link.href, "data-check": "row-link" }, link.text)] : []));
+  };
   const rowEl = (row) => el(doc, "tr", {}, ...cellsOf(row, types).map((text, j) =>
-    el(doc, "td", { className: align(j), textContent: text, ...(text.length > 60 ? { title: text } : {}) })));    // long text is cut short by the CSS: its title has all of it
+    el(doc, "td", { className: align(j), textContent: text, ...(text.length > 60 ? { title: text } : {}) })),    // long text is cut short by the CSS: its title has all of it
+    ...(rowLink ? [linkCell(row)] : []));
 
   const drawMore = () => {
     if (view.length === 0) {

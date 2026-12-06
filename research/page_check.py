@@ -301,7 +301,8 @@ WATCH = """() => {
 }"""
 
 # The table the page drew, all of it: "Show more" is pressed until it is gone, so long as the table has no more than `maxPages`
-# pages of 1,000 rows (null otherwise, with nothing read). Cells are read as the page shows them.
+# pages of 1,000 rows (null otherwise, with nothing read). Cells are read as the page shows them. The columns are the ones with a
+# header button, which the result's columns are: the last column of "Explore" links (no button) is not part of the result.
 READ_ROWS = """(maxPages) => {
   const results = document.querySelector('[data-check="results"]');
   const more = () => results.querySelector('[data-check="more"]');
@@ -311,9 +312,10 @@ READ_ROWS = """(maxPages) => {
     button.click();
   }
   const table = results.querySelector("table");
+  const heads = [...table.tHead.rows[0].cells].filter((th) => th.querySelector("button"));
   return [
-    [...table.tHead.rows[0].cells].map((th) => th.querySelector("button").firstChild.textContent),
-    [...table.tBodies[0].rows].map((tr) => [...tr.cells].map((td) => td.textContent)),
+    heads.map((th) => th.querySelector("button").firstChild.textContent),
+    [...table.tBodies[0].rows].map((tr) => [...tr.cells].slice(0, heads.length).map((td) => td.textContent)),
   ];
 }"""
 

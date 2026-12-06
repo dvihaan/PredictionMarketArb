@@ -8,9 +8,10 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { Browser, Runner, THRESHOLD_BYTES } from "../js/engines.js";
+import { exploreLink } from "../js/explore-data.js";
 import {
-  ALL_QUESTIONS_HASH, CHANGED_NOTE, CHOOSE, canRun, createRunSession, handOverEngine, engineChoice, engineText, fieldSpecs, groupQueries, hashFor, liveSql, openInSql,
-  parseHash, railLabel, runOn, sameValues, sizeText,
+  ALL_QUESTIONS_HASH, CHANGED_NOTE, CHOOSE, canRun, createRunSession, exploreRowLink, handOverEngine, engineChoice, engineText, fieldSpecs, groupQueries, hashFor,
+  liveSql, openInSql, parseHash, railLabel, runOn, sameValues, sizeText,
 } from "../js/guided.js";
 import { fill, parse, resolveDefaults } from "../js/library.js";
 
@@ -680,4 +681,41 @@ test("Open in SQL mode from a question with the engine note 'athena' (Q6, Q8) ch
   const ctx = { navigate: () => {} };
   openInSql(ctx, "SELECT 6", { from: "a", to: "b" }, "athena");
   assert.deepEqual([ctx.pendingSql, ctx.pendingEngine], ["SELECT 6", "athena"]);
+});
+
+// ---- Explore links in the results table (3.M) ----------------------------------------------------------------------------
+
+const Q3 = "q03_opportunities";
+const Q3_COLUMNS = ["start_utc", "end_utc", "date", "pair_id", "direction", "kalshi_question", "profit"];
+const Q3_ROWS = [
+  ["2026-11-29 10:04:41", "2026-11-29 10:07:33", "2026-11-29", PAIRS[1], "P_NO+K_YES", "Will it?", "1.50"],
+  ["2026-11-29 00:02:00", "2026-11-29 00:03:00", "2026-11-29", PAIRS[0], "P_YES+K_NO", "Will they?", "0.25"],
+  ["2026-11-29 11:00:00", "2026-11-29 11:01:00", "2026-11-29", null, "P_YES+K_NO", "No pair", "0.10"],                // no pair: no link
+];
+
+test("exploreRowLink: each row of a Q3 result gets 'Explore ▸' with exactly the address exploreLink gives", () => {
+  const values = { ...defaultsOf(Q3), from: "2026-11-23", to: "2026-11-29" };
+  const rowLink = exploreRowLink(Q3, { columns: Q3_COLUMNS, rows: Q3_ROWS }, values, DATES);
+  assert.equal(typeof rowLink, "function");
+  for (const row of Q3_ROWS.slice(0, 2)) {
+    const href = exploreLink(Q3, Q3_COLUMNS, row, values, DATES);
+    assert.match(href, /^#explorer\//);
+    assert.deepEqual(rowLink(row), { text: "Explore ▸", href });
+  }
+  assert.equal(rowLink(Q3_ROWS[2]), null);                                                           // a row without its pair has none
+});
+
+test("exploreRowLink: Q1, Q2 and Q7a rows link too; a Q9 result (or any question the explorer does not know) gets no links at all", () => {
+  const values = { ...defaultsOf(Q1), from: "2026-11-23", to: "2026-11-29" };
+  const q1 = { columns: ["pair_id", "family"], rows: [[PAIRS[0], "oscars"]] };
+  assert.equal(exploreRowLink(Q1, q1, values, DATES)(q1.rows[0]).href, exploreLink(Q1, q1.columns, q1.rows[0], values, DATES));
+  const q2 = { columns: ["minute_utc", "covered_s"], rows: [["2026-11-29 10:04", "60.0"]] };
+  assert.equal(exploreRowLink(Q2, q2, { ...values, pair: PAIRS[0] }, DATES)(q2.rows[0]).href,
+               exploreLink(Q2, q2.columns, q2.rows[0], { ...values, pair: PAIRS[0] }, DATES));
+  const q7 = { columns: ["fill_utc", "pair_id"], rows: [["2026-11-29 10:04:41", PAIRS[1]]] };
+  assert.match(exploreRowLink("q07a_maker_fills", q7, values, DATES)(q7.rows[0]).href, /^#explorer\//);
+  for (const id of ["q09_data_quality", "q04_survival", "q10_pairs"]) {
+    assert.equal(exploreRowLink(id, { columns: ["date", "pair_id", "minute_utc"], rows: [["2026-11-29", PAIRS[0], "2026-11-29 10:04"]] }, values, DATES), null, id);
+  }
+  assert.equal(exploreRowLink(Q3, { columns: Q3_COLUMNS, rows: [] }, values, DATES), null);          // no rows, nothing to link
 });

@@ -14,6 +14,7 @@ import { estimateBytes, namedTables } from "./data.js";
 import { cardModel, mountDetails, questionNumber, renderAllQuestions } from "./details.js";
 import { copyOnClick, el } from "./dom.js";
 import { pickEngine, runAthena } from "./engines.js";
+import { exploreLink } from "./explore-data.js";
 import { FillError, fillSegments, resolveDefaults } from "./library.js";
 import { renderResults } from "./results.js";
 
@@ -344,6 +345,20 @@ export async function runOn(ctx, { engine, sql, tables, from, to }, { signal, st
   return ctx.browser.runWith(ctx.manifest, tables, from, to, sql, { stale });
 }
 
+// ---- Explore links -------------------------------------------------------------------------------------------------------
+
+/** `renderResults`' `rowLink` for `result`, the Result of question `qid` run with filters `values` (the ones it was made with,
+ *  not the form's now): each row gets "Explore ▸" to the explorer (js/explore-data.js `exploreLink`), a row without its pair or
+ *  time none. null when no row has a link (a question the explorer does not know, no rows), so the table has no empty column.
+ *  `dates` is [first, last] day with results. */
+export function exploreRowLink(qid, result, values, dates) {
+  const rowLink = (row) => {
+    const href = exploreLink(qid, result.columns, row, values, dates);
+    return href && { text: "Explore ▸", href };
+  };
+  return result.rows.some(rowLink) ? rowLink : null;
+}
+
 // ---- Open in SQL mode ----------------------------------------------------------------------------------------------------
 
 /** Hands `sql` to SQL mode and goes there: SQL mode's own `ctx.openInSql(sql, range, engine)` once there is one; until then the SQL,
@@ -444,6 +459,7 @@ function mountQuestion(doc, main, ctx, parsed) {
   let forced = null;                                      // "browser" or "athena" while the user has chosen, null for Auto
   let current = null;                                     // {live, choice} for the filters as they are now
   let ranEngine = null;                                   // where the latest run went
+  let ranValues = null;                                   // the filters it was made with (the form goes on changing `values`)
 
   // The question
   const why = disclosure(doc, "Why it matters", el(doc, "p", {}, model.why));
@@ -506,7 +522,7 @@ function mountQuestion(doc, main, ctx, parsed) {
     ui: {
       setStatus,
       setStale: (on) => results.classList.toggle("stale", on),
-      draw: (result) => renderResults(results, result),
+      draw: (result) => renderResults(results, result, { rowLink: exploreRowLink(qid, result, ranValues, ctx.dates) }),
       clear: () => {
         results.replaceChildren();
         results.classList.remove("stale");
@@ -576,6 +592,7 @@ function mountQuestion(doc, main, ctx, parsed) {
     updateAddress();
     const { live, choice } = current;
     ranEngine = choice.engine;
+    ranValues = { ...values };
     session.start(values, (handles) => runOn(ctx, { engine: choice.engine, sql: live.sql, tables: choice.tables, from: choice.from, to: choice.to }, handles));
   }
 

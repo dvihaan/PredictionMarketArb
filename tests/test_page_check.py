@@ -825,6 +825,31 @@ class LocalPageTest(unittest.TestCase):
 
     # -- things of the page that only a browser shows ----------------------------------------------------------------------
 
+    def test_a_q1_result_links_each_row_to_the_explorer_and_a_q10_result_has_no_link_column(self):
+        """Guided's table of a question the explorer knows (Q1, Q2, Q3, Q7a) ends in a column of "Explore" links, one per row,
+        made from the filters the run had; another question's table has no such column."""
+        page = self.page("#guided/q01_gap_overview")
+        page.fill("#f-from", "2026-11-20")
+        page.click('[data-check="run"]')
+        page.wait_for_selector('[data-check="results"] table')
+        rows = page.locator('[data-check="results"] tbody tr').count()
+        hrefs = page.eval_on_selector_all('[data-check="results"] a[data-check="row-link"]',
+                                          "(links) => links.map((a) => a.getAttribute('href'))")
+        self.assertGreater(rows, 0)
+        self.assertEqual(len(hrefs), rows)
+        for href in hrefs:
+            self.assertRegex(href, r"^#explorer/[^?]+\?from=2026-11-20&to=")
+        headers = page.locator('[data-check="results"] thead th')
+        self.assertEqual(headers.count(), page.locator('[data-check="results"] thead th button').count() + 1)
+        self.assertEqual(headers.last.get_attribute("aria-label"), "Links")
+
+        page = self.page("#guided/q10_pairs")
+        page.click('[data-check="run"]')
+        page.wait_for_selector('[data-check="results"] table')
+        self.assertEqual(page.locator('[data-check="results"] a[data-check="row-link"]').count(), 0)
+        self.assertEqual(page.locator('[data-check="results"] thead th').count(),
+                         page.locator('[data-check="results"] thead th button').count())
+
     def test_open_in_sql_mode_from_q1_lands_with_its_sql_and_days(self):
         page = self.page("#guided/q01_gap_overview")
         page.fill("#f-from", "2026-11-20")                       # not the SQL mode default (the last 7 days with data)
