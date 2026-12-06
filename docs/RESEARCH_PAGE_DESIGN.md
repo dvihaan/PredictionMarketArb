@@ -25,7 +25,7 @@ web page:
 | 3.I | Research page: guided mode and SQL mode | done 2026-12-04 |
 | 3.J | SQL-mode guidance | done 2026-12-04 |
 | 3.K | Plain-English assistant | done 2026-12-04 |
-| 3.L | Researcher guide | in progress (§7) |
+| 3.L | Researcher guide | done 2026-12-05 (§7.12, §7.13) |
 | 3.M | Pair explorer and daily report page | not started |
 | 3.N | Move the old analyzer scripts to `deprecated/` | not started |
 
@@ -1128,11 +1128,11 @@ example and its expected result → where to go next. Features are introduced at
 |---|---|---|---|
 | 1 | Which pairs are we looking at, and which can we trust? | Q10 pairs | Guided mode, filters, sorting; read-close vs template-read (rule differences) |
 | 2 | Which days can we trust? | Q9 data quality | Date filters, incomplete days, suspect rows; choosing a range |
-| 3 | Do gaps exist after fees? (H1) | Q1 gap overview, then Q2 for one pair | Links that reproduce a result; a filter that must be chosen (Q2's pair); closed markets |
+| 3 | Do gaps exist after fees? (claim 1) | Q1 gap overview, then Q2 for one pair | Links that reproduce a result; a filter that must be chosen (Q2's pair); closed markets |
 | 4 | Are the gaps real, or stale quotes? (staleness) | Q5 stale quotes, Q6 who moves first | Engines: why Q6 and Q8 run on Athena, what Auto does |
-| 5 | Could anyone trade them? (H2) | Q3 opportunities (actionable), Q4 survival by reaction time | Reading an opportunity: depth, duration, reaction time |
-| 6 | Is it worth the money and the risk? (H3, rule differences) | Q3's return vs the T-bill and capital; back to Q10 for rule status | What "actionable" requires |
-| 7 | Does patience pay? (H4) | Q7b maker summary, Q7a fills, Q7c Vihaan's baseline models | Model settings (cancel model, latency) |
+| 5 | Could anyone trade them? (claim 2, taker) | Q3 opportunities (actionable), Q4 survival by reaction time | Reading an opportunity: depth, duration, reaction time |
+| 6 | Is it worth the money and the risk? (claim 2's return; rule differences) | Q3's return vs the T-bill and capital; back to Q10 for rule status | What "actionable" requires |
+| 7 | Does patience pay? (claim 2, maker) | Q7b maker summary, Q7a fills, Q7c Vihaan's baseline models | Model settings (cancel model, latency) |
 | 8 | Is it a few pairs or the market? | Q1 and Q7b sorted by share; Q8 market activity | Downloading (CSV/Excel) to look further |
 | 9 | Going beyond the library | Open in SQL mode; the tables panel; building blocks; checks; the data range; the assistant | SQL mode and the assistant: asking well, reviewing the SQL, "Put in the editor", limits and cost |
 | 10 | Starter projects | `docs/RESEARCH_QUESTIONS.md` §7's additional points: how gaps close, gaps by topic, gaps as resolution nears, before and after Polymarket's fee change, around big trades | How to plan a new question: which tables, which existing query to start from |
@@ -1159,7 +1159,7 @@ example and its expected result → where to go next. Features are introduced at
   and a latency). The guide says so, compares each with its own yardstick (Q3 against the T-bill; Q7 live against Q7c,
   Vihaan's baseline) and uses the cautious cancel model with a 1 s latency as Q7's headline settings (the earlier
   finding's).
-- **The fee change** is a known fact, not a question: from Nov 21 most Polymarket taker rates changed (TASKS.md, 2026-12-02:
+- **The fee change** is a known fact, not a question: from Nov 21 all 57 Polymarket taker rates changed (TASKS.md, 2026-12-02:
   29 pairs 0.05 → 0.01, 3 pairs 0.04 → 0.01, 25 pairs 0.04 → 0.05), and every analysis uses each day's published rates.
   Step 10 keeps "before and after" as a starter, with the caveat that comparing Nov 16–20 with later days mixes the fee
   change with everything else that changed.
@@ -1234,3 +1234,55 @@ The guide's first part, at this level of detail; the writer polishes the wording
    real orders; some pairs' rules were read only on a sibling market; the data has holes, marked rather than guessed.
 9. **What comes next.** More weeks of data; the starter projects; charts of a pair over time (3.M); finding new pairs
    automatically (Stage 4).
+
+### 7.12 Results (2026-12-04/05)
+
+- **The guide:** [docs/RESEARCH_GUIDE.md](RESEARCH_GUIDE.md), 699 lines (0aab8fe, fcddd30, 59656b2, 8cf7ed7), with
+  `tests/test_research_guide.py` (7 tests). The tests check that every quoted page word is a real string or text on the
+  page (comments skipped), that every italic filter name is a query's filter label, and that query ids exist and links
+  resolve. They also check for secrets in the guide and the README, and the length.
+- **Links:** the README's first line, and a "Researcher guide" link in the page header (both modes) to the guide on
+  GitHub's `main` (9c1170a, underlined in fcddd30). The header link goes live when `main` holds the guide and the page
+  is published (`infra/update.sh site`).
+- **Examples:** every "try it" is on Nov 24–30. "What we know so far" covers Nov 21–Dec 3, and Nov 16–20 is kept apart
+  as before the fee change. They come from 28 runs of the library on the laptop over the published results.
+- **Checks:**
+  - All 28 runs were rerun before the stage closed: no difference.
+  - The filtered runs give the guide's numbers: Q10 template-read 26, Q3 *Actionable only* 13, Q3 *Minimum profit*
+    1 → 132.
+  - Step 10's SQL (Q1 by family) gives identical results in the browser's DuckDB and on Athena: 9 rows, 57 pairs,
+    `google_yis` first at 62.4.
+  - Every step was walked on the live page in a headless browser, and today's trades were queried on Athena. There
+    were no mismatches and no page errors.
+- **Reviews:**
+  - Task 2 review (Opus): one Important (Q2's From/To default to the latest day only), fixed in round 1 with the
+    minors.
+  - Binoy's first read (2026-12-05): step 10's Tests column and the narrative's numbers from other documents stay; four
+    polish fixes.
+  - Final review (Opus): 0 Critical, 4 Important, 8 Minor, fixed in one wave (8cf7ed7) and re-reviewed clean. The
+    Important ones: the README's cost note and its one-address deploy example; the guide said Q3, Q4 and Q7 leave out
+    suspect rows, but they keep them; the page-word test missed renames.
+- **Follow-ups (TASKS.md 3.L):**
+  - Q9's header says every other question leaves out incomplete days, but Q10 has no such filter.
+  - `#frame`'s minimum height assumes a one-line header.
+  - The page-word test's hardening (R8).
+  - The guide wording minors (R7) wait for Binoy's detailed read.
+
+### 7.13 Rulings made in execution (3.L)
+
+Claude's calls where the plan was silent, wrong or in conflict, each with what it costs if wrong. Binoy's own decisions
+are in TASKS.md's decisions log. These numbers are this stage's, so a reference reads "§7.13 R7".
+
+| # | Ruling | Cost if wrong |
+|---|---|---|
+| P1 | Page words are bold-quoted only where they occur verbatim in the page's source; composed labels ("Open Q4") are written plainly and rest on the live walk | A reader sees "Open Q4" without bold |
+| P2 | The header link points at GitHub's `main`, so `main` must be pushed before `update.sh site` publishes it; pushing is Binoy's call | The link shows GitHub's 404 until `main` is pushed |
+| P3 | Q7's headline settings are named with the page's words ("pessimistic", 1000 ms; both defaults) and "pessimistic" is explained as the cautious model | None |
+| R1 | The links (Task 3) were built alongside the guide (Task 2): disjoint files | A trivial re-merge of README.md |
+| R2 | The guide review's minors went into its first fix round with the Important item, since the guide is prose the owner reads next | A larger fix diff to re-review |
+| R3 | The final review's fixes went to the guide's writer in one wave; the design doc's and trackers' parts (stale labels, §7.5's H1–H4, §7.6's "most") were done by the controller with this section | None |
+| R4 | The narrative's "some pairs … sibling market" became "26 of 57 … on one pair of their family" although Binoy reviewed the narrative: his ruling covered step 10's Tests column and the doc-sourced numbers, and the old wording was inaccurate | Binoy reverts one phrase |
+| R5 | Q9's header wording and `#frame`'s minimum height are logged as follow-ups, not fixed: query-library and page work outside §7.10 | One wording slip on Q9's card; a row of extra scroll when the header wraps |
+| R6 | Set aside after the final review: the header link's referrer (the page already sends its origin to two CDNs; GitHub shows referrers only to the repository's admins); the README at 333 lines (tables); TASKS.md's Stage 6 line naming the bucket pattern with an `<account>` placeholder, the workgroup and the database (public on `main` since Stage 6; both equal the allowed stack name); the machines following `arch-redesign` after the merge goes to Binoy | None of these exposes anything new |
+| R7 | The fix wave's guide wording minors (Q3, Q4 and Q7b don't show the `uncertain` mark, only Q7a; the glossary's "by default" for Q6; a ragged wrap) wait for Binoy's next round on the guide; no second fix wave | A reader may look for an `uncertain` column in Q3, Q4 or Q7b until then |
+| R8 | Hardening of the page-word test waits for 3.M, the next page work: a first-word match only for composed strings (renames of "Run", "Ask", "Undo" pass today while a longer string starting with the word remains), a renames test less tied to exact source text, a tighter email allowance | A 3.M rename of one of those labels passes the test; 3.M's live walk still catches it |

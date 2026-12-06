@@ -16,7 +16,7 @@ reviews; the page link is published after the merge to `main`.
 
 **Spec:** `docs/RESEARCH_PAGE_DESIGN.md` §7 (approved by Binoy 2026-12-04), with §7.11 the narrative.
 
-**Progress:** approved 2026-12-04. Done: Task 1 (example data), Task 2 (the guide, 693 lines, and its test; reviewed, one fix round; 0aab8fe, fcddd30), Task 3 (links, 9c1170a), Task 4 (every number rerun and every step walked on the live page: no mismatch); Task 5 Step 1 (Binoy's first read 2026-12-05: step 10's Tests column and the narrative's numbers from the docs stay; four polish fixes, 59656b2). Next: Task 5 Step 2, the final review.
+**Progress:** approved 2026-12-04. Done: Task 1 (example data), Task 2 (the guide, 693 lines, and its test; reviewed, one fix round; 0aab8fe, fcddd30), Task 3 (links, 9c1170a), Task 4 (every number rerun and every step walked on the live page: no mismatch); Task 5 Step 1 (Binoy's first read 2026-12-05: step 10's Tests column and the narrative's numbers from the docs stay; four polish fixes, 59656b2), Step 2 (final review, Opus: 4 Important and 8 Minor, fixed in 8cf7ed7, re-reviewed clean), Step 3 (design §7.12 results, §7.13 rulings; TASKS 3.L done). Next: Step 4, on Binoy's go: merge, push `main`, `update.sh site`.
 
 ## Global Constraints
 
@@ -131,8 +131,8 @@ links to and Task 4 checks.
 ### Task 5 (Controller with Binoy): Review, merge, publish
 
 - [x] **Step 1:** Binoy reads the guide; his changes go back to the writer as one round.
-- [ ] **Step 2:** Final whole-branch review of the stage (opus) and its single fix wave, as in 3.I–3.K.
-- [ ] **Step 3:** Rulings into design §7 (a "Rulings made in execution" table, as §6.11); TASKS.md 3.L done; the plan's
+- [x] **Step 2:** Final whole-branch review of the stage (opus) and its single fix wave, as in 3.I–3.K.
+- [x] **Step 3:** Rulings into design §7 (a "Rulings made in execution" table, as §6.11); TASKS.md 3.L done; the plan's
   Progress line.
 - [ ] **Step 4:** On Binoy's go: merge `arch-redesign` into `main` locally (fast-forward), then `infra/update.sh site`
   so the header link goes live once `main` holds the guide; check the link opens the guide.
