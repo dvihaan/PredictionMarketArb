@@ -231,6 +231,23 @@ class Q03Test(EpisodeCase):
         row, = self.q3()
         self.assertEqual((row[0], row[1], row[7], row[8]), ("2026-11-20 10:00:00", "2026-11-20 10:01:41", 40.7, 2))
 
+    def test_end_utc_is_the_latest_end_even_if_an_earlier_episode_ends_after_the_last_starting_one(self):
+        # starts are cut to the second and durations rounded to 0.1 s, so the episode that starts last need not end
+        # last: X starts at 10:00:00.9 (shown 10:00:00) and lasts 2.1 s, ending at 10:00:03; Y starts at 10:00:02.96
+        # (shown 10:00:02) and lasts 0.04 s (0.0), ending at 10:00:02. The end is X's; the end reason is still Y's
+        # (the latest start)
+        self.put(ep("2026-11-20 10:00:00", 2.1, end_reason="edge_gone"),
+                 ep("2026-11-20 10:00:02", 0.0, opp="2026-11-20 10:00:00", end_reason="closed"))
+        row, = self.q3()
+        self.assertEqual((row[0], row[1], row[7], row[8], row[18]), ("2026-11-20 10:00:00", "2026-11-20 10:00:03", 2.1,
+                                                                      2, "closed"))
+        # the same across midnight: an earlier episode of the day before ends at midnight after a later one starts
+        self.setUp()
+        self.put(ep("2026-11-20 23:59:58", 2.0, end_reason="midnight"),
+                 ep("2026-11-20 23:59:59", 0.0, opp="2026-11-20 23:59:58", end_reason="midnight"))
+        row, = self.q3()
+        self.assertEqual((row[0], row[1]), ("2026-11-20 23:59:58", "2026-11-21 00:00:00"))
+
     def test_end_utc_at_midnight_is_the_next_day(self):
         self.put(ep("2026-11-20 23:59:50", 10.0, end_reason="midnight"))
         row, = self.q3()
