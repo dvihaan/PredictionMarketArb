@@ -334,5 +334,6 @@ remove it (use the name you wrote down).
 | [`docs/TAKER_REVIEW.md`](docs/TAKER_REVIEW.md) | A review of the taker analysis's assumptions and which changes were adopted |
 | [`docs/KALSHI_API_KEY.md`](docs/KALSHI_API_KEY.md) | Creating the read-only Kalshi key and storing it |
 | [`docs/RESEARCH_GUIDE.md`](docs/RESEARCH_GUIDE.md) | The researcher guide: the data, the questions and how to use the page (written and checked 2026-12-04/05) |
+| [`docs/HANDOFF_NOTES.md`](docs/HANDOFF_NOTES.md) | Handoff notes for Vihaan: what stayed his, what changed since 2026-11-15 and why, and what is waiting on him |
 | [`docs/superpowers/plans/`](docs/superpowers/plans/) | The implementation plan written for each stage |
 | [`deprecated/README.md`](deprecated/README.md) | The original laptop recorder and analyzers, and what replaced each file |

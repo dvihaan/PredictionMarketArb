@@ -10,9 +10,11 @@
   label the page composes from pieces ("Open " + "Q4") is not written that way.
 - Every *italic* name in the guide is a filter label of a query (`-- param name: kind | Label | default: …`).
 - Every question the guide names (Q1 to Q10, Q7a, Q7b, Q7c, or a file id such as q03_opportunities) is in the library.
-- Every relative link, and every #anchor within the guide, leads somewhere.
+- Every relative link, and every #anchor within the guide, leads somewhere; the same for the handoff notes
+  (docs/HANDOFF_NOTES.md).
 - The repository is public: no account number, site or bucket address, bucket-style or database name, key id, access
-  key, private key or email in the guide or the README (an @example.com address and an s3://<placeholder> are fine).
+  key, private key or email in the guide, the README or the handoff notes (an @example.com address and an
+  s3://<placeholder> are fine).
 - Its length stays within the design's 400 to 700 lines (design §7.8).
 
 The guide's numbers are checked by rerunning its examples (the plan's Task 4), not here.
@@ -28,6 +30,7 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GUIDE = os.path.join(ROOT, "docs", "RESEARCH_GUIDE.md")
 README = os.path.join(ROOT, "README.md")
+HANDOFF = os.path.join(ROOT, "docs", "HANDOFF_NOTES.md")
 QUERIES = os.path.join(ROOT, "research", "queries")
 SITE = os.path.join(ROOT, "infra", "site")
 
@@ -328,26 +331,29 @@ class ResearchGuideTest(unittest.TestCase):
         self.assertEqual(sorted(missing), [], "questions named in the guide that are not in research/queries/")
 
     def test_relative_links_resolve(self):
-        own = anchors(self.text)
-        broken = []
-        for line in outside_code_blocks(self.text):
-            for target in LINK.findall(line):
-                if re.match(r"^[a-z][a-z0-9+.-]*:", target, re.I):       # http:, https:, mailto: ...
-                    continue
-                path, _, anchor = target.partition("#")
-                if path == "":
-                    if anchor not in own:
+        for doc in (GUIDE, HANDOFF):
+            text = read(doc)
+            own = anchors(text)
+            broken = []
+            for line in outside_code_blocks(text):
+                for target in LINK.findall(line):
+                    if re.match(r"^[a-z][a-z0-9+.-]*:", target, re.I):       # http:, https:, mailto: ...
+                        continue
+                    path, _, anchor = target.partition("#")
+                    if path == "":
+                        if anchor not in own:
+                            broken.append(target)
+                        continue
+                    resolved = os.path.normpath(os.path.join(os.path.dirname(doc), path))
+                    if not os.path.exists(resolved):
                         broken.append(target)
-                    continue
-                resolved = os.path.normpath(os.path.join(os.path.dirname(GUIDE), path))
-                if not os.path.exists(resolved):
-                    broken.append(target)
-                elif anchor and resolved.endswith(".md") and anchor not in anchors(read(resolved)):
-                    broken.append(target)
-        self.assertEqual(broken, [], "relative links in the guide that lead nowhere")
+                    elif anchor and resolved.endswith(".md") and anchor not in anchors(read(resolved)):
+                        broken.append(target)
+            with self.subTest(file=os.path.relpath(doc, ROOT)):
+                self.assertEqual(broken, [], "relative links that lead nowhere")
 
     def test_no_secrets(self):
-        for path in (GUIDE, README):
+        for path in (GUIDE, README, HANDOFF):
             text = read(path)
             found = {what: re.findall(p, text, re.I) for what, p in SECRETS.items()}
             with self.subTest(file=os.path.relpath(path, ROOT)):
