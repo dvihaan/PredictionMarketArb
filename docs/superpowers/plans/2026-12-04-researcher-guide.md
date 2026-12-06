@@ -16,7 +16,7 @@ reviews; the page link is published after the merge to `main`.
 
 **Spec:** `docs/RESEARCH_PAGE_DESIGN.md` §7 (approved by Binoy 2026-12-04), with §7.11 the narrative.
 
-**Progress:** approved 2026-12-04. Done: Task 1 (example data), Task 2 (the guide, 693 lines, and its test; reviewed, one fix round; 0aab8fe, fcddd30), Task 3 (links, 9c1170a), Task 4 (every number rerun and every step walked on the live page: no mismatch); Task 5 Step 1 (Binoy's first read 2026-12-05: step 10's Tests column and the narrative's numbers from the docs stay; four polish fixes, 59656b2), Step 2 (final review, Opus: 4 Important and 8 Minor, fixed in 8cf7ed7, re-reviewed clean), Step 3 (design §7.12 results, §7.13 rulings; TASKS 3.L done). Step 4 (merged to `main` 2026-12-05, 6b61a4e, pushed by Binoy; page published; header link checked live). **Done.**
+**Progress:** done 2026-12-05 (approved 2026-12-04; merged to `main`, header link live). Done: Task 1 (example data), Task 2 (the guide, 693 lines, and its test; reviewed, one fix round; 0aab8fe, fcddd30), Task 3 (links, 9c1170a), Task 4 (every number rerun and every step walked on the live page: no mismatch); Task 5 Step 1 (Binoy's first read 2026-12-05: step 10's Tests column and the narrative's numbers from the docs stay; four polish fixes, 59656b2), Step 2 (final review, Opus: 4 Important and 8 Minor, fixed in 8cf7ed7, re-reviewed clean), Step 3 (design §7.12 results, §7.13 rulings; TASKS 3.L done). Step 4 (merged to `main` 2026-12-05, 6b61a4e, pushed by Binoy; page published; header link checked live). **Done.**
 
 ## Global Constraints
 

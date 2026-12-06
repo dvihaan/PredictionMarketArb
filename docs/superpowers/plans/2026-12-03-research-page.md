@@ -657,8 +657,9 @@ Stack changes:
   assistant on the 20 eval questions through the page (`page_check` or by hand), recording compile rates, time and
   cost; a low-cap check (set the month's `committed_micros` to $49.95, ask once → refused with the cap message; restore
   the item); the rate limit (6 quick asks → the sixth refused).
-- [ ] **Step 3:** budget: after a day of use, confirm in Cost Explorer that the assistant's spend carries the project
-  tag; if not, bring the fallback (a separate Bedrock budget) to Binoy.
+- [x] **Step 3:** budget: after a day of use, confirm in Cost Explorer that the assistant's spend carries the project
+  tag; if not, bring the fallback (a separate Bedrock budget) to Binoy. (done 2026-12-05: "Claude Opus 5.5 (Amazon
+  Bedrock Edition)" $2.34 on Dec 4 under the `Project` tag; no fallback needed; TASKS.md 3.K, 6.5)
 - [x] **Step 4:** docs: design §6 results (checks, measurements, model, costs), TASKS.md (3.I, 3.J, 3.K done, decisions),
   README (the page's two modes, `update.sh site`, `ops.sh assistant`), the plan's progress line.
 - [x] **Step 5:** whole-branch review and finishing (subagent-driven development's final review).
