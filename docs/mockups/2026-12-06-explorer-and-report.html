@@ -1,0 +1,423 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>3.M mockups</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --fg:#1d2330; --muted:#5d6675; --accent:#2b62d9; --line:#d9dde4; --rail:#f3f5f8;
+          --sel:#dfe8fb; --ok:#2f9e44; --bad:#b42318; --kal:#1c7ed6; --poly:#e8590c; --d1:#7048e8; --d2:#0ca678; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:#e9ecf1; color:var(--fg); font:13px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; padding:18px; }
+  .intro { max-width:1180px; margin:0 auto 14px; }
+  .intro h2 { margin:0 0 4px; font-size:18px; }
+  .intro p { margin:2px 0; color:var(--muted); }
+  .tag { display:inline-block; background:#fff3bf; color:#7a5c00; border-radius:4px; padding:1px 6px; font-size:12px; font-weight:600; }
+  .mock { max-width:1180px; margin:0 auto 26px; background:var(--bg); border:1px solid #c9ced8; border-radius:10px; overflow:hidden;
+          box-shadow:0 2px 10px rgba(0,0,0,.06); }
+  .mocktitle { max-width:1180px; margin:0 auto 6px; font-weight:700; font-size:15px; }
+  header { padding:8px 14px; border-bottom:1px solid var(--line); background:var(--card); display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+  header h1 { font-size:14px; margin:0; }
+  header .grow { flex:1; }
+  .tabs { display:inline-flex; border:1px solid var(--line); border-radius:6px; overflow:hidden; }
+  .tabs a { padding:3px 13px; color:inherit; text-decoration:none; }
+  .tabs a.on { background:var(--accent); color:#fff; font-weight:600; }
+  .tabs a.new { position:relative; }
+  .tabs a.new:not(.on)::after { content:"new"; position:absolute; top:-1px; right:1px; font-size:8px; color:var(--accent); font-weight:700; }
+  .quiet { color:var(--muted); text-decoration:underline; }
+  .frame { display:grid; grid-template-columns:200px minmax(0,1fr) 270px; min-height:500px; }
+  .frame.two { grid-template-columns:170px minmax(0,1fr); }
+  .rail { background:var(--rail); border-right:1px solid var(--line); padding:8px 0; }
+  .rail input { margin:0 10px 8px; width:calc(100% - 20px); padding:5px 8px; border:1px solid var(--line); border-radius:6px; font:inherit; }
+  .fam { padding:4px 12px; font-weight:600; color:var(--muted); font-size:12px; display:flex; justify-content:space-between; }
+  .pr { padding:3px 12px 3px 20px; font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; cursor:default; }
+  .pr.on { background:var(--sel); font-weight:600; }
+  .pr small { color:var(--muted); }
+  .main { padding:12px 14px; min-width:0; }
+  .panel { background:var(--card); border-left:1px solid var(--line); padding:12px 14px; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px 14px; margin-bottom:10px; }
+  h3 { font-size:13.5px; margin:0 0 6px; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  .ctl { font-size:12px; color:var(--muted); }
+  .inp { border:1px solid var(--line); border-radius:6px; padding:3px 8px; background:#fff; color:var(--fg); font-size:12.5px; }
+  .seg { display:inline-flex; border:1px solid var(--line); border-radius:6px; overflow:hidden; }
+  .seg span { padding:3px 9px; font-size:12px; }
+  .seg span.on { background:var(--accent); color:#fff; }
+  .chk { font-size:12px; }
+  .btn { border:1px solid var(--accent); background:var(--accent); color:#fff; border-radius:6px; padding:3px 12px; font-weight:600; font-size:12.5px; }
+  .btn.ghost { background:transparent; color:var(--fg); border-color:var(--line); font-weight:400; }
+  .muted { color:var(--muted); }
+  .badge { display:inline-block; font-size:11px; border:1px solid var(--line); border-radius:10px; padding:0 7px; color:var(--muted); background:#fff; }
+  .badge.warn { border-color:#f0c36d; color:#8a5a00; background:#fff8e6; }
+  .legend { display:flex; gap:14px; flex-wrap:wrap; font-size:11.5px; color:var(--muted); margin:4px 0 2px; }
+  .sw { display:inline-block; width:14px; height:9px; border-radius:2px; vertical-align:middle; margin-right:4px; }
+  svg text { font:10.5px system-ui,sans-serif; fill:#5d6675; }
+  .note { border-left:3px solid #f0c36d; background:#fffbea; padding:6px 10px; margin:8px 0; font-size:12px; border-radius:0 6px 6px 0; }
+  .callout { position:relative; }
+  .ann { background:#fff3bf; color:#7a5c00; border-radius:50%; width:18px; height:18px; display:inline-flex; align-items:center;
+         justify-content:center; font-size:11px; font-weight:700; margin-right:4px; flex:none; }
+  table { border-collapse:collapse; font-size:12px; width:100%; }
+  th, td { padding:3px 8px; border-bottom:1px solid var(--line); text-align:left; white-space:nowrap; }
+  th { color:var(--muted); font-weight:600; }
+  td.n, th.n { text-align:right; font-variant-numeric:tabular-nums; }
+  a.lnk { color:var(--accent); text-decoration:none; font-size:12px; }
+  .kv { display:grid; grid-template-columns:auto 1fr; gap:2px 10px; font-size:12px; margin:6px 0 10px; }
+  .kv div:nth-child(odd) { color:var(--muted); }
+  .tiles { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; margin:8px 0 2px; }
+  .tile { border:1px solid var(--line); border-radius:8px; padding:7px 10px; background:#fff; }
+  .tile .v { font-size:19px; font-weight:700; }
+  .tile .l { font-size:11.5px; color:var(--muted); }
+  .grid2 { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:10px; }
+  .grid2 section { margin:0; }
+  .secfoot { display:flex; justify-content:space-between; align-items:center; margin-top:6px; font-size:11.5px; color:var(--muted); }
+  .toc a { display:block; padding:3px 14px; color:inherit; text-decoration:none; font-size:12.5px; }
+  .toc a.on { background:var(--sel); font-weight:600; }
+  .toc .h { padding:4px 14px; font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; margin-top:6px; }
+  .annlist { max-width:1180px; margin:-14px auto 26px; display:grid; grid-template-columns:1fr 1fr; gap:4px 24px; font-size:12.5px; }
+  .annlist div { display:flex; gap:4px; align-items:flex-start; }
+</style>
+</head>
+<body>
+
+<div class="intro">
+  <h2>Stage 3.M: pair explorer and daily report</h2>
+  <p><span class="tag">Illustrative numbers</span> The charts and figures are made up to show the layout. The real page draws them from the published results.</p>
+  <p>Numbered yellow dots are the parts I'd like you to react to (explained under each mockup).</p>
+</div>
+
+<!-- ============================== PAIR EXPLORER ============================== -->
+<div class="mocktitle">1 · Pair explorer</div>
+<div class="mock">
+  <header>
+    <h1>Prediction Market Research</h1>
+    <span class="tabs"><a>Guided</a><a class="on new">Pair explorer</a><a class="new">Daily report</a><a>SQL</a></span>
+    <span class="muted">Data: 2026-11-16 to 2026-12-05</span>
+    <span class="grow"></span>
+    <span class="quiet">Researcher guide</span><span class="quiet">Sign out</span>
+  </header>
+  <div class="frame">
+    <div class="rail">
+      <input placeholder="Find a pair or family">
+      <div class="fam"><span>▸ French president</span><span>14</span></div>
+      <div class="fam"><span>▸ Oscars</span><span>18</span></div>
+      <div class="fam"><span>▸ Time Person of the Year</span><span>10</span></div>
+      <div class="fam"><span>▾ Taiwan mayors</span><span>8</span></div>
+      <div class="pr">KXHSINCHUCITYMAYOR-…-AKAO</div>
+      <div class="pr">KXKAOHSIUNGMAYOR-…-KOCH</div>
+      <div class="pr">KXKAOHSIUNGMAYOR-…-LAIJ</div>
+      <div class="pr">KXNEWTAIPEIMAYOR-…-LSCH</div>
+      <div class="pr">KXNEWTAIPEIMAYOR-…-SCHO</div>
+      <div class="pr">KXTAICHUNGMAYOR-…-HHCH</div>
+      <div class="pr on">KXTAIPEIMAYOR-…-CWAN</div>
+      <div class="pr">KXTAIPEIMAYOR-…-SHEN</div>
+      <div class="fam"><span>▸ Alaska statewide</span><span>2</span></div>
+      <div class="fam"><span>▸ Ljubljana</span><span>2</span></div>
+      <div class="fam"><span>▸ Other (4)</span><span>4</span></div>
+    </div>
+
+    <div class="main">
+      <div class="row" style="justify-content:space-between">
+        <div><b>KXTAIPEIMAYOR-26NOV28-CWAN</b> <span class="muted">· Will Chiang Wan-an win the 2026 Taipei mayoral election?</span></div>
+        <div><span class="badge">Taiwan mayors</span> <span class="badge warn">template-read</span></div>
+      </div>
+      <div class="row" style="margin:8px 0 4px">
+        <span class="ann">1</span>
+        <span class="ctl">From</span><span class="inp">2026-11-28</span>
+        <span class="ctl">To</span><span class="inp">2026-11-28</span>
+        <span class="ctl">Direction</span><span class="seg"><span class="on">both</span><span>P_YES+K_NO</span><span>P_NO+K_YES</span></span>
+      </div>
+      <div class="row" style="margin:4px 0 6px">
+        <span class="ann">2</span>
+        <span class="ctl">Show:</span>
+        <label class="chk"><input type="checkbox" checked> Opportunities (Q3)</label>
+        <label class="chk"><input type="checkbox" checked> Maker fills (Q7a, cautious, 1 s)</label>
+        <label class="chk"><input type="checkbox"> Trades</label>
+        <label class="chk"><input type="checkbox" checked> Holes and suspect rows</label>
+        <span class="grow" style="flex:1"></span><span class="btn">Draw</span>
+      </div>
+      <div class="muted" style="font-size:12px;margin-bottom:6px"><span class="ann">3</span>08:00–14:00 UTC, one point a minute (as Q2). Zoom to under 2 hours to see every price change. · Browser · 2.8 MB read</div>
+
+      <div class="legend">
+        <span><i class="sw" style="background:var(--kal);opacity:.35"></i>Kalshi YES bid–ask</span>
+        <span><i class="sw" style="background:var(--poly);opacity:.35"></i>Polymarket YES bid–ask</span>
+        <span><i class="sw" style="background:var(--d1)"></i>Gap P_YES+K_NO</span>
+        <span><i class="sw" style="background:var(--d2)"></i>Gap P_NO+K_YES</span>
+        <span><i class="sw" style="background:rgba(47,158,68,.25)"></i>Opportunity</span>
+        <span><i class="sw" style="background:repeating-linear-gradient(45deg,#adb5bd 0 2px,transparent 2px 5px)"></i>Not recorded</span>
+        <span><i class="sw" style="background:repeating-linear-gradient(45deg,#e03131 0 2px,transparent 2px 5px)"></i>Suspect</span>
+      </div>
+      <svg id="ex" viewBox="0 0 700 430" width="100%"></svg>
+    </div>
+
+    <div class="panel">
+      <h3><span class="ann">4</span>Opportunity 2 of 5 in view</h3>
+      <div class="muted" style="font-size:12px">Clicked on the chart. One row of Q3.</div>
+      <div class="kv">
+        <div>Direction</div><div>P_YES+K_NO (buy YES on Polymarket, NO on Kalshi)</div>
+        <div>Started</div><div>10:04:41 UTC</div>
+        <div>Lasted</div><div>2 min 52 s</div>
+        <div>Gap at start</div><div>3.6¢ after fees</div>
+        <div>Size at start</div><div>410 contracts</div>
+        <div>Profit at start</div><div>$14.76</div>
+        <div>Actionable</div><div>no: pair is template-read</div>
+        <div>Kalshi price age</div><div>0.3 s</div>
+        <div>Polymarket price age</div><div>4.1 s</div>
+      </div>
+      <a class="lnk">Open in Guided: Opportunities (Q3), this pair and day ↗</a><br>
+      <a class="lnk">Open in SQL mode ↗</a>
+      <hr style="border:0;border-top:1px solid var(--line);margin:12px 0">
+      <h3>Under the cursor · 10:05 UTC</h3>
+      <div class="kv">
+        <div>Kalshi YES</div><div>66 / 67¢</div>
+        <div>Polymarket YES</div><div>61 / 62¢</div>
+        <div>Gap P_YES+K_NO</div><div><b style="color:var(--d1)">+2.6¢</b>, size 380</div>
+        <div>Gap P_NO+K_YES</div><div>−7.4¢</div>
+        <div>Maker fills in view</div><div>6 (4 Kalshi, 2 Polymarket)</div>
+      </div>
+    </div>
+  </div>
+</div>
+<div class="annlist">
+  <div><span class="ann">1</span><span>Same From/To and direction controls as the questions. Opened from a Q1, Q2, Q3 or Q7a row, they arrive filled in.</span></div>
+  <div><span class="ann">2</span><span>Layers. Each comes from an existing question or table, so the chart and the tables always agree.</span></div>
+  <div><span class="ann">3</span><span>Long ranges draw a point a minute; zooming in (drag on the strip at the bottom) redraws with every price change.</span></div>
+  <div><span class="ann">4</span><span>Click a shaded opportunity or a fill marker: its row appears here, with a link to the question that lists it.</span></div>
+</div>
+
+<!-- ============================== DAILY REPORT ============================== -->
+<div class="mocktitle">2 · Daily report</div>
+<div class="mock">
+  <header>
+    <h1>Prediction Market Research</h1>
+    <span class="tabs"><a>Guided</a><a class="new">Pair explorer</a><a class="on new">Daily report</a><a>SQL</a></span>
+    <span class="muted">Data: 2026-11-16 to 2026-12-05</span>
+    <span class="grow"></span>
+    <span class="quiet">Researcher guide</span><span class="quiet">Sign out</span>
+  </header>
+  <div class="frame two">
+    <div class="rail toc">
+      <div class="h">On this day</div>
+      <a class="on">Last 14 days</a>
+      <a>Headlines</a>
+      <a>Data quality · Q9</a>
+      <a>Opportunities · Q3</a>
+      <a>How long they last · Q4</a>
+      <a>Gaps by pair · Q1</a>
+      <a>Maker, live model · Q7b</a>
+      <a>Maker, baseline · Q7c</a>
+    </div>
+    <div class="main">
+      <div class="row" style="margin-bottom:8px">
+        <span class="ctl">Day</span><span class="btn ghost">◂</span><span class="inp">2026-11-29</span><span class="btn ghost">▸</span>
+        <span class="muted" style="font-size:12px">· fee rates of this day: the current ones (since 2026-11-21)</span>
+      </div>
+
+      <section>
+        <h3><span class="ann">5</span>Last 14 days <span class="muted" style="font-weight:400">· click a day to open it</span></h3>
+        <svg id="strip" viewBox="0 0 860 150" width="100%"></svg>
+      </section>
+
+      <section>
+        <h3><span class="ann">6</span>Headlines · 2026-11-29</h3>
+        <div class="tiles">
+          <div class="tile"><div class="v">38</div><div class="l">opportunities · 6 actionable</div></div>
+          <div class="tile"><div class="v">$41.20</div><div class="l">best profit at start</div></div>
+          <div class="tile"><div class="v">$7.02</div><div class="l">maker profit · 27 fills (cautious, 1 s)</div></div>
+          <div class="tile"><div class="v">24.0 h</div><div class="l">recorded on both venues · complete</div></div>
+        </div>
+      </section>
+
+      <div class="grid2">
+        <section>
+          <h3>Data quality · Q9</h3>
+          <table>
+            <tr><th>Venue</th><th class="n">Recorded</th><th class="n">Holes</th><th class="n">Suspect</th><th>Complete</th></tr>
+            <tr><td>Kalshi</td><td class="n">24.0 h</td><td class="n">0</td><td class="n">0.0%</td><td>yes</td></tr>
+            <tr><td>Polymarket</td><td class="n">24.0 h</td><td class="n">2</td><td class="n">0.4%</td><td>yes</td></tr>
+          </table>
+          <div class="secfoot"><span>2 rows</span><a class="lnk">Open in Guided ↗</a></div>
+        </section>
+        <section>
+          <h3>How long they last · Q4</h3>
+          <svg id="surv" viewBox="0 0 380 92" width="100%"></svg>
+          <div class="secfoot"><span>share of opportunities still open after…</span><a class="lnk">Open in Guided ↗</a></div>
+        </section>
+      </div>
+
+      <section style="margin-top:10px">
+        <h3>Opportunities · Q3 <span class="muted" style="font-weight:400">· top 5 of 38 by profit at start</span></h3>
+        <table>
+          <tr><th>Pair</th><th>Direction</th><th>Started</th><th class="n">Lasted</th><th class="n">Gap</th><th class="n">Profit</th><th>Actionable</th><th></th></tr>
+          <tr><td>KXFRENCHPRES-27-EPHI</td><td>P_NO+K_YES</td><td>13:12:05</td><td class="n">41 s</td><td class="n">2.9¢</td><td class="n">$41.20</td><td>yes</td><td><a class="lnk">Explore ▸</a></td></tr>
+          <tr><td>KXTIME-26-DT</td><td>P_YES+K_NO</td><td>16:40:19</td><td class="n">3 min 8 s</td><td class="n">1.8¢</td><td class="n">$22.65</td><td>yes</td><td><a class="lnk">Explore ▸</a></td></tr>
+          <tr><td>KXOSCARACTO-27-ANT</td><td>P_YES+K_NO</td><td>02:55:47</td><td class="n">12 s</td><td class="n">4.1¢</td><td class="n">$18.04</td><td>no</td><td><a class="lnk">Explore ▸</a></td></tr>
+          <tr><td>KXFRENCHPRES-27-BRET</td><td>P_NO+K_YES</td><td>09:31:52</td><td class="n">1 min 2 s</td><td class="n">1.2¢</td><td class="n">$11.30</td><td>yes</td><td><a class="lnk">Explore ▸</a></td></tr>
+          <tr><td>KXTIME-26-ABD</td><td>P_NO+K_YES</td><td>21:08:33</td><td class="n">7 s</td><td class="n">1.5¢</td><td class="n">$6.90</td><td>no</td><td><a class="lnk">Explore ▸</a></td></tr>
+        </table>
+        <div class="secfoot"><span><span class="ann">7</span>“Explore ▸” opens the pair explorer at that moment</span><a class="lnk">Open all 38 in Guided ↗</a></div>
+      </section>
+
+      <div class="grid2">
+        <section>
+          <h3>Gaps by pair · Q1 <span class="muted" style="font-weight:400">· top 5</span></h3>
+          <table>
+            <tr><th>Pair</th><th class="n">Time with a gap</th><th class="n">Largest</th></tr>
+            <tr><td>KXOSCARACTO-27-ANT</td><td class="n">3.1%</td><td class="n">4.1¢</td></tr>
+            <tr><td>KXFRENCHPRES-27-EPHI</td><td class="n">1.4%</td><td class="n">2.9¢</td></tr>
+            <tr><td>KXTIME-26-DT</td><td class="n">0.9%</td><td class="n">1.8¢</td></tr>
+            <tr><td>KXFRENCHPRES-27-BRET</td><td class="n">0.6%</td><td class="n">1.2¢</td></tr>
+            <tr><td>KXTIME-26-ABD</td><td class="n">0.2%</td><td class="n">1.5¢</td></tr>
+          </table>
+          <div class="secfoot"><span>of 49 pairs recorded</span><a class="lnk">Open in Guided ↗</a></div>
+        </section>
+        <section>
+          <h3>Maker · Q7b live model and Q7c baseline</h3>
+          <table>
+            <tr><th>Model</th><th class="n">Fills</th><th class="n">Contracts</th><th class="n">Profit</th></tr>
+            <tr><td>Live, cautious, 1 s (Q7b)</td><td class="n">27</td><td class="n">1,940</td><td class="n">$7.02</td></tr>
+            <tr><td>Live, pro-rata, 1 s (Q7b)</td><td class="n">41</td><td class="n">3,105</td><td class="n">$11.48</td></tr>
+            <tr><td>Baseline, queue (Q7c)</td><td class="n">19</td><td class="n">1,210</td><td class="n">$9.80</td></tr>
+            <tr><td>Baseline, through (Q7c)</td><td class="n">8</td><td class="n">520</td><td class="n">$4.15</td></tr>
+          </table>
+          <div class="secfoot"><span>not comparable to the taker numbers</span><a class="lnk">Open Q7b ↗</a></div>
+        </section>
+      </div>
+      <div class="note"><span class="ann">8</span>Every section is an existing library question run with From = To = this day and its other filters at their defaults. Q8 (lead/lag, Athena only) is left out; Q2, Q6 and Q10 are per-pair or per-question deep dives.</div>
+    </div>
+  </div>
+</div>
+<div class="annlist">
+  <div><span class="ann">5</span><span>The 14-day strip, from the small tables only (fast). The dashed line marks the fee change; a hatched bar is an incomplete day.</span></div>
+  <div><span class="ann">6</span><span>Four headline numbers, each from a section below, so they always match it.</span></div>
+  <div><span class="ann">7</span><span>The report links into the explorer, and every section links to its question in Guided.</span></div>
+  <div><span class="ann">8</span><span>No new numbers are invented for the report: it is the questions, run for one day.</span></div>
+</div>
+
+<script>
+(function(){
+  const NS="http://www.w3.org/2000/svg";
+  const el=(p,tag,a)=>{const e=document.createElementNS(NS,tag);for(const k in a)e.setAttribute(k,a[k]);p.appendChild(e);return e;};
+  const txt=(p,x,y,s,a={})=>{const t=el(p,"text",Object.assign({x,y},a));t.textContent=s;return t;};
+  let seed=11; const r=()=>{seed=(seed*1664525+1013904223)%4294967296;return seed/4294967296;};
+
+  // ---------- data: one day by minute ----------
+  const N=1440, K=[], P=[];
+  let k=58, p=56.5;
+  const jumps={512:+2,604:+6,641:+3,700:-4,728:+5,761:+7,905:-5,1010:+3,1180:-2};
+  for(let m=0;m<N;m++){
+    if(jumps[m]) k+=jumps[m];
+    k+=(r()-.5)*.5; k=Math.max(35,Math.min(88,k));
+    p+=(k-1.2-p)*.33+(r()-.5)*.45;
+    const ks=1+(r()<.45?1:0), ps=1+(r()<.3?1:0);
+    const kb=Math.round(k-ks/2), pb=Math.round(p-ps/2);
+    K.push([kb,kb+ks]); P.push([pb,pb+ps]);
+  }
+  const hole=m=>m>=528&&m<545, sus=m=>m>=740&&m<744;
+  const g1=m=>K[m][0]-P[m][1]-1.4, g2=m=>P[m][0]-K[m][1]-1.4;
+
+  // ---------- explorer chart ----------
+  const svg=document.getElementById("ex");
+  const L=34, W=650, A=480, B=840;           // window 08:00-14:00
+  const x=m=>L+(m-A)/(B-A)*W;
+  const panes={price:[8,150], gap:[175,280], fills:[300,322], ov:[358,400]};
+  // pattern defs
+  const defs=el(svg,"defs",{});
+  for(const [id,c] of [["hatchG","#adb5bd"],["hatchR","#e03131"]]){
+    const pt=el(defs,"pattern",{id,width:5,height:5,patternUnits:"userSpaceOnUse",patternTransform:"rotate(45)"});
+    el(pt,"rect",{width:2,height:5,fill:c,opacity:.7});
+  }
+  // pane frames + labels
+  const frame=(y0,y1,label)=>{el(svg,"rect",{x:L,y:y0,width:W,height:y1-y0,fill:"#fff",stroke:"#d9dde4"});txt(svg,L,y0-2,label,{"font-weight":"600",fill:"#1d2330"});};
+  frame(panes.price[0]+10,panes.price[1],"Best prices, YES (¢)");
+  frame(panes.gap[0]+10,panes.gap[1],"Gap after fees (¢)");
+  frame(panes.fills[0]+8,panes.fills[1],"Maker fills");
+  const py=v=>{const [a,b]=[panes.price[0]+10,panes.price[1]];return b-(v-50)/(80-50)*(b-a);};
+  const gy=v=>{const [a,b]=[panes.gap[0]+10,panes.gap[1]];return b-(v+10)/(6+10)*(b-a);};
+  // y ticks
+  for(const v of [55,60,65,70,75]){el(svg,"line",{x1:L,x2:L+W,y1:py(v),y2:py(v),stroke:"#eef0f3"});txt(svg,L-4,py(v)+3,v,{"text-anchor":"end"});}
+  for(const v of [-8,-4,0,4]){el(svg,"line",{x1:L,x2:L+W,y1:gy(v),y2:gy(v),stroke:v===0?"#868e96":"#eef0f3","stroke-dasharray":v===0?"3 2":""});txt(svg,L-4,gy(v)+3,(v>0?"+":"")+v,{"text-anchor":"end"});}
+  // opportunities shading (both panes)
+  const opps=[]; let s=null;
+  for(let m=A;m<=B;m++){const on=m<B&&!hole(m)&&!sus(m)&&(g1(m)>0||g2(m)>0); if(on&&s===null)s=m; if(!on&&s!==null){opps.push([s,m]);s=null;}}
+  opps.forEach(([a,b],i)=>{
+    for(const [y0,y1] of [[panes.price[0]+10,panes.price[1]],[panes.gap[0]+10,panes.gap[1]]])
+      el(svg,"rect",{x:x(a),y:y0,width:Math.max(2,x(b)-x(a)),height:y1-y0,fill:"rgba(47,158,68,.18)"});
+    txt(svg,x(a)+1,panes.gap[0]+20,i+1,{fill:"#2f9e44","font-weight":"700"});
+  });
+  // holes / suspect
+  for(const [f,id] of [[hole,"hatchG"],[sus,"hatchR"]]){
+    let a=null; for(let m=A;m<=B;m++){const on=m<B&&f(m); if(on&&a===null)a=m; if(!on&&a!==null){
+      for(const [y0,y1] of [[panes.price[0]+10,panes.price[1]],[panes.gap[0]+10,panes.gap[1]],[panes.fills[0]+8,panes.fills[1]]])
+        el(svg,"rect",{x:x(a),y:y0,width:x(m)-x(a),height:y1-y0,fill:`url(#${id})`});
+      a=null;}}
+  }
+  // bands and lines with breaks
+  const band=(arr,color)=>{
+    let d="",seg=[];
+    const flush=()=>{if(seg.length<2){seg=[];return;}
+      d+="M"+seg.map(m=>x(m)+","+py(arr[m][1])).join("L")+"L"+seg.slice().reverse().map(m=>x(m+1)+","+py(arr[m][0])).join("L")+"Z";seg=[];};
+    for(let m=A;m<B;m++){ if(hole(m)||sus(m)) flush(); else seg.push(m);} flush();
+    el(svg,"path",{d,fill:color,opacity:.32,stroke:color,"stroke-width":.6});
+  };
+  band(K,"#1c7ed6"); band(P,"#e8590c");
+  const line=(f,color,w)=>{let d="",pen=false;for(let m=A;m<B;m++){if(hole(m)||sus(m)){pen=false;continue;}const v=Math.max(-10,Math.min(6,f(m)));d+=(pen?"L":"M")+x(m)+","+gy(v);pen=true;}el(svg,"path",{d,fill:"none",stroke:color,"stroke-width":w});};
+  line(g2,"#0ca678",1.1); line(g1,"#7048e8",1.3);
+  // maker fills
+  const fills=[[523,"k"],[566,"p"],[607,"k"],[613,"k"],[648,"p"],[690,"k"],[733,"k"],[790,"p"],[812,"k"]];
+  for(const [m,v] of fills){const cx=x(m),cy=(panes.fills[0]+8+panes.fills[1])/2+1;
+    el(svg,"path",{d:`M${cx},${cy-6}L${cx+5},${cy+4}L${cx-5},${cy+4}Z`,fill:v==="k"?"#1c7ed6":"#e8590c"});}
+  txt(svg,L+W-2,panes.fills[0]+5,"▲ Kalshi resting   ▲ Polymarket resting",{"text-anchor":"end"});
+  // time axis
+  for(let m=A;m<=B;m+=60){el(svg,"line",{x1:x(m),x2:x(m),y1:panes.fills[1],y2:panes.fills[1]+4,stroke:"#868e96"});txt(svg,x(m),panes.fills[1]+15,String(m/60).padStart(2,"0")+":00",{"text-anchor":"middle"});}
+  // crosshair at 10:05
+  const cm=605; el(svg,"line",{x1:x(cm),x2:x(cm),y1:panes.price[0]+10,y2:panes.fills[1],stroke:"#1d2330","stroke-width":.8,"stroke-dasharray":"2 2"});
+  el(svg,"circle",{cx:x(cm),cy:gy(g1(cm)),r:3,fill:"#7048e8"});
+  // overview with brush
+  const ov=panes.ov, ox=m=>L+m/N*W, oy=v=>ov[1]-(Math.max(-10,Math.min(6,v))+10)/16*(ov[1]-ov[0]);
+  txt(svg,L,ov[0]-4,"Whole day, drag to zoom",{"font-weight":"600",fill:"#1d2330"});
+  el(svg,"rect",{x:L,y:ov[0],width:W,height:ov[1]-ov[0],fill:"#fff",stroke:"#d9dde4"});
+  let d="";for(let m=0;m<N;m+=2){d+=(m?"L":"M")+ox(m)+","+oy(Math.max(g1(m),g2(m)));}
+  el(svg,"path",{d,fill:"none",stroke:"#7048e8","stroke-width":.7,opacity:.8});
+  el(svg,"rect",{x:ox(A),y:ov[0],width:ox(B)-ox(A),height:ov[1]-ov[0],fill:"rgba(43,98,217,.12)",stroke:"#2b62d9","stroke-width":1.2});
+  for(let h=0;h<=24;h+=6) txt(svg,ox(h*60),ov[1]+12,String(h).padStart(2,"0")+":00",{"text-anchor":"middle"});
+
+  // ---------- 14-day strip ----------
+  const st=document.getElementById("strip");
+  const days=[]; for(let i=16;i<=29;i++) days.push(i);
+  const series=[
+    ["Opportunities",[22,31,12,40,35,28,18,25,30,27,33,61,95,38],"#2b62d9",v=>v],
+    ["Actionable",[3,5,1,6,4,4,2,3,5,3,4,9,14,6],"#2f9e44",v=>v],
+    ["Maker profit ($)",[4.1,6.3,2.0,8.8,5.5,7.2,3.1,4.0,5.9,4.4,6.1,9.8,18.4,7.02],"#7048e8",v=>"$"+v.toFixed(2)],
+    ["Hours recorded",[24,24,17.5,24,24,24,24,24,24,24,24,24,23.6,24],"#868e96",v=>v+" h"]];
+  const cw=198, ch=88, gap=14, top=18;
+  series.forEach(([name,vals,color,fmt],si)=>{
+    const ox0=si*(cw+gap)+4, mx=Math.max(...vals);
+    txt(st,ox0,11,name,{"font-weight":"600",fill:"#1d2330"});
+    txt(st,ox0+cw,11,fmt(vals[13]),{"text-anchor":"end","font-weight":"700",fill:color});
+    const bw=cw/14;
+    vals.forEach((v,i)=>{
+      const h=v/mx*ch, bx=ox0+i*bw+1, by=top+ch-h, inc=(i===2);
+      el(st,"rect",{x:bx,y:by,width:bw-2,height:h,fill:inc?"url(#hatchG2)":color,opacity:i===13?1:.38,rx:1});
+      if(i===13) el(st,"rect",{x:bx-1,y:top-2,width:bw,height:ch+4,fill:"none",stroke:"#1d2330","stroke-width":1,rx:2});
+    });
+    const fx=ox0+5*bw+bw-.5; // between Nov 20 and 21
+    el(st,"line",{x1:fx,x2:fx,y1:top-4,y2:top+ch+2,stroke:"#b42318","stroke-dasharray":"3 2"});
+    if(si===0) txt(st,fx+3,top+6,"fee change",{fill:"#b42318"});
+    txt(st,ox0+bw/2,top+ch+14,"16",{"text-anchor":"middle"});
+    txt(st,ox0+cw-bw/2,top+ch+14,"29",{"text-anchor":"middle","font-weight":"700",fill:"#1d2330"});
+    txt(st,ox0+cw/2,top+ch+14,"Nov",{"text-anchor":"middle"});
+  });
+  const d2=el(st,"defs",{});const pt=el(d2,"pattern",{id:"hatchG2",width:4,height:4,patternUnits:"userSpaceOnUse",patternTransform:"rotate(45)"});
+  el(pt,"rect",{width:1.6,height:4,fill:"#868e96"});
+  txt(st,4,146,"Hatched: incomplete day (Nov 18). Outlined: the day shown below.",{});
+
+  // ---------- survival ----------
+  const sv=document.getElementById("surv");
+  const pts=[["1 s",.92],["5 s",.71],["30 s",.38],["60 s",.24],["5 min",.06]];
+  pts.forEach(([l,v],i)=>{const bx=10+i*74, h=v*62;
+    el(sv,"rect",{x:bx,y:70-h,width:52,height:h,fill:"#2b62d9",opacity:.55,rx:2});
+    txt(sv,bx+26,66-h,Math.round(v*100)+"%",{"text-anchor":"middle",fill:"#1d2330","font-weight":"600"});
+    txt(sv,bx+26,84,l,{"text-anchor":"middle"});});
+})();
+</script>
+</body>
+</html>

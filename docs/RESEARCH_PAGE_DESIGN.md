@@ -26,7 +26,7 @@ web page:
 | 3.J | SQL-mode guidance | done 2026-12-04 |
 | 3.K | Plain-English assistant | done 2026-12-04 |
 | 3.L | Researcher guide | done 2026-12-05 (§7.12, §7.13) |
-| 3.M | Pair explorer and daily report page | not started |
+| 3.M | Pair explorer and daily report view | design proposed 2026-12-06 (§8) |
 | 3.N | Move the old analyzer scripts to `deprecated/` | done 2026-12-05 (TASKS.md) |
 
 ## 3. Stage 3.F: research tables (approved by Binoy, 2026-11-28)
@@ -1286,3 +1286,321 @@ are in TASKS.md's decisions log. These numbers are this stage's, so a reference 
 | R6 | Set aside after the final review: the header link's referrer (the page already sends its origin to two CDNs; GitHub shows referrers only to the repository's admins); the README at 333 lines (tables); TASKS.md's Stage 6 line naming the bucket pattern with an `<account>` placeholder, the workgroup and the database (public on `main` since Stage 6; both equal the allowed stack name); the machines following `arch-redesign` after the merge goes to Binoy | None of these exposes anything new |
 | R7 | The fix wave's guide wording minors (Q3, Q4 and Q7b don't show the `uncertain` mark, only Q7a; the glossary's "by default" for Q6; a ragged wrap) wait for Binoy's next round on the guide; no second fix wave | A reader may look for an `uncertain` column in Q3, Q4 or Q7b until then |
 | R8 | Hardening of the page-word test waits for 3.M, the next page work: a first-word match only for composed strings (renames of "Run", "Ask", "Undo" pass today while a longer string starting with the word remains), a renames test less tied to exact source text, a tighter email allowance | A 3.M rename of one of those labels passes the test; 3.M's live walk still catches it |
+
+## 8. Stage 3.M: pair explorer and daily report (proposed 2026-12-06, awaiting Binoy's approval)
+
+### 8.1 Why
+
+The questions answer in tables. A researcher can't see a gap open and close, which venue moved first, whether an
+opportunity was a one-second flicker or a real window, or where the maker fills landed against the gaps. Reading
+that from Q2's 1,440 rows a day is slow and easy to get wrong. The **pair explorer** shows one pair's prices on both
+venues and the gap after fees over time, with the evidence marked on them. The **daily report** gives the picture of
+one day from the existing questions plus a 14-day trend: a starting point each day that leads into the explorer and
+into Guided mode. Binoy, 2026-12-05: "having a ready visual would be of definitive help to the researcher."
+
+**Success:** Vihaan goes from "what happened yesterday" (the report) to one opportunity on the chart (the explorer) to
+its row in the question (Guided) in a few clicks. Every number on both views equals the number the question gives for
+the same filters.
+
+**Anti-goals** (a failure even if the views work):
+- a chart, tile or bar that disagrees with the question it says it comes from;
+- a coverage hole or a suspect stretch drawn as a real price or as "no gap";
+- a view that silently downloads more than the browser threshold or freezes the tab;
+- the report inventing a measure that no question defines;
+- a stack change or a new AWS cost.
+
+### 8.2 Decisions
+
+| Decision | By |
+|---|---|
+| A pair explorer and a daily report; the report is a view on the page that reuses the existing questions (not a nightly static page) | Binoy, 2026-12-05 |
+| The report shows one day plus a 14-day strip of headline numbers (option B of three: one day only; one day plus the strip; any range) | Binoy, 2026-12-05 |
+| Layout and behaviour as mocked: two new tabs. The explorer: a pair list, three panels on one time axis, layers from Q3 and Q7a, holes and suspect rows hatched, a minute view that zooms to every change, a click-through side panel. The report: a day picker, the 14-day strip, headline tiles, sections from Q9, Q3, Q4, Q1, Q7b and Q7c. Links from the report to the explorer and from both to Guided; Q8 left out | Binoy, mockups 2026-12-06 |
+| Charts drawn with ECharts 6.1.0, pinned, loaded from jsDelivr when either view opens | Claude's call (Binoy handed over the how, 2026-12-06) |
+| Q3 gains an `end_utc` column (the end of the opportunity's last episode), so the explorer shades whole opportunities as Q3 defines them | Claude's call (builder check, 2026-12-06) |
+| The report follows the questions on incomplete days (left out by default, with the questions' own switch to include them) and opens on the latest complete day | Claude's call (builder check, 2026-12-06) |
+| Two parked follow-ups done in this stage: the page-word test hardening (§7.13 R8) and `#frame`'s height (§7.13 R5) | TASKS.md follow-ups |
+
+### 8.3 Approaches considered
+
+| | Charts | Why not / why |
+|---|---|---|
+| **A. ECharts 6.1.0 (chosen)** | Apache-2.0, May 2026; pinned, loaded only when the explorer or report opens | Linked panels on one time axis, a zoom strip, shaded ranges, markers, click events, step lines, thinning for large data and dark mode are all built in. Served by jsDelivr, which already serves DuckDB-WASM, so a future Content-Security-Policy needs no new site. Costs about 1 MB on the first open, then cached |
+| B. uPlot 1.6.32 | MIT, about 50 KB, the fastest for long series | Shading, markers, click-to-select and the zoom strip would be hand-written plugins; last release March 2025 |
+| C. Hand-drawn SVG | No library | Every interaction (zoom, brush, tooltips, clicks) built and tested by hand: the most code |
+| D. Pictures drawn nightly | — | No zoom, no click-through, and a second copy of the numbers outside the questions; ruled out |
+
+### 8.4 What the researcher sees
+
+**The mockups** Binoy approved are in [mockups/2026-12-06-explorer-and-report.html](mockups/2026-12-06-explorer-and-report.html)
+(the numbers in them are made up). Where they and this text differ, the text wins:
+- holes and suspect rows are always shown, with no toggle;
+- Q4 is shown as its own table, not as one survival curve, which the question doesn't give;
+- Q7b and Q7c are two sections;
+- tiles and columns use the questions' column names;
+- the Q7a layer's label uses the page's words ("pessimistic", 1000 ms).
+
+**The frame.** The explorer fills the frame's three areas: the pair list in `#rail`, the controls and chart in
+`#main`, the click-through panel in `#panel`. The report uses `#rail` for its section list and `#main`. On a phone
+they stack as the page's other modes do.
+
+**The tabs.** The header's tabs become Guided · Pair explorer · Daily report · SQL. Each view's address holds its whole
+state, so a link reproduces it (findings are shared by link, §7.2): `#explorer/<pair>?…` and `#report/<day>`. The
+filter names in the address are the questions' own (`from`, `to`, `direction`, `include_suspect`,
+`include_incomplete`); the rest is the builder's.
+
+**Pair explorer.**
+- *Pair list* (left): pairs grouped by family, with a search box. The heading shows the pair id, both venues'
+  questions (the wording differences matter), the family, the rule status and the pair's rule note.
+- *Controls:*
+  - From and To: default the latest day with results, at most 7 days apart.
+  - Direction: both, P_YES+K_NO or P_NO+K_YES, the questions' words.
+  - Include suspect rows and Include incomplete days: the questions' filters, default no.
+  - Layers: Opportunities (Q3), Maker fills (Q7a), Trades (off by default).
+  - Draw.
+- *Three panels on one time axis* (UTC):
+  - (1) each venue's best YES bid and ask in cents, as a band (the ask is 100 minus the NO bid, as in the tables), with
+    trades as dots when that layer is on (sized by contracts, coloured by venue);
+  - (2) the gap after fees in cents for the chosen directions, with a zero line and each Q3 opportunity shaded and
+    numbered across panels 1 and 2, from its `start_utc` to its new `end_utc`. A short recorder gap between two of
+    its episodes is a coverage hole, so it shows hatched inside the shading;
+  - (3) a lane of maker fills, coloured by resting venue.
+- *Zoom strip* under the panels: the whole range as Q2's largest gap per minute, with a window you drag to zoom.
+  Dragging or the mouse wheel on the panels zooms too.
+- *Detail rule:*
+  - Every price change is drawn when the visible window is 2 hours or less, or when the whole range has at most 50,000
+    rows of the pair (most pair-days do: p90 11,733 rows, busiest 80,231 in Nov 24–30).
+  - Otherwise one point a minute: the gap is Q2's largest per minute in each direction, so a peak is never thinned
+    away; the prices are each venue's prices in effect at the minute's last recorded instant.
+  - The status line says which view is on, as the mockup does.
+- *Holes and suspect rows are always shown* (my call: a toggle would let a hole read as a flat price):
+  - A coverage-hole row (`covered` false) is hatched grey, "Not recorded", and the lines break there.
+  - Suspect rows are hatched red, and their gaps are not drawn unless Include suspect rows is on. They are then drawn,
+    still hatched.
+  - An incomplete day (Q9) is left out unless Include incomplete days is on, as in the questions, and the status line
+    names it.
+  - A minute with no recorded time is a break, never zero.
+  - Q3 and Q7a have no suspect filter, so an opportunity or fill inside a suspect stretch is still shown, and marked.
+- *Trades* are drawn at the venue's own time (`trades.ts_ms`). For the prices and gaps, the tables' times are our
+  receive times. Polymarket's trade times are to the second, and its trades reach us minutes late, so their receive
+  time would mislead. The legend says so.
+- *Under the cursor:* the time, each venue's bid and ask, each direction's gap and size, and in detail view each
+  venue's price age (`k_age_ms`, `p_age_ms`). In minute view: the prices at the minute's end and Q2's largest gap and
+  size for the minute.
+- *Click:*
+  - An opportunity shows its Q3 row in the side panel, with "Open in Guided" (Q3 for the pair and the day it started)
+    and "Open in SQL mode".
+  - A fill shows its Q7a row, with a link to Q7a.
+  - The layers use their questions' defaults (Q3: 1k budget; Q7a: pessimistic, 1000 ms), and the panel says so.
+- *Empty states:*
+  - No pair chosen: "Pick a pair on the left".
+  - No rows in range: "No recorded prices for this pair in these days", with the pair's first and last day in the
+    pairs file.
+  - A range whose download estimate is over the browser threshold: "Choose fewer days". The explorer never moves to
+    Athena.
+
+**Daily report.**
+- *Day:*
+  - A date with ◂ ▸.
+  - The default is the latest complete day (Q9). When a newer day exists but is incomplete, a line says so and links to
+    it.
+  - A line naming the day's fee rates: the latest fee change on or before it.
+  - The questions' "Include incomplete days" switch, default no, applies to every section, the tiles and the strip.
+- *An incomplete day with the switch off:*
+  - The questions leave the day out, so a banner says it is incomplete, gives Q9's `incomplete_reason`, and points to
+    the switch.
+  - The tiles show "—", not 0.
+  - Its strip bars are grey hatched placeholders with no number.
+  - With the switch on, the day's real numbers are shown, and its bars are drawn hatched.
+- *Last 14 days:* four small bar charts over the 14 days ending on the chosen day (days before the first data day stay
+  empty).
+  - The bars:
+    - opportunities: Q3's rows;
+    - actionable: Q3's rows with `actionable` true;
+    - maker profit: the sum of Q7b's `profit`;
+    - feed hours: Q9's `feed_up_hours`, the lower of the two venues.
+  - Each day's bar is exactly what that day's report shows with the same switch.
+  - An incomplete day is one where Q9 `complete` is false on either venue.
+  - A day is marked "fee change" when a pair present on both it and the day before has a different taker or maker
+    rate on either venue in `pairs`.
+  - Clicking a bar opens that day.
+- *Headlines* (four tiles, each taken from a section below):
+  - opportunities and actionable (Q3);
+  - the largest `profit` (Q3);
+  - maker profit and fills (sums of Q7b's `profit` and `fills`);
+  - feed hours per venue and whether the day is complete (Q9).
+- *Sections:*
+  - Each section is a library question run with From = To = the day and every other filter at its default.
+  - Each is shown in the existing results table (sort, filter, row count, CSV, Excel), with the first rows visible and
+    "Show more".
+  - Each has a title (the question's short name and id), one line from its `asks`, its engine line and "Open in Guided".
+  - The sections, in order:
+    - Data quality, Q9;
+    - Opportunities, Q3 (sorted by `profit`, largest first; each row has "Explore ▸");
+    - Survival, Q4 (its own order);
+    - Gap overview, Q1 (sorted by `max_gap_c`, largest first; each row has "Explore ▸" for the day);
+    - Maker results, Q7b, and Baseline models, Q7c (each sorted by `profit`, largest first).
+- *Not in the report:*
+  - Q8, which runs on Athena only;
+  - Q2, for one pair (it is the explorer's data);
+  - Q5 and Q6, deep dives on quote age and lead–lag (Q6 is Athena-only);
+  - Q7a, one row per fill (its totals are Q7b);
+  - Q10, the pairs list.
+  - A note at the bottom says so.
+
+**Links.**
+- "Explore ▸" on report rows (Q3, Q1).
+- In Guided, a per-row "Explore ▸" on Q1, Q2, Q3 and Q7a results. Each opens the explorer for the row's pair:
+  - Q1: the question's From and To (the last 7 days of them if longer, said in the status line);
+  - Q2: that minute, from 30 minutes before to 30 minutes after;
+  - Q3: the opportunity, from 5 minutes before it starts to 5 minutes after it ends;
+  - Q7a: the fill, from 5 minutes before to 5 minutes after.
+- The explorer's side panel links back to the rows' questions in Guided.
+
+### 8.5 How it works
+
+**Files** (the exact split is the builder's):
+- New modules:
+  - a module per view (explorer, report);
+  - a charts module: loading ECharts, and the chart pieces both views share, with colours from the page's CSS
+    variables in light and dark;
+  - pure modules for shaping data, tested in Node.
+- `js/app.js` gains the two modes, and `index.html` the two tabs.
+- `js/results.js` gains an optional link per row.
+- `ECHARTS = "6.1.0"` goes in `js/versions.js`. The library is imported from
+  `https://cdn.jsdelivr.net/npm/echarts@6.1.0/dist/echarts.esm.min.mjs` on the first open of either view (like
+  SheetJS, loaded only when needed). A failed load is said in the view; Guided and SQL are unaffected.
+
+**Numbers come from the questions.**
+- Both views fill library questions with `fill` (`js/library.js`), the same text Guided runs. They run them with
+  Guided's run protocol (`runOn`, the page's Runner, so a newer Draw, zoom or day drops an older result).
+- Report sections take Guided's engine choice (`engineChoice`: for one day today, the browser).
+- The explorer runs in the browser only: Q2 for the minute view and the zoom strip, Q3 and Q7a for the layers, all
+  with the explorer's pair, From, To and toggles.
+- The report runs its sections one after another, each filling in as it arrives; leaving the view drops what is still
+  running.
+
+**The explorer's own reads** are the only SQL not from the library. They run in the browser over `pair_quotes` and
+`trades`, for the pair and the days in range only (each filters on `date`), with values quoted as the library quotes
+them:
+- (a) the pair's row count in range;
+- (b) every row of the pair in a window: `ts_ms`, `dur_ms`, `covered`, `suspect`, the four bids, both gaps and sizes,
+  both ages;
+- (c) each venue's prices at each minute's last recorded instant, for the minute view;
+- (d) the trades of the pair's two markets (`pairs.kalshi_ticker` and `pairs.poly_yes_token`, the pair's row on each
+  day);
+- (e) the pair's hole and suspect stretches, for hatching in the minute view, where Q2 can't tell them apart.
+- One Draw takes one run token for all its reads.
+
+**Q3's new column.**
+- `end_utc` is the end of the opportunity's last episode, its start plus its duration, as text to the second like
+  `start_utc`.
+- Q3's caveats say that `duration_s` doesn't count the time between episodes, so `end_utc` minus `start_utc` can be
+  longer.
+- It is a library change, so the lint, the browser parity check and the laptop-vs-Athena check (`check_engines`, run
+  by the controller) are run again for Q3.
+- Q3's guide wording is checked for anything the column changes.
+
+**The 14-day strip.**
+- The builder chooses how to compute it: each headline question run once per day, or once over the 14 days and
+  grouped by day.
+- Either way, a check (§8.7) must show that the per-day values equal each day's own report.
+- The strip reads the small tables only (`episodes`, `maker_fills_live`, `daily_quality`, `pairs`).
+
+**Sizes measured** (2026-12-06, from the data index):
+- `pair_quotes`: 2.7 MB a day (median), 4.9 MB at most, so 7 days are about 35 MB at worst, under the 50 MB browser
+  threshold;
+- `trades`: 0.2 MB a day;
+- the small tables: under 0.1 MB a day.
+- The explorer checks its estimate against the threshold before reading.
+
+**Targets** on an ordinary laptop (the builder measures):
+- the report shows in under about 10 s from opening;
+- the explorer draws a typical pair-day in under about 3 s once ECharts is cached;
+- a zoom redraws in under 1 s.
+- The 50,000-row detail limit is tuned from these.
+
+**No stack change and no new AWS cost:** the page and library are published with `update.sh site`.
+
+### 8.6 Done alongside
+
+- **Page-word test (§7.13 R8):**
+  - match composed strings ("Open " + an id) on their first word only, and only those the test knows are composed;
+    a single-word label ("Run", "Ask", "Undo") must exist as a whole string, so renaming it fails the test;
+  - a renames test that checks behaviour rather than exact source text;
+  - the email allowance narrowed to the placeholder it is for.
+- **`#frame` height (§7.13 R5):** the frame fills the window below the header whatever the header's height, so a
+  header that wraps on a phone no longer adds a row of scroll. Checked in `test/frame.test.mjs`.
+- **Researcher guide:**
+  - a short section on the two views: what each shows, and where they help on the route (the report as the daily
+    starting point; the explorer from Q2, Q3 and Q7a rows);
+  - page words bold-quoted, so the page-word test covers them;
+  - the guide's length bound moves from 700 to 760 lines (my call: the guide is at 699).
+- **README:** the layout table's rows for the new modules.
+
+### 8.7 Checks
+
+- **Node tests (pure code):**
+  - addresses: parse and build; an unusable value is dropped with a note, as in Guided;
+  - the detail-or-minute rule;
+  - rows to series, with breaks at holes, suspect rows and minutes with no recorded time;
+  - opportunity spans from Q3 rows;
+  - the row links for Q1, Q2, Q3 and Q7a;
+  - the headlines from results;
+  - the strip's days (14 ending on the day; empty before the first data day);
+  - fee-change days and incomplete days;
+  - an incomplete day with the switch off (banner, "—" tiles, placeholder bars), and the default day when the latest
+    is incomplete.
+- **Q3's `end_utc`:**
+  - the library's own tests;
+  - the browser parity check and `check_engines` on the fixed days;
+  - on those days, every opportunity's `end_utc` equals the end of its last episode in `episodes`.
+- **Explorer reads in DuckDB-WASM under Node** (`tools/wasm`, over the local store), on fixed days 2026-11-24 to
+  2026-11-30, for the busiest pair-day and two quiet ones:
+  - per minute, the largest gap over the detail rows (suspect rows and incomplete days as Q2's defaults) equals Q2's;
+  - the minute-end prices equal the detail row in effect at each minute's end;
+  - the trades rows equal the `trades` rows of those two markets;
+  - the hole and suspect stretches equal the `covered` false and `suspect` rows.
+- **Report numbers:** for three fixed days, every headline and every strip value equals the laptop library's result
+  (`research.query`) for the same question and filters.
+- **Live** (controller, headless, as in §6.10):
+  - Opening the explorer from a Q3 row in Guided:
+    - draws the chart;
+    - the side panel equals the Q3 row;
+    - zooming in switches to detail;
+    - a pair-day with a hole shows it hatched.
+  - The report for a fixed day equals the laptop's numbers.
+  - Tabs, Back and links reproduce views.
+  - No page errors.
+  - Phone width and dark mode look right (screenshots to Binoy).
+- **Existing tests stay green**, and the hardened page-word test fails when "Run" is renamed.
+
+### 8.8 Known limits and risks
+
+- The minute view shows prices at each minute's end; a price that moved and came back within the minute shows only in
+  detail (the gap panel still shows the minute's largest gap).
+- ECharts is about 1 MB from a CDN, so the first open is slower. jsDelivr also serves DuckDB-WASM, so if it is down
+  the whole page is down anyway.
+- The explorer is browser-only and limited to 7 days; longer stretches go to Q1 or Q2 in Guided (Athena if needed).
+- The layers use Q3's and Q7a's defaults; other settings mean opening the question in Guided.
+- Prices and gaps are at our receive times and trades at the venues' times, so a trade can sit a little before or after
+  the price move it caused. The legend says which clock each layer uses.
+
+### 8.9 Left to the builder
+
+- File split and names; CSS and colours (from the page's variables, light and dark).
+- The detail limit (start at 50,000 rows); the zoom window around a linked row; how many rows each report section
+  shows before "Show more".
+- How the strip is computed, so long as its check passes.
+- Family display names; the tooltip's layout.
+- Whether the side panel shows every column of the row, or a chosen set with the rest behind a toggle.
+
+### 8.10 Not in this stage
+
+- Q8 in the report;
+- changing Q3's or Q7a's settings inside the explorer;
+- two pairs on one chart;
+- order-book depth beyond the best level (`books`);
+- saving views on the server;
+- emailing the report;
+- Athena for the explorer.
