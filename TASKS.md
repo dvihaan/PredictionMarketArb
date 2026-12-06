@@ -2,7 +2,7 @@
 
 Branch: `arch-redesign` · Foundational plan: [docs/ARCHITECTURE_PLAN.md](docs/ARCHITECTURE_PLAN.md)
 
-**Now (2026-12-05):** Stages 0, 2 and 5 done; Stage 1 done except watching Polymarket's book-mismatch rate; Stage 6 done except 6.4's re-verify method; 3.A–3.K done (merged to `main` 2026-12-04, deployed and checked live); 3.L researcher guide done 2026-12-05 (merge to `main`, push and publishing the page's header link left). **Next:** 3.N, 7.2 (handoff notes), then 3.M or Stage 4 (pair discovery). **Open follow-ups:** a Content-Security-Policy for the page; the final reviews' parked items (3.K, 3.L); open questions below.
+**Now (2026-12-05):** Stages 0, 2 and 5 done; Stage 1 done except watching Polymarket's book-mismatch rate; Stage 6 done except 6.4's re-verify method; 3.A–3.K done (merged to `main` 2026-12-04, deployed and checked live); 3.L researcher guide done 2026-12-05 (merge to `main`, push and publishing the page's header link left). **Next:** 7.2 (handoff notes), then 3.M or Stage 4 (pair discovery); 3.N done 2026-12-05. **Open follow-ups:** a Content-Security-Policy for the page; the final reviews' parked items (3.K, 3.L); open questions below.
 
 Status legend: `[ ]` not started · `[~]` in progress · `[x]` done · `[?]` blocked on a decision
 
@@ -17,13 +17,13 @@ Status legend: `[ ]` not started · `[~]` in progress · `[x]` done · `[?]` blo
 | Folder | Contents |
 |---|---|
 | `recorder/` | Everything that runs on EC2: the live recorder (`python -m recorder.main`) and the nightly processing job (`python -m recorder.compact`), which share the book-rebuild code |
-| `analysis/` | Vihaan's edge/maker math and analyzers (`edge.py`, `maker.py`, `analyze_stream.py`, `analyze_maker.py`), and the ported analysis that builds the research tables (`python -m analysis.run`) |
+| `analysis/` | Vihaan's edge/maker math (`edge.py`, `maker.py`, unchanged), and the ported analysis that builds the episodes, maker models and research tables (`python -m analysis.run`); his original analyzers moved to `deprecated/` in 3.N |
 | `research/` | The query library (`queries/`, `library.py`, `python -m research.query`), the engine checks, the page check and the assistant eval; `site_data/` holds the table descriptions and lint rules the page uses (Stages 3.H–3.K) |
 | `tools/` | One-off utilities, not part of the running system (`probe_ws.py`, `migrate_sqlite.py`) |
 | `tests/` | All tests, incl. Vihaan's `test_edge.py`/`test_maker.py`; captured messages in `tests/fixtures/` |
 | `infra/` | CloudFormation, deploy/update/ops scripts (Stage 5), the job machines' scripts (`jobs/`), the API and assistant functions (`api/`) and the research page (`site/`) |
 | `docs/` | Architecture plan, Kalshi key guide, Stage 3 and research page designs, research questions, plans (`superpowers/plans/`) |
-| `deprecated/` | Original versions, reference only; see `deprecated/README.md` |
+| `deprecated/` | Original versions, reference only (incl. Vihaan's `analyze_stream.py` and `analyze_maker.py`, which two tests still run as the reference); see `deprecated/README.md` |
 | `data/` | Local data (SQLite recording, CSV outputs) |
 | root | `README.md`, `TASKS.md`, `requirements.txt`, `watchlist.json` (the pairs file) |
 
@@ -368,7 +368,7 @@ Each stage gets a short design for Binoy's approval and is checked before the ne
   - [ ] follow-up (next query-library change): `q09_data_quality.sql`'s header says every other question leaves out incomplete days "unless asked"; Q10 has no such filter
   - [ ] follow-up (with 3.M): `#frame`'s minimum height in `infra/site/index.html` assumes a one-line header (one row of extra scroll when the header wraps on phones)
 - [ ] 3.M Pair explorer (both venues' prices and the gap over time, with episodes and fills marked) and a daily report page (was 3.H)
-- [ ] 3.N Move the old `analysis/analyze_stream.py` and `analyze_maker.py` to `deprecated/`; update the docs (was 3.I)
+- [x] 3.N Move the old `analysis/analyze_stream.py` and `analyze_maker.py` to `deprecated/`; update the docs (was 3.I). **Done 2026-12-05:** moved with `git mv` (history follows), each with the "DEPRECATED - do not use" header naming its replacement and how to run it from there (`PYTHONPATH=analysis`); the two reproduction tests (`tests/test_episodes.py`, `tests/test_maker_baseline.py`) still run his originals as the reference, now from `deprecated/`, and pass; `deprecated/README.md`, README, the layout table and the ported modules' docstrings updated
 - Earlier notes folded into the design: per-level suspect flag; `pairs` table; research queries (DuckDB has `ASOF JOIN`, Athena doesn't)
 
 ## Stage 4 — Pair discovery & maintenance (expanded 2026-11-16 at Binoy's request)

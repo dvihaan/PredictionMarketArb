@@ -1,4 +1,4 @@
-"""Taker-on-both-legs episodes: Vihaan's analyze_stream.py, ported to the curated tables and extended.
+"""Taker-on-both-legs episodes: Vihaan's analyze_stream.py (now deprecated/), ported to the curated tables and extended.
 
 An episode is an unbroken run in which one hedge (buy YES on one venue, NO on the other) could be filled at
 a profit after fees, walking both books level by level with edge.walk() (unchanged). Episodes are cut when

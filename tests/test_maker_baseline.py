@@ -110,7 +110,7 @@ class LegacyMatchTest(unittest.TestCase):
 
     @unittest.skipUnless(os.path.exists(DB), "data/books.sqlite not present")
     def test_matches_original_maker_fills(self):
-        for sub in ("analysis", "tools"):
+        for sub in ("analysis", "tools", "deprecated"):   # his original analyzer is the reference
             if os.path.join(ROOT, sub) not in sys.path:
                 sys.path.insert(0, os.path.join(ROOT, sub))
         import analyze_maker

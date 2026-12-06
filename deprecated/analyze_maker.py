@@ -1,4 +1,6 @@
-"""Would resting a bid on one venue and hedging on the other have made money?
+"""DEPRECATED - do not use. Kept for reference only. Replaced by analysis/maker_baseline.py (python -m analysis.run maker-baseline; matches its fills on the old SQLite file, tests/test_maker_baseline.py) and the new maker model, analysis/maker_live.py. To run it here: PYTHONPATH=analysis python deprecated/analyze_maker.py
+
+Would resting a bid on one venue and hedging on the other have made money?
 
 For every pair this replays four standing quotes (bid YES or NO, on Kalshi or Polymarket),
 fills them from the recorded trades, and hedges each fill as a taker on the other venue at

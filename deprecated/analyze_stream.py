@@ -1,4 +1,6 @@
-"""Turn recorded books into after-fee, depth-aware edge episodes (streaming version).
+"""DEPRECATED - do not use. Kept for reference only. Replaced by analysis/episodes.py (python -m analysis.run episodes), which reproduces its episodes exactly on the old SQLite file (tests/test_episodes.py). To run it here: PYTHONPATH=analysis python deprecated/analyze_stream.py
+
+Turn recorded books into after-fee, depth-aware edge episodes (streaming version).
 
 Gives the same results as analyze.py, but reads the database row by row instead of loading
 every book into memory, so it works on weeks of data and on a small server.

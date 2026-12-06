@@ -81,14 +81,14 @@ since. Where documents and code disagree, the code and TASKS.md win.
 | Folder | Contents |
 |---|---|
 | `recorder/` | The live recorder (`python -m recorder.main`) and the processing code the job machines run (`python -m recorder.compact`, the trade re-fetch, reference snapshots) |
-| `analysis/` | The edge and maker math (`edge.py`, `maker.py`: Vihaan's, unchanged), the taker episodes, the maker models, the research tables, data access (`data.py`) and `python -m analysis.run` (rebuilds the analyses on a laptop; options in its docstring). `analyze_stream.py` and `analyze_maker.py` are his original analyzers over the old SQLite file, due to move to `deprecated/` (TASKS.md 3.N) |
+| `analysis/` | The edge and maker math (`edge.py`, `maker.py`: Vihaan's, unchanged), the taker episodes, the maker models, the research tables, data access (`data.py`) and `python -m analysis.run` (rebuilds the analyses on a laptop; options in its docstring). |
 | `jobs/` | What a job machine runs: nightly, refresh and rebuild, the S3 lock, day status files, the parallel job runner |
 | `research/` | The query library (`queries/*.sql`, one file per question) and its loader, the page's shared data (`site_data/`), and the checks that compare engines and the live page |
 | `infra/` | The stack, `deploy.sh`, `update.sh`, `ops.sh`, the change-set guard, the API functions (`api/`), the research page (`site/`), and the machines' start-up scripts (`server/`, `jobs/`) |
 | `tools/` | Utilities outside the running system: `query.py` (SQL from a laptop), `migrate_sqlite.py`, `probe_ws.py`, `wasm/` (browser parity check) |
 | `tests/` | All tests, with captured feed messages in `tests/fixtures/` |
 | `docs/` | Designs, the research questions and guides ([Documents](#documents)) |
-| `deprecated/` | The original laptop recorder and scripts, reference only |
+| `deprecated/` | The original laptop recorder, Vihaan's original analyzers (`analyze_stream.py`, `analyze_maker.py`) and scripts, reference only |
 | `data/` | The original laptop recording (SQLite) and its CSV outputs, still in git (TASKS.md open question 1) |
 | root | `watchlist.json`, `requirements.txt` (recorder), `requirements-jobs.txt` (job machines), `requirements-dev.txt` (laptop), `TASKS.md` |
 
@@ -335,4 +335,4 @@ remove it (use the name you wrote down).
 | [`docs/KALSHI_API_KEY.md`](docs/KALSHI_API_KEY.md) | Creating the read-only Kalshi key and storing it |
 | [`docs/RESEARCH_GUIDE.md`](docs/RESEARCH_GUIDE.md) | The researcher guide: the data, the questions and how to use the page (written and checked 2026-12-04/05) |
 | [`docs/superpowers/plans/`](docs/superpowers/plans/) | The implementation plan written for each stage |
-| [`deprecated/README.md`](deprecated/README.md) | The original laptop recorder and what replaced each file |
+| [`deprecated/README.md`](deprecated/README.md) | The original laptop recorder and analyzers, and what replaced each file |

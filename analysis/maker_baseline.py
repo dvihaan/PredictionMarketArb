@@ -1,7 +1,7 @@
 """Vihaan's maker simulation (maker.py's QuoteSim, unchanged), run as a BASELINE on the curated data.
 
 For every pair it replays four standing quotes (bid YES or NO, on Kalshi or Polymarket), each under two fill
-models ("queue" and "through"), exactly as his analyze_maker.py did, so results can be compared with the new
+models ("queue" and "through"), exactly as his analyze_maker.py (now deprecated/) did, so results can be compared with the new
 maker model. It is a baseline, not a reproduction of his maker_fills.csv: by Binoy's decision (2026-11-17),
 the workarounds of his 5 s polling recorder are not carried over:
   - no trade-coverage marks: the curated trades are complete, so quotes are not pulled at a "mark";

@@ -27,7 +27,7 @@ web page:
 | 3.K | Plain-English assistant | done 2026-12-04 |
 | 3.L | Researcher guide | done 2026-12-05 (§7.12, §7.13) |
 | 3.M | Pair explorer and daily report page | not started |
-| 3.N | Move the old analyzer scripts to `deprecated/` | not started |
+| 3.N | Move the old analyzer scripts to `deprecated/` | done 2026-12-05 (TASKS.md) |
 
 ## 3. Stage 3.F: research tables (approved by Binoy, 2026-11-28)
 

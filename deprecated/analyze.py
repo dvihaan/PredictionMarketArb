@@ -1,4 +1,4 @@
-"""DEPRECATED - do not use. Kept for reference only. Replaced by analysis/analyze_stream.py (same results, streams the database instead of loading it into memory).
+"""DEPRECATED - do not use. Kept for reference only. Replaced by analyze_stream.py in this folder (same results, streams the database instead of loading it into memory), itself now replaced by analysis/episodes.py.
 
 Turn recorded books into after-fee, depth-aware edge episodes.
 
