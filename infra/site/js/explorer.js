@@ -821,12 +821,20 @@ export function mountExplorer(root, ctx, { echarts } = {}) {
     showStatus();
   };
 
+  /** What the settled window [start, end) needs: the minute view past 2 hours, every change within them (its rows read unless
+   *  they are on screen). Each call takes the runner first, so a window read still on its way (for an older zoom) is dropped
+   *  whichever way this one goes. Not while a Draw is on its way: the Draw draws what it reads. */
   async function showWindow(start, end) {
     if (model === null || model.wholeDetail || drawing !== null || chart === null) return;
+    const shown = model;
+    const token = ctx.runner.next();
+    const stale = () => !ctx.runner.isCurrent(token) || model !== shown;
     if (!useDetail({ totalRows: model.total, windowMs: end - start })) {
       if (model.detail) {
         Object.assign(model, { series: model.minute, detail: false, window: null, rowIndex: null });
         redrawPanels();
+      } else {
+        showStatus();
       }
       return;
     }
@@ -834,9 +842,6 @@ export function mountExplorer(root, ctx, { echarts } = {}) {
       showStatus();
       return;
     }
-    const shown = model;
-    const token = ctx.runner.next();
-    const stale = () => !ctx.runner.isCurrent(token) || model !== shown;
     const window = padded({ startMs: start, endMs: end }, model.fromMs, model.toMs);
     const v = model.values;
     setStatus("Reading every change in this window…");

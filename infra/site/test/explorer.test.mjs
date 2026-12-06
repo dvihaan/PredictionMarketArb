@@ -165,15 +165,17 @@ function fakeECharts() {
 }
 
 /** The explorer mounted on a fake frame at address `hash`, with a fake browser answering `answers` over the defaults. With a `gate`
- *  the answers wait for it; `honourStale` false makes the browser answer a run the page has left (the page must drop it). */
+ *  the answers wait for it (`hold(gate)` sets one for the reads after the mount); `honourStale` false makes the browser answer a
+ *  run the page has left (the page must drop it). */
 async function mounted({ hash = `#explorer/${PAIR}?from=${DAY}&to=${DAY}`, answers = {}, gate = null, honourStale = true, echarts } = {}) {
   globalThis.location = { hash };
   const calls = [];
+  let held = gate;
   const browser = {
     async runWith(manifest, tables, from, to, sql, { stale } = {}) {
       const kind = kindOf(sql);
       calls.push({ kind, sql, tables, from, to, stale });
-      if (gate) await gate.wait();
+      if (held) await held.wait();
       if (honourStale && stale?.()) return undefined;
       return { ...DEFAULT_ANSWERS, ...answers }[kind];
     },
@@ -187,7 +189,8 @@ async function mounted({ hash = `#explorer/${PAIR}?from=${DAY}&to=${DAY}`, answe
   const frame = fakeFrame();
   mountExplorer(frame.frame, ctx, { echarts: echarts ?? fake });
   await flush();
-  return { ...frame, ctx, calls, navigations, opened, fake, chart: () => fake.charts[0], kinds: () => calls.map((c) => c.kind) };
+  return { ...frame, ctx, calls, navigations, opened, fake, chart: () => fake.charts[0], kinds: () => calls.map((c) => c.kind),
+           hold: (next) => { held = next; } };
 }
 
 const lastOption = (view) => view.chart().options.at(-1).option;
@@ -468,4 +471,40 @@ test("zooming to 2 hours or less on a minute view reads every row of the window,
   const viewPart = /view=(\d+)-(\d+)/.exec(view.navigations.at(-1)[0]);
   assert.ok(viewPart, "the window is in the address");
   assert.equal(Number(viewPart[1]), Math.round(start + 0.5 * span));
+});
+
+/** A 3-day range drawn one point a minute, zoomed in to 43 minutes with that window's rows held back, then zoomed to `out`
+ *  ({start, end} in % of the range) before they arrive. */
+async function zoomOutBeforeTheRowsArrive(t, out) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const days = ["2026-11-24", "2026-11-25", "2026-11-26"];
+  const view = await mounted({ hash: `#explorer/${PAIR}?from=2026-11-24&to=2026-11-26`, answers: { count: count(60_000), q09: q9(days) },
+                               honourStale: false });
+  const gate = makeGate();
+  view.hold(gate);
+  view.chart().handlers.datazoom({ batch: [{ start: 50, end: 51 }] });
+  t.mock.timers.tick(SETTLE_MS);
+  await flush();
+  assert.equal(view.calls.filter((c) => c.kind === "rows").length, 1, "the window's rows are on their way");
+  view.chart().handlers.datazoom(out);
+  t.mock.timers.tick(SETTLE_MS);
+  await flush();
+  gate.open();
+  await flush();
+  return view;
+}
+
+test("zooming out past 2 hours before a window's rows arrive: they are dropped, and the minute view stays", async (t) => {
+  const view = await zoomOutBeforeTheRowsArrive(t, { batch: [{ start: 0, end: 50 }] });           // 36 hours
+  assert.equal(view.chart().options.length, 1, "no merge setOption: the window's detail never reaches the chart");
+  assert.match(statusText(view), /one point a minute/);
+  assert.doesNotMatch(statusText(view), /Reading every change/);
+  assert.match(view.navigations.at(-1)[0], /view=\d+-\d+/);
+});
+
+test("zooming back to the whole range before a window's rows arrive: they are dropped, and the address has no window", async (t) => {
+  const view = await zoomOutBeforeTheRowsArrive(t, { start: 0, end: 100 });
+  assert.equal(view.chart().options.length, 1, "no merge setOption: the window's detail never reaches the chart");
+  assert.match(statusText(view), /one point a minute/);
+  assert.doesNotMatch(view.navigations.at(-1)[0], /view=/);
 });
