@@ -2,7 +2,7 @@
 
 Branch: `arch-redesign` · Foundational plan: [docs/ARCHITECTURE_PLAN.md](docs/ARCHITECTURE_PLAN.md)
 
-**Now (2026-12-05):** Stages 0, 2 and 5 done; Stage 1 done except watching Polymarket's book-mismatch rate; Stage 6 done except 6.4's re-verify method; 3.A–3.K done (merged to `main` 2026-12-04, deployed and checked live); 3.L researcher guide done 2026-12-05 (merged and pushed; the page's header link is live). **In progress:** 7.2 handoff notes (Binoy's read). **Next:** 3.M or Stage 4 (pair discovery); 3.N done 2026-12-05. **Open follow-ups:** a Content-Security-Policy for the page; the final reviews' parked items (3.K, 3.L); open questions below.
+**Now (2026-12-05):** Stages 0, 2 and 5 done; Stage 1 done except watching Polymarket's book-mismatch rate; Stage 6 done except 6.4's re-verify method; 3.A–3.K done (merged to `main` 2026-12-04, deployed and checked live); 3.L researcher guide done 2026-12-05 (merged and pushed; the page's header link is live). 3.N and 7.2 (handoff notes) done 2026-12-05 and merged to `main`. **Next:** 3.M or Stage 4 (pair discovery). **Open follow-ups:** a Content-Security-Policy for the page; the final reviews' parked items (3.K, 3.L); open questions below.
 
 Status legend: `[ ]` not started · `[~]` in progress · `[x]` done · `[?]` blocked on a decision
 
@@ -513,7 +513,7 @@ Goal: a **separate agent** that periodically compares Kalshi and Polymarket and 
 
 ## Stage 7 — Docs
 - [x] 7.1 Rewrite README: architecture, Kalshi key setup, deploy, querying (Athena + DuckDB), the research page (Guided and SQL modes, the assistant), publishing pages with `infra/update.sh site`, reading the assistant's records with `infra/ops.sh assistant`, cost, teardown (done 2026-12-04, 7f6fb92)
-- [~] 7.2 Handoff notes for Vihaan (what changed and why): [docs/HANDOFF_NOTES.md](docs/HANDOFF_NOTES.md), outline approved by Binoy 2026-12-05 (no repeat of the guide or README; findings undated); written (96f1ea1), fact-checked against the sources and the code, fixed (05ce3e4), re-checked clean. **Next:** Binoy's read, then merge to `main`
+- [x] 7.2 Handoff notes for Vihaan (what changed and why): [docs/HANDOFF_NOTES.md](docs/HANDOFF_NOTES.md), outline approved by Binoy 2026-12-05 (no repeat of the guide or README; findings undated); written (96f1ea1), fact-checked against the sources and the code, fixed (05ce3e4), re-checked clean; Binoy's review (alarms stated plainly, the key goes to Binoy, no Windows steps; 671a7da, f5faf2a). **Done 2026-12-05**, merged to `main`
 - [x] 7.3 `docs/KALSHI_API_KEY.md`: key-pair generation (macOS/Linux + Windows), read-only key creation, SSM storage, rotation. `*.pem` added to `.gitignore`.
   - [x] Fill in the recorder's key flags (`--kalshi-key-file`, `--kalshi-key-id`; SSM by default), 2026-12-04
   - [x] ~~Confirm the Windows steps on a Windows machine~~ dropped (Binoy, 2026-12-05: only he runs terminal commands; anyone on Windows sorts out problems with their own assistant)
