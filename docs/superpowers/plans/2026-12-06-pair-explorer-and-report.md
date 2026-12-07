@@ -18,7 +18,7 @@ shaded.
 **Spec:** `docs/RESEARCH_PAGE_DESIGN.md` §8 (approved by Binoy 2026-12-06). The mockup is
 `docs/mockups/2026-12-06-explorer-and-report.html`; where it and §8 differ, §8 wins (§8.4 lists the differences).
 
-**Progress:** approved 2026-12-06. Tasks 1–6 done and reviewed (commits dabd56a..6ad9154); Task 7 done 2026-12-06 (Q3 on Athena and in WASM, the explorer's reads on real data, the page published, the live walk: every number matches the laptop library); Task 8 in progress (Binoy's look, final review).
+**Progress:** done 2026-12-06 except the merge (Task 8 Step 4, on Binoy's go). Tasks 1–6 built and reviewed (dabd56a..6ad9154); Task 7: Q3 on Athena and in WASM, the explorer's reads on real data, published, the live walk (every number matches the laptop library); Task 8: Binoy's look (axes fit the zoomed view), the final review (opus: two Important) and its fix wave (02d144d..8a7b2d1, all 13 findings addressed), republished and re-checked live; results and rulings in design §8.11, §8.12; TASKS 3.M done.
 
 ## Global Constraints
 
@@ -493,8 +493,8 @@ shaded.
 
 ### Task 8 (Controller with Binoy): Review, rulings, merge
 
-- [ ] **Step 1:** Binoy looks at the live views and the screenshots; his changes go back as one round.
-- [ ] **Step 2:** Final whole-branch review (opus) and its single fix wave, as in 3.I–3.L.
-- [ ] **Step 3:** Design §8 gets its results and a "Rulings made in execution" table. Update TASKS.md: 3.M done, and
+- [x] **Step 1:** Binoy looks at the live views and the screenshots; his changes go back as one round.
+- [x] **Step 2:** Final whole-branch review (opus) and its single fix wave, as in 3.I–3.L.
+- [x] **Step 3:** Design §8 gets its results and a "Rulings made in execution" table. Update TASKS.md: 3.M done, and
   the R8, `#frame` and Q9-header follow-ups ticked. Update this plan's Progress line.
 - [ ] **Step 4:** On Binoy's go, merge `arch-redesign` into `main` locally (fast-forward). Binoy pushes.

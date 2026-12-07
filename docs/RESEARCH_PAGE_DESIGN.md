@@ -26,7 +26,7 @@ web page:
 | 3.J | SQL-mode guidance | done 2026-12-04 |
 | 3.K | Plain-English assistant | done 2026-12-04 |
 | 3.L | Researcher guide | done 2026-12-05 (§7.12, §7.13) |
-| 3.M | Pair explorer and daily report view | design approved 2026-12-06 (§8); in progress |
+| 3.M | Pair explorer and daily report view | done 2026-12-06 (§8.11, §8.12) |
 | 3.N | Move the old analyzer scripts to `deprecated/` | done 2026-12-05 (TASKS.md) |
 
 ## 3. Stage 3.F: research tables (approved by Binoy, 2026-11-28)
@@ -1317,7 +1317,7 @@ the same filters.
 | The report shows one day plus a 14-day strip of headline numbers (option B of three: one day only; one day plus the strip; any range) | Binoy, 2026-12-05 |
 | Layout and behaviour as mocked: two new tabs. The explorer: a pair list, three panels on one time axis, layers from Q3 and Q7a, holes and suspect rows hatched, a minute view that zooms to every change, a click-through side panel. The report: a day picker, the 14-day strip, headline tiles, sections from Q9, Q3, Q4, Q1, Q7b and Q7c. Links from the report to the explorer and from both to Guided; Q8 left out | Binoy, mockups 2026-12-06 |
 | Charts drawn with ECharts 6.1.0, pinned, loaded from jsDelivr when either view opens | Claude's call (Binoy handed over the how, 2026-12-06) |
-| Q3 gains an `end_utc` column (the end of the opportunity's last episode), so the explorer shades whole opportunities as Q3 defines them | Claude's call (builder check, 2026-12-06) |
+| Q3 gains an `end_utc` column (the latest end of any of its episodes), so the explorer shades whole opportunities as Q3 defines them | Claude's call (builder check, 2026-12-06) |
 | The report follows the questions on incomplete days (left out by default, with the questions' own switch to include them) and opens on the latest complete day | Claude's call (builder check, 2026-12-06) |
 | Two parked follow-ups done in this stage: the page-word test hardening (§7.13 R8) and `#frame`'s height (§7.13 R5) | TASKS.md follow-ups |
 
@@ -1353,7 +1353,7 @@ filter names in the address are the questions' own (`from`, `to`, `direction`, `
 - *Pair list* (left): pairs grouped by family, with a search box. The heading shows the pair id, both venues'
   questions (the wording differences matter), the family, the rule status and the pair's rule note.
 - *Controls:*
-  - From and To: default the latest day with results, at most 7 days apart.
+  - From and To: default the latest day with results, at most 7 days counting both ends (To − From ≤ 6 days).
   - Direction: both, P_YES+K_NO or P_NO+K_YES, the questions' words.
   - Include suspect rows and Include incomplete days: the questions' filters, default no.
   - Layers: Opportunities (Q3), Maker fills (Q7a), Trades (off by default).
@@ -1366,7 +1366,11 @@ filter names in the address are the questions' own (`from`, `to`, `direction`, `
     its episodes is a coverage hole, so it shows hatched inside the shading;
   - (3) a lane of maker fills, coloured by resting venue.
 - *Zoom strip* under the panels: the whole range as Q2's largest gap per minute, with a window you drag to zoom.
-  Dragging or the mouse wheel on the panels zooms too.
+  Dragging or the mouse wheel on the panels zooms too, except on phones and other touch screens, where only the strip
+  zooms, so a swipe over the chart still scrolls the page.
+- *Axes follow the view* (Binoy, 2026-12-06): on every zoom the price and gap axes fit what is visible, in whole cents.
+  The gap panel always shows zero and never goes below −20¢; when a gap in view is lower, its title says "below −20¢
+  not shown". The zero line is drawn whichever direction is chosen.
 - *Detail rule:*
   - Every price change is drawn when the visible window is 2 hours or less, or when the whole range has at most 50,000
     rows of the pair (most pair-days do: p90 11,733 rows, busiest 80,231 in Nov 24–30).
@@ -1390,7 +1394,7 @@ filter names in the address are the questions' own (`from`, `to`, `direction`, `
 - *Click:*
   - An opportunity shows its Q3 row in the side panel, with "Open in Guided" (Q3 for the pair and the day it started)
     and "Open in SQL mode".
-  - A fill shows its Q7a row, with a link to Q7a.
+  - A fill shows its Q7a row, with "Open in Guided" (Q7a for the pair and the fill's day) and "Open in SQL mode".
   - The layers use their questions' defaults (Q3: 1k budget; Q7a: pessimistic, 1000 ms), and the panel says so.
 - *Empty states:*
   - No pair chosen: "Pick a pair on the left".
@@ -1431,8 +1435,8 @@ filter names in the address are the questions' own (`from`, `to`, `direction`, `
   - feed hours per venue and whether the day is complete (Q9).
 - *Sections:*
   - Each section is a library question run with From = To = the day and every other filter at its default.
-  - Each is shown in the existing results table (sort, filter, row count, CSV, Excel), with the first rows visible and
-    "Show more".
+  - Each is shown in the existing results table (sort, filter, row count, CSV, Excel), capped at about 24 lines and
+    scrolling; "Show more" appears past 1,000 rows, as everywhere on the page.
   - Each has a title (the question's short name and id), one line from its `asks`, its engine line and "Open in Guided".
   - The sections, in order:
     - Data quality, Q9;
@@ -1451,9 +1455,10 @@ filter names in the address are the questions' own (`from`, `to`, `direction`, `
 **Links.**
 - "Explore ▸" on report rows (Q3, Q1).
 - In Guided, a per-row "Explore ▸" on Q1, Q2, Q3 and Q7a results. Each opens the explorer for the row's pair:
-  - Q1: the question's From and To (the last 7 days of them if longer, said in the status line);
+  - Q1: the question's From and To (the last 7 days of them if longer: the address then carries `asked=<from>..<to>`,
+    and the status line says "Q1 asked for <from> to <to>: the explorer shows its last 7 days.");
   - Q2: that minute, from 30 minutes before to 30 minutes after;
-  - Q3: the opportunity, from 5 minutes before it starts to 5 minutes after it ends;
+  - Q3: the opportunity in its direction, from 5 minutes before it starts to 5 minutes after it ends;
   - Q7a: the fill, from 5 minutes before to 5 minutes after.
 - The explorer's side panel links back to the rows' questions in Guided.
 
@@ -1476,13 +1481,17 @@ filter names in the address are the questions' own (`from`, `to`, `direction`, `
   Guided's run protocol (`runOn`, the page's Runner, so a newer Draw, zoom or day drops an older result).
 - Report sections take Guided's engine choice (`engineChoice`: for one day today, the browser).
 - The explorer runs in the browser only: Q2 for the minute view and the zoom strip, Q3 and Q7a for the layers, all
-  with the explorer's pair, From, To and toggles.
+  with the explorer's pair, From, To and toggles (Q3 from the day before From, so an opportunity that started then is
+  shaded), and Q9 on every Draw, to name the days left out as incomplete.
 - The report runs its sections one after another, each filling in as it arrives; leaving the view drops what is still
   running.
 
-**The explorer's own reads** are the only SQL not from the library. They run in the browser over `pair_quotes` and
-`trades`, for the pair and the days in range only (each filters on `date`), with values quoted as the library quotes
-them:
+**The explorer's own reads** are the only SQL not from the library. They are header-format queries in
+`js/explore-data.js`, filled by the library's `fill`, so values are checked and quoted as for a library question. They
+run in the browser over `pair_quotes` and `trades` for the pair and the days in range only (each filters on `date`),
+and every one of them leaves out the days Q9 flags incomplete unless Include incomplete days is on; `pairInfo` (the
+pair's questions, family, rule status and note, and its first and last day) reads the small `pairs` table over every
+day. The reads:
 - (a) the pair's row count in range;
 - (b) every row of the pair in a window: `ts_ms`, `dur_ms`, `covered`, `suspect`, the four bids, both gaps and sizes,
   both ages;
@@ -1493,8 +1502,8 @@ them:
 - One Draw takes one run token for all its reads.
 
 **Q3's new column.**
-- `end_utc` is the end of the opportunity's last episode, its start plus its duration, as text to the second like
-  `start_utc`.
+- `end_utc` is the latest end of any of the opportunity's episodes (each one's start plus its duration, rounded up to
+  the second; an end at midnight is the next day's 00:00:00), as text like `start_utc`.
 - Q3's caveats say that `duration_s` doesn't count the time between episodes, so `end_utc` minus `start_utc` can be
   longer.
 - It is a library change, so the lint, the browser parity check and the laptop-vs-Athena check (`check_engines`, run
@@ -1502,10 +1511,16 @@ them:
 - Q3's guide wording is checked for anything the column changes.
 
 **The 14-day strip.**
-- The builder chooses how to compute it: each headline question run once per day, or once over the 14 days and
-  grouped by day.
-- Either way, a check (§8.7) must show that the per-day values equal each day's own report.
-- The strip reads the small tables only (`episodes`, `maker_fills_live`, `daily_quality`, `pairs`).
+- As built: Q3 runs once over the 14 days and is split by its `date` column (Q3 applies its dates to the day an
+  opportunity starts, so this equals the per-day runs); Q7b runs once per day shown, the chosen day reusing its
+  section's run; the lower feed hours and the incomplete days come from Q9.
+- Q9 runs over the days the report needs: from 13 days before the chosen day (never before the first data day) to the
+  last day. Without a day in the address, it first runs over the last 14 days to find the latest complete day (every
+  day if none of them is complete), then once more from that day's strip start if it is earlier. Q9 reads `coverage`
+  as well as `daily_quality`; both are tiny.
+- The report's order: Q9, then the fee rates, then the sections one after another, then the strip (drawn last though
+  it sits at the top).
+- The check (§8.7) showed the per-day values equal each day's own report on real data (§8.11).
 
 **Sizes measured** (2026-12-06, from the data index):
 - `pair_quotes`: 2.7 MB a day (median), 4.9 MB at most, so 7 days are about 35 MB at worst, under the 50 MB browser
@@ -1535,7 +1550,7 @@ them:
   - a short section on the two views: what each shows, and where they help on the route (the report as the daily
     starting point; the explorer from Q2, Q3 and Q7a rows);
   - page words bold-quoted, so the page-word test covers them;
-  - the guide's length bound moves from 700 to 760 lines (my call: the guide is at 699).
+  - the guide's length bound moves from 700 to 760 lines (my call: the guide was at 699; with the section it is 759).
 - **README:** the layout table's rows for the new modules.
 
 ### 8.7 Checks
@@ -1554,7 +1569,7 @@ them:
 - **Q3's `end_utc`:**
   - the library's own tests;
   - the browser parity check and `check_engines` on the fixed days;
-  - on those days, every opportunity's `end_utc` equals the end of its last episode in `episodes`.
+  - on those days, every opportunity's `end_utc` equals the latest end of its episodes in `episodes`.
 - **Explorer reads in DuckDB-WASM under Node** (`tools/wasm`, over the local store), on fixed days 2026-11-24 to
   2026-11-30, for the busiest pair-day and two quiet ones:
   - per minute, the largest gap over the detail rows (suspect rows and incomplete days as Q2's defaults) equals Q2's;
@@ -1604,3 +1619,70 @@ them:
 - saving views on the server;
 - emailing the report;
 - Athena for the explorer.
+
+### 8.11 Results (2026-12-06)
+
+Built in six tasks, each reviewed (plan `docs/superpowers/plans/2026-12-06-pair-explorer-and-report.md`), then a
+final whole-branch review (no Critical findings; two Important: the saved zoom could disagree with the chart, and
+Q1's trim wasn't said) and one fix wave that fixed both, Binoy's axis decision and the cheap minors; its re-review
+found all 13 findings addressed. Published with `update.sh site` and re-checked live. Python 922 tests and Node 530
+pass.
+
+**Checks on real data** (2026-11-24 to 2026-11-30):
+- Q3 with `end_utc` gives the same 4,625 rows on the laptop and on Athena (`check_engines`); Q2 the same 8,796.
+- All 12 library questions give the same rows in DuckDB-WASM as on the laptop (`wasm_parity`).
+- The explorer's reads equal the tables and Q2 for the busiest pair-day (KXTAIPEIMAYOR-26NOV28-CWAN on 2026-11-28:
+  80,231 rows, 1,440 minutes, 4,816 trades) and two quieter pairs over the 7 days (1,921 and 2,025 rows, 6 holes each):
+  every row, `count`, each minute's largest gap in both directions, the prices at each minute's end, the trades and
+  the hole and suspect stretches, with Include incomplete days both off and on.
+
+**The live page** (a headless browser, the password read in memory only):
+- From a Q3 row in Guided, "Explore ▸" opens the explorer on the opportunity; clicking its shading shows the same Q3
+  row with "Open in Guided".
+- The busiest pair-day draws one point a minute; zooming to an hour draws every change, and zooming out returns.
+- The report's tiles for 2026-11-25, 2026-11-28 and 2026-11-29 and every bar of the 14-day strip for 2026-11-16 to
+  2026-11-29 equal the laptop library's results for the same questions and filters; the fee change is marked on
+  2026-11-21.
+- Tabs, Back and links reproduce views; no page errors; no sideways scroll at phone width; dark mode reads correctly.
+
+**Timings** (Chrome, headless, on Binoy's laptop):
+
+| | Measured | Target (§8.5) |
+|---|---|---|
+| A typical pair-day, ECharts cached | 1.1 s | under about 3 s |
+| A zoom redraw | 0.5 s (in), 0.3 s (out) | under 1 s |
+| The busiest pair-day, minute view | 2.8 s | — |
+| 7 days of a pair (about 28 MB read) | 6.5 s | — |
+| The report, opened again | 6.6–7.4 s | under about 10 s |
+| The report, first open in a fresh browser | 17.8 s | under about 10 s (missed; DuckDB-WASM and the first data downloads) |
+
+`DETAIL_ROWS` stays 50,000.
+
+**Not done:** whole pictures of more than one pair, depth beyond the best level, and the items in §8.10.
+
+### 8.12 Rulings made in execution (3.M)
+
+Numbered for this stage, so a reference reads "§8.12 R3". The ledger of the build holds the reviews behind them.
+
+| | Ruling | Cost if wrong |
+|---|---|---|
+| R1 | `js/explore-data.js` does not import `js/guided.js` (no import cycle); `hashFor` is used by the two views only | None |
+| R2 | The explorer's task added only its own tab; the report's task added its tab and the full tab-order test | None |
+| R3 | The date-filter rule applies to the reads over `pair_quotes` and `trades`; `pairInfo` reads the small `pairs` table over every day | None |
+| R4 | A view covers at most 7 days counting both ends (To − From ≤ 6 days); Q1's trim keeps its last 7 days the same way | One day of range |
+| R5 | The page-word renames test renames a label in every page file, since "Run" is a whole literal in two | None |
+| R6 | Q3's `end_utc` is the latest end of any episode, not the end of the episode that starts last (they differ by up to 1 s for sub-second flickers); `end_reason` still comes from the last-starting episode | None |
+| R7 | An 8-day range in an address is dropped with a notice; the controls show "Choose fewer days" | None |
+| R8 | Every explorer read over `pair_quotes` and `trades` follows Include incomplete days, so the whole view leaves an incomplete day out | None |
+| R9 | The DuckDB-WASM checks share one module (`tools/wasm/wasm_store.mjs`) rather than a copy | None |
+| R10 | Q3's "Explore ▸" opens in the opportunity's direction | None |
+| R11 | `research/page_check.py` reads only columns with a header, so the Explore column doesn't break the live row comparison | None |
+| R12 | Guided's row links use the filters the result was run with, not the form as edited since | None |
+| R13 | Q1's trim is said in the status line, the address carrying `asked=` (implemented as §8.4 says, not ruled away) | One address part |
+| R14 | The gap panel keeps a −20¢ floor with a "below −20¢ not shown" cue; the zero line is its own series | A clipped gap's depth is read from the readout |
+| R15 | On phones and touch screens (`(pointer: coarse)` too) only the zoom strip zooms, so swipes scroll the page | Tablets zoom with the strip only |
+| R16 | The report runs Q9 over the days it needs, not every day | None |
+| R17 | A failed ECharts load is retried on the next Draw; a browser that keeps the failed import needs a reload | A reload after a CDN outage |
+| R18 | A zoom made after changing the days but before Draw is clamped by the next Draw, not at once | A link copied in between carries an out-of-range window (dropped with a notice) |
+| R19 | Three race glitches found by the fix wave's re-review are follow-ups, each a line: a zoom window that a day change cleared while a Draw was on its way comes back when it lands; a zoom made within 250 ms of a Draw landing draws a window's detail into the new chart with a status naming that window; a Draw that ends in a message ("Choose fewer days", no rows) leaves an out-of-range window in the address | A confusing status or address in a rare race, until the next zoom or Draw |
+| R20 | Deferred, can wait (final review triage): the structure of `mountExplorer`; small duplications; a test tying the explorer's table list to the question headers; `utcMs` rollover; Q3 and Q7a filled twice; colours read at render; crowded opportunity numbers; the zoom strip's title at phone width; the strip key's swatch colour; a few test gaps | Polish later |
