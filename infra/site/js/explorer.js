@@ -6,10 +6,11 @@
 // The chart (ECharts, js/charts.js) is three panels on one UTC time axis: (1) each venue's best YES bid and ask as a band, with
 // trades as dots; (2) the gap after fees of the chosen directions, with a zero line, and each Q3 opportunity shaded across
 // panels 1 and 2 and numbered; (3) a lane of maker fills by resting venue. Under them, the zoom strip: the whole range as Q2's
-// largest gap per minute, with a window to drag; dragging or the wheel on the panels zooms too. Coverage holes are hatched grey
-// and suspect rows hatched red in every panel, always. Every change is drawn when the visible window is 2 hours or less or the
-// range has at most DETAIL_ROWS rows of the pair, else one point a minute (js/explore-data.js `useDetail`); zooming in that far
-// reads every row of the window.
+// largest gap per minute, with a window to drag; dragging or the wheel on the panels zooms too (at phone width or on a touch
+// screen a swipe over the panels scrolls the page instead, and the strip zooms). Coverage holes are hatched grey and suspect rows
+// hatched red in every panel, always. Every change is drawn when the visible window is 2 hours or less or the range has at most
+// DETAIL_ROWS rows of the pair, else one point a minute (js/explore-data.js `useDetail`); zooming in that far reads every row of
+// the window. The price and gap axes fit what is in view, on the first draw and on every settled zoom (`fittedAxes`).
 //
 // Every number comes from a library question (Q2, Q3, Q7a, Q9, filled and run as Guided runs them: js/questions.js) or from the
 // explorer's own reads (js/explore-data.js READS), all in the browser, never on Athena. A Draw takes one ctx.runner token for
@@ -22,7 +23,7 @@ import { chartColors, hatch, loadECharts } from "./charts.js";
 import { estimateBytes, namedTables } from "./data.js";
 import { el } from "./dom.js";
 import {
-  DETAIL_ROWS, READS, explorerHash, layerValues, parseExplorerHash, rangeProblem, readSql, useDetail, utcMs,
+  DETAIL_ROWS, MAX_DAYS, READS, explorerHash, layerValues, parseExplorerHash, rangeProblem, readSql, useDetail, utcMs, viewWithin,
 } from "./explore-data.js";
 import { detailSeries, fillMarks, minuteSeries, opportunitySpans, tradeDots } from "./explore-series.js";
 import { hashFor, openInSql, queryFailedText, sizeText } from "./guided.js";
@@ -253,8 +254,13 @@ function incompleteText(days, values) {
          `${days.length === 1 ? "it" : "them"}.`;
 }
 
+/** What the status line says of a link from Q1 that showed only the last MAX_DAYS days of its range (empty for any other view). */
+function askedText({ asked }) {
+  return asked ? ` Q1 asked for ${asked.from} to ${asked.to}: the explorer shows its last ${MAX_DAYS} days.` : "";
+}
+
 /** The status line for the chart on screen: which view is on (every change, every change in a window, one point a minute), the
- *  incomplete days, and where it ran. */
+ *  incomplete days, the range a link from Q1 asked for, and where it ran. */
 function statusText(model) {
   const range = rangeText(model.values);
   const rows = `${count(model.total)} rows of this pair`;
@@ -268,7 +274,7 @@ function statusText(model) {
     text = `${range}: one point a minute, as Q2 (${rows}, more than the ${count(DETAIL_ROWS)} drawn one by one). Zoom to 2 hours or ` +
            "less to see every change.";
   }
-  return `${text}${incompleteText(model.incomplete, model.values)} · Your browser · reads ${sizeText(model.bytes)}`;
+  return `${text}${incompleteText(model.incomplete, model.values)}${askedText(model.values)} · Your browser · reads ${sizeText(model.bytes)}`;
 }
 
 const cents = (v) => (v === null ? "—" : v.toFixed(2));
@@ -317,6 +323,57 @@ const LAYOUT = { left: 56, right: 18, prices: { top: 30, height: 168 }, gaps: { 
 const GRIDS = [LAYOUT.prices, LAYOUT.gaps, LAYOUT.fills, LAYOUT.strip];
 /** Gaps below this many cents leave the gap panel at its floor: the panel is about the gaps near and above zero. */
 const GAP_FLOOR = -20;
+const GAP_TITLE = "Gap after fees (¢)";
+/** The gap panel's title, which says so when gaps in view are below the floor (`cut`). */
+const gapTitle = (cut) => (cut ? `${GAP_TITLE} · below −${-GAP_FLOOR}¢ not shown` : GAP_TITLE);
+/** Where the panels must leave a swipe to the page: a phone's width (the page's breakpoint) or a touch screen. */
+const TOUCH_MEDIA = "(max-width: 800px), (pointer: coarse)";
+
+/** {lo, hi} of the values the step `lines` draw in the window [start, end) (the one in effect at `start` and each that starts
+ *  before `end`) and of the numbers `more`; null when there are none. */
+function extentIn(lines, start, end, more = []) {
+  let lo = Infinity;
+  let hi = -Infinity;
+  const see = (v) => {
+    if (v === null) return;
+    lo = Math.min(lo, v);
+    hi = Math.max(hi, v);
+  };
+  for (const line of lines) {
+    const i = lastAtOrBefore(line.length, (k) => line[k][0], start);
+    if (i >= 0 && i < line.length - 1) see(line[i][1]);                  // the line's last point ends it: no value from there
+    for (let k = i + 1; k < line.length && line[k][0] < end; k++) see(line[k][1]);
+  }
+  for (const v of more) see(v);
+  return lo <= hi ? { lo, hi } : null;
+}
+
+/** The bounds of panels 1 and 2 for what is in view (`model.view`, else the whole range), from the lowest to the highest value
+ *  drawn there (prices and the trades' dots; the chosen gaps), a little beyond and in whole cents: {prices: {min, max}, gaps: {min,
+ *  max, cut}}. The gap panel always holds zero and never goes below GAP_FLOOR (`cut` says a gap in view is lower). The price
+ *  bounds are null (ECharts chooses) when nothing is drawn in view. */
+function fittedAxes(model) {
+  const [start, end] = model.view ? [model.view.startMs, model.view.endMs] : [model.fromMs, model.toMs];
+  const s = model.series;
+  const dots = (model.trades ?? []).filter((d) => d.cents !== null && start <= d.t && d.t < end).map((d) => d.cents);
+  const prices = extentIn([s.kalshi.bid, s.kalshi.ask, s.poly.bid, s.poly.ask], start, end, dots);
+  const gaps = extentIn([s.gaps[P1], s.gaps[P2]], start, end);
+  const room = ({ lo, hi }) => Math.max(0.25, (hi - lo) * 0.05);         // a line at the very edge of a panel is hard to see
+  const shown = gaps && { lo: Math.max(gaps.lo, GAP_FLOOR), hi: Math.max(gaps.hi, GAP_FLOOR) };
+  return {
+    prices: prices ? { min: Math.floor(prices.lo - room(prices)), max: Math.ceil(prices.hi + room(prices)) } : { min: null, max: null },
+    gaps: shown ? { min: Math.min(Math.max(GAP_FLOOR, Math.floor(shown.lo - room(shown))), -1), max: Math.max(Math.ceil(shown.hi + room(shown)), 1),
+                    cut: gaps.lo < GAP_FLOOR }
+      : { min: -1, max: 1, cut: false },
+  };
+}
+
+/** The part of the chart's option that fits panels 1 and 2 to what is in view: their y axes and the gap panel's title. */
+function axesOption(model) {
+  const { prices, gaps } = fittedAxes(model);
+  return { yAxis: [{ id: "y-prices", min: prices.min, max: prices.max }, { id: "y-gaps", min: gaps.min, max: gaps.max }],
+           title: [{ id: "t-gaps", text: gapTitle(gaps.cut) }] };
+}
 
 /** A custom series of spans (each data item [start, end, ...extra, NaN]: the NaN keeps the y axis's extent to the lines), each
  *  drawn by `shape(api, rect, dataIndex)` over the whole height of grid `grid`. */
@@ -334,8 +391,9 @@ function spanSeries(id, grid, data, shape, extra = {}) {
   };
 }
 
-/** The series of panels 1 and 2 for the series on screen (`model.series`): the two bands, the four price lines and the gap lines.
- *  A zoom that changes the series on screen sends these again (merged by id). */
+/** The series of panels 1 and 2 for the series on screen (`model.series`): the two bands, the four price lines, the gap lines and
+ *  the gap panel's zero line (a line of its own over the whole range, so it is there whichever directions are drawn). A zoom that
+ *  changes the series on screen sends these again (merged by id). */
 function panelSeries(model, colors) {
   const s = model.series;
   const line = (id, data, grid, color, extra = {}) => ({
@@ -348,14 +406,14 @@ function panelSeries(model, colors) {
     renderItem: (params, api) => ({ type: "polygon", shape: { points: polygons[api.value(4)].points.map((p) => api.coord(p)) },
                                     style: { fill: color, opacity: 0.22 } }),
   });
-  const zero = { silent: true, symbol: "none", label: { show: false }, animation: false, data: [{ yAxis: 0 }],
-                 lineStyle: { color: colors.muted, type: "dashed", width: 1 } };
   return [
     band("band-kalshi", bandPolygons(s.kalshi.bid, s.kalshi.ask), colors.kalshi),
     band("band-poly", bandPolygons(s.poly.bid, s.poly.ask), colors.poly),
     line("kalshi-bid", s.kalshi.bid, 0, colors.kalshi), line("kalshi-ask", s.kalshi.ask, 0, colors.kalshi),
     line("poly-bid", s.poly.bid, 0, colors.poly), line("poly-ask", s.poly.ask, 0, colors.poly),
-    line(`gap-${P1}`, s.gaps[P1], 1, colors.dir1, { markLine: zero }), line(`gap-${P2}`, s.gaps[P2], 1, colors.dir2),
+    line(`gap-${P1}`, s.gaps[P1], 1, colors.dir1), line(`gap-${P2}`, s.gaps[P2], 1, colors.dir2),
+    line("gap-zero", [[model.fromMs, 0], [model.toMs, 0]], 1, colors.muted,
+         { step: false, z: 2, silent: true, tooltip: { show: false }, lineStyle: { color: colors.muted, type: "dashed", width: 1 } }),
   ];
 }
 
@@ -412,16 +470,18 @@ function readoutBox(doc, lines) {
     el(doc, "div", {}, el(doc, "span", { className: "muted" }, label), el(doc, "span", {}, value))));
 }
 
-/** The ECharts option of the whole chart for `model`, coloured with `colors` (js/charts.js `chartColors`); `doc` makes the readout. */
-function chartOption(model, colors, doc) {
+/** The ECharts option of the whole chart for `model`, coloured with `colors` (js/charts.js `chartColors`); `doc` makes the readout.
+ *  With `touch` (a phone's width or a touch screen) a swipe over the panels is left to the page: only the strip and a pinch zoom. */
+function chartOption(model, colors, doc, { touch = false } = {}) {
   const text = { color: colors.muted, fontSize: 11 };
-  const titles = [["Best YES bid and ask (¢)", 8], ["Gap after fees (¢)", 210], ["Maker fills (Q7a)", 358],
-                  ["Whole range: Q2's largest gap per minute; drag the window to zoom", 430]];
+  const fit = fittedAxes(model);
+  const titles = [["t-prices", "Best YES bid and ask (¢)", 8], ["t-gaps", gapTitle(fit.gaps.cut), 210], ["t-fills", "Maker fills (Q7a)", 358],
+                  ["t-strip", "Whole range: Q2's largest gap per minute; drag the window to zoom", 430]];
   const zoom = model.view ? { startValue: model.view.startMs, endValue: model.view.endMs } : { start: 0, end: 100 };
   return {
     animation: false, useUTC: true, backgroundColor: "transparent", textStyle: { fontFamily: "system-ui, -apple-system, sans-serif" },
-    title: titles.map(([title, top]) => ({ text: title, top, left: LAYOUT.left - 4,
-                                           textStyle: { fontSize: 12, fontWeight: 600, color: colors.fg } })),
+    title: titles.map(([id, title, top]) => ({ id, text: title, top, left: LAYOUT.left - 4,
+                                               textStyle: { fontSize: 12, fontWeight: 600, color: colors.fg } })),
     grid: GRIDS.map(({ top, height }) => ({ top, height, left: LAYOUT.left, right: LAYOUT.right })),
     xAxis: GRIDS.map((_, i) => ({
       type: "time", gridIndex: i, min: model.fromMs, max: model.toMs,
@@ -431,14 +491,15 @@ function chartOption(model, colors, doc) {
       ...(i === 3 ? { axisPointer: { show: false, triggerTooltip: false } } : {}),
     })),
     yAxis: [
-      { type: "value", gridIndex: 0, scale: true, axisLabel: text, splitLine: { lineStyle: { color: colors.line, opacity: 0.6 } } },
-      { type: "value", gridIndex: 1, min: (v) => Math.min(Math.max(v.min, GAP_FLOOR), -1), max: (v) => Math.max(v.max, 1), axisLabel: text,
+      { id: "y-prices", type: "value", gridIndex: 0, scale: true, min: fit.prices.min, max: fit.prices.max, axisLabel: text,
         splitLine: { lineStyle: { color: colors.line, opacity: 0.6 } } },
-      { type: "value", gridIndex: 2, min: -1, max: 1, show: false },
-      { type: "value", gridIndex: 3, scale: true, show: false },
+      { id: "y-gaps", type: "value", gridIndex: 1, min: fit.gaps.min, max: fit.gaps.max, axisLabel: text,
+        splitLine: { lineStyle: { color: colors.line, opacity: 0.6 } } },
+      { id: "y-fills", type: "value", gridIndex: 2, min: -1, max: 1, show: false },
+      { id: "y-strip", type: "value", gridIndex: 3, scale: true, show: false },
     ],
     dataZoom: [
-      { type: "inside", xAxisIndex: [0, 1, 2], filterMode: "none", ...zoom },
+      { type: "inside", xAxisIndex: [0, 1, 2], filterMode: "none", moveOnMouseMove: !touch, preventDefaultMouseMove: !touch, ...zoom },
       { type: "slider", xAxisIndex: [0, 1, 2], filterMode: "none", ...zoom, left: LAYOUT.left, right: LAYOUT.right, top: LAYOUT.strip.top,
         height: LAYOUT.strip.height, showDataShadow: false, borderColor: colors.line, textStyle: text },
     ],
@@ -516,8 +577,9 @@ function buildLegend(doc, layers) {
 let leave = null;                                          // tears down the explorer on screen: its chart, timers and listeners
 
 /** The pair explorer, mounted by js/app.js into the frame (#rail, #main, #panel) for the address `location.hash`. `echarts` is the
- *  ECharts module, or a promise of it (a test's fake); without it js/charts.js `loadECharts` loads it. */
-export function mountExplorer(root, ctx, { echarts } = {}) {
+ *  ECharts module, or a promise of it (a test's fake); without it js/charts.js `loadECharts` loads it (with `load` as its import,
+ *  a test's fake), and a Draw after a failed load tries again. */
+export function mountExplorer(root, ctx, { echarts, load } = {}) {
   leave?.();
   const doc = root.ownerDocument;
   const [rail, main, panel] = ["#rail", "#main", "#panel"].map((selector) => root.querySelector(selector));
@@ -542,7 +604,7 @@ export function mountExplorer(root, ctx, { echarts } = {}) {
     timers.set(key, setTimeout(() => { timers.delete(key); work(); }, SETTLE_MS));
   };
 
-  const hrefFor = (pair) => explorerHash({ ...state, pair, view: null });
+  const hrefFor = (pair) => explorerHash({ ...state, pair, view: null, asked: null });
   const railView = buildRail(doc, rail, ctx, state.pair, hrefFor);
   const keepAddress = () => {
     ctx.navigate(explorerHash(state), { replace: true });
@@ -555,8 +617,19 @@ export function mountExplorer(root, ctx, { echarts } = {}) {
     keepAddress();
     return;
   }
-  const library = Promise.resolve(echarts ?? loadECharts());
-  library.catch(() => {});                                   // a failed load is said when a Draw needs it
+  let library = null;                                        // the promise of ECharts, started now so a Draw finds it loaded
+  let libraryFailed = false;
+  /** ECharts, as `library` brings it; after a failed load, a new try. */
+  const needLibrary = () => {
+    if (library === null || libraryFailed) {
+      const attempt = Promise.resolve(echarts ?? loadECharts({ load }));
+      library = attempt;
+      libraryFailed = false;
+      attempt.catch(() => { if (library === attempt) libraryFailed = true; });   // a failed load is said when a Draw needs it
+    }
+    return library;
+  };
+  needLibrary();
 
   // The heading
   const heading = el(doc, "div", { className: "xhead", "data-check": "heading" });
@@ -579,6 +652,7 @@ export function mountExplorer(root, ctx, { echarts } = {}) {
     input.addEventListener("change", () => {
       state[name] = input.value;
       state.view = null;                                     // a window of the old days means nothing in the new ones
+      state.asked = null;                                    // nor are they the last days of what a Q1 row asked for
       changed();
     });
     return [el(doc, "label", { htmlFor: input.id }, label), input];
@@ -604,7 +678,7 @@ export function mountExplorer(root, ctx, { echarts } = {}) {
   const filterBox = (name, label) => checkbox(name, label, state[name] === "yes", (on) => { state[name] = on ? "yes" : "no"; });
   const layer = (name, label) => checkbox(`layer-${name}`, label, state.layers[name], (on) => { state.layers[name] = on; });
   const drawButton = el(doc, "button", { type: "button", className: "primary", "data-check": "draw" }, "Draw");
-  drawButton.addEventListener("click", () => { draw(); });
+  drawButton.addEventListener("click", () => { draw().catch(drawFailed); });
   const controls = el(doc, "div", { className: "xcontrols" },
     el(doc, "div", { className: "row" }, ...dateInput("from", labelOf("count", "from")), ...dateInput("to", labelOf("count", "to")),
        el(doc, "label", {}, "Direction"),
@@ -661,23 +735,31 @@ export function mountExplorer(root, ctx, { echarts } = {}) {
     return rangeProblem(values, ctx.manifest);
   };
 
+  /** A Draw of the controls as they are. The window zoomed is cut to the days drawn (one zoomed on a dimmed chart of other days is
+   *  dropped). A failure it does not say itself (one in `rangeError`, say) rejects it, and its callers say it with `drawFailed`. */
   async function draw() {
     clearTimeout(timers.get("zoom"));
     const values = { ...state, layers: { ...state.layers } };
-    const problem = rangeError(values);
-    if (problem !== null) {
-      ctx.runner.next();                                     // a Draw still on its way is dropped
-      showMessage(problem, true);
-      setStatus("");
-      return;
-    }
-    const token = ctx.runner.next();
+    values.view = viewWithin(values.view, values.from, values.to);
+    const token = ctx.runner.next();                         // a Draw still on its way is dropped, whatever this one does
     drawing = token;
     try {
+      const problem = rangeError(values);
+      if (problem !== null) {
+        showMessage(problem, true);
+        setStatus("");
+        return;
+      }
       await drawWith(values, () => !ctx.runner.isCurrent(token));
     } finally {
       if (drawing === token) drawing = null;
     }
+  }
+
+  /** Says in the view why a Draw failed where nothing else did. */
+  function drawFailed(e) {
+    showMessage(`The chart could not be drawn: ${e?.message ?? e}`, true);
+    setStatus("");
   }
 
   /** One Draw of `values`: every read under one token (`stale()` says it has been replaced), then the chart. */
@@ -722,7 +804,7 @@ export function mountExplorer(root, ctx, { echarts } = {}) {
     }
     let echartsModule;
     try {
-      echartsModule = await library;
+      echartsModule = await needLibrary();
     } catch (e) {
       if (!stale()) {
         showMessage(`${e?.message ?? e}. The explorer cannot draw without it; Guided and SQL modes still work.`, true);
@@ -739,8 +821,11 @@ export function mountExplorer(root, ctx, { echarts } = {}) {
     }
   }
 
+  /** Draws `next` on the chart, and keeps the address's window to the chart's (a zoom made while the Draw was on its way is gone). */
   function render(next, echartsModule) {
     model = next;
+    state.view = viewWithin(model.view, state.from, state.to);
+    keepAddress();
     message.hidden = true;
     host.hidden = false;
     host.classList.remove("stale");
@@ -758,7 +843,8 @@ export function mountExplorer(root, ctx, { echarts } = {}) {
     } else {
       chart.resize();
     }
-    chart.setOption(chartOption(model, colors, doc), { notMerge: true });
+    const touch = Boolean(globalThis.matchMedia?.(TOUCH_MEDIA)?.matches);
+    chart.setOption(chartOption(model, colors, doc, { touch }), { notMerge: true });
     showStatus();
   }
 
@@ -802,7 +888,8 @@ export function mountExplorer(root, ctx, { echarts } = {}) {
     }
   }
 
-  // Zooming: the window goes in the address; at 2 hours or less (and a range drawn one point a minute) its rows are read
+  // Zooming: the window goes in the address and the axes fit it; at 2 hours or less (and a range drawn one point a minute) its rows
+  // are read
   function zoomed(event) {
     if (model === null) return;
     const z = event?.batch?.[0] ?? event ?? {};
@@ -813,11 +900,14 @@ export function mountExplorer(root, ctx, { echarts } = {}) {
     state.view = start <= model.fromMs && end >= model.toMs ? null : { startMs: Math.round(start), endMs: Math.round(end) };
     model.view = state.view;
     later("address", keepAddress);
-    later("zoom", () => { showWindow(start, end); });
+    later("zoom", () => {
+      if (chart !== null) chart.setOption(axesOption(model));
+      showWindow(start, end);
+    });
   }
 
   const redrawPanels = () => {
-    chart.setOption({ series: panelSeries(model, colors) });
+    chart.setOption({ series: panelSeries(model, colors), ...axesOption(model) });
     showStatus();
   };
 
@@ -858,5 +948,5 @@ export function mountExplorer(root, ctx, { echarts } = {}) {
   }
 
   keepAddress();
-  draw();
+  draw().catch(drawFailed);
 }

@@ -7,7 +7,7 @@ import test from "node:test";
 
 import {
   DETAIL_ROWS, DETAIL_WINDOW_MS, MAX_DAYS, READS, exploreLink, explorerHash, layerValues, parseExplorerHash, rangeProblem, readSql,
-  useDetail, utcMs,
+  useDetail, utcMs, viewWithin,
 } from "../js/explore-data.js";
 
 // The times are read as UTC whatever the machine's zone: these tests run in New York's.
@@ -101,7 +101,7 @@ test("every read over pair_quotes or trades leaves out incomplete days unless in
 test("parseExplorerHash: an empty address is no pair, the latest day and the defaults", () => {
   assert.deepEqual(parseFor("#explorer"), {
     pair: null, from: "2026-12-02", to: "2026-12-02", direction: "both", include_suspect: "no", include_incomplete: "no",
-    layers: { opportunities: true, fills: true, trades: false }, view: null, dropped: [],
+    layers: { opportunities: true, fills: true, trades: false }, view: null, asked: null, dropped: [],
   });
   assert.equal(parseFor("").pair, null);
 });
@@ -159,6 +159,40 @@ test("explorerHash(parseExplorerHash(h)) is h for a full address", () => {
   assert.deepEqual(parsed.dropped, []);
   assert.deepEqual(parsed.view, { startMs: Date.UTC(2026, 10, 25, 10), endMs: Date.UTC(2026, 10, 25, 12) });
   assert.equal(explorerHash(parsed), hash);
+});
+
+test("viewWithin: a window cut to the days drawn; null when none of it is in them, or for no window", () => {
+  const view = { startMs: Date.UTC(2026, 10, 24, 22), endMs: Date.UTC(2026, 10, 25, 2) };
+  assert.deepEqual(viewWithin(view, "2026-11-24", "2026-11-25"), view);
+  assert.deepEqual(viewWithin(view, "2026-11-25", "2026-11-26"), { startMs: Date.UTC(2026, 10, 25), endMs: view.endMs });
+  assert.deepEqual(viewWithin(view, "2026-11-23", "2026-11-24"), { startMs: view.startMs, endMs: Date.UTC(2026, 10, 25) });
+  assert.equal(viewWithin(view, "2026-11-20", "2026-11-22"), null);
+  assert.equal(viewWithin({ startMs: Date.UTC(2026, 10, 25, 12), endMs: Date.UTC(2026, 10, 25, 13) }, "2026-11-26", "2026-11-26"), null);
+  assert.equal(viewWithin(null, "2026-11-24", "2026-11-25"), null);
+});
+
+test("the range Q1 asked for (asked=<from>..<to>) is kept through the address when the days shown are its last 7", () => {
+  const hash = `#explorer/${PAIR}?from=2026-11-26&to=2026-12-02&asked=2026-11-16..2026-12-02`;
+  const parsed = parseFor(hash);
+  assert.deepEqual(parsed.dropped, []);
+  assert.deepEqual(parsed.asked, { from: "2026-11-16", to: "2026-12-02" });
+  assert.equal(explorerHash(parsed), hash);
+});
+
+test("parseExplorerHash drops an asked range it cannot use, with a note: not two dates, or not one whose last 7 days are shown", () => {
+  for (const asked of ["2026-11-16", "2026-11-16..2026-11-31", "2026-02-30..2026-12-02", "2026-11-16..2026-12-01", "2026-11-27..2026-12-02",
+                       "2026-11-26..2026-12-02"]) {
+    const parsed = parseFor(`#explorer/${PAIR}?from=2026-11-26&to=2026-12-02&asked=${asked}`);
+    assert.equal(parsed.asked, null, asked);
+    assert.equal(parsed.dropped.length, 1, asked);
+    assert.match(parsed.dropped[0], new RegExp(`asked=${asked.replaceAll(".", "\\.")} `), asked);
+    assert.deepEqual([parsed.from, parsed.to], ["2026-11-26", "2026-12-02"], "the days stay");
+  }
+  // the address's To dropped (outside the data): what Q1 asked no longer ends on the days shown
+  const parsed = parseFor(`#explorer/${PAIR}?from=2026-11-26&to=2026-12-09&asked=2026-11-16..2026-12-09`);
+  assert.equal(parsed.asked, null);
+  assert.equal(parsed.dropped.length, 2);
+  assert.match(parsed.dropped[1], /^asked=2026-11-16\.\.2026-12-09 /);
 });
 
 test("explorerHash writes the dates always and the rest only when it is not the default", () => {
@@ -245,13 +279,17 @@ test("exploreLink: a window across midnight covers both days; one before the fir
   assert.deepEqual(parsed.view, { startMs: Date.UTC(2026, 10, 16), endMs: Date.UTC(2026, 10, 16, 0, 8) });
 });
 
-test("exploreLink for Q1: the question's From and To, trimmed to the last 7 days, with its switches", () => {
+test("exploreLink for Q1: the question's From and To, trimmed to the last 7 days (the range it asked for carried), with its switches", () => {
   const values = { from: "2026-11-16", to: "2026-12-02", rule_status: "all", family: "all", direction: "P_YES+K_NO", min_gap_c: "0",
                    include_suspect: "yes", include_incomplete: "no" };
   const link = exploreLink("q01_gap_overview", ["pair_id", "family", "max_gap_c"], [PAIR, "time", "4.50"], values, DATES);
-  assert.equal(link, `#explorer/${PAIR}?from=2026-11-26&to=2026-12-02&direction=P_YES%2BK_NO&include_suspect=yes`);
+  assert.equal(link, `#explorer/${PAIR}?from=2026-11-26&to=2026-12-02&direction=P_YES%2BK_NO&include_suspect=yes&asked=2026-11-16..2026-12-02`);
+  assert.deepEqual(parseFor(link).dropped, []);
+  // 7 days or fewer: nothing trimmed, nothing to say
   const short = exploreLink("q01_gap_overview", ["pair_id"], [PAIR], { ...values, from: "2026-11-30" }, DATES);
-  assert.match(short, /from=2026-11-30&to=2026-12-02/);
+  assert.equal(short, `#explorer/${PAIR}?from=2026-11-30&to=2026-12-02&direction=P_YES%2BK_NO&include_suspect=yes`);
+  const seven = exploreLink("q01_gap_overview", ["pair_id"], [PAIR], { ...values, from: "2026-11-26" }, DATES);
+  assert.doesNotMatch(seven, /asked=/);
 });
 
 test("exploreLink for Q2: the minute, 30 minutes either side; the pair is the question's", () => {

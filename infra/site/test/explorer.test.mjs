@@ -166,8 +166,10 @@ function fakeECharts() {
 
 /** The explorer mounted on a fake frame at address `hash`, with a fake browser answering `answers` over the defaults. With a `gate`
  *  the answers wait for it (`hold(gate)` sets one for the reads after the mount); `honourStale` false makes the browser answer a
- *  run the page has left (the page must drop it). */
-async function mounted({ hash = `#explorer/${PAIR}?from=${DAY}&to=${DAY}`, answers = {}, gate = null, honourStale = true, echarts } = {}) {
+ *  run the page has left (the page must drop it). `manifest` replaces the empty data index; `load` is ECharts' import, given to
+ *  js/charts.js `loadECharts` (instead of the fake `echarts`). */
+async function mounted({ hash = `#explorer/${PAIR}?from=${DAY}&to=${DAY}`, answers = {}, gate = null, honourStale = true, echarts, manifest,
+                         load } = {}) {
   globalThis.location = { hash };
   const calls = [];
   let held = gate;
@@ -182,24 +184,61 @@ async function mounted({ hash = `#explorer/${PAIR}?from=${DAY}&to=${DAY}`, answe
   };
   const navigations = [];
   const opened = [];
-  const ctx = { manifest: { tables: {} }, library, dates: DATES, pairs: PAIRS, families: FAMILIES, familyOf: FAMILY_OF, browser,
+  const ctx = { manifest: manifest ?? { tables: {} }, library, dates: DATES, pairs: PAIRS, families: FAMILIES, familyOf: FAMILY_OF, browser,
                 runner: new Runner(), fetch: () => assert.fail("the explorer never uses Athena"), mode: "explorer",
                 navigate: (target, options) => navigations.push([target, options]), openInSql: (...args) => opened.push(args) };
   const fake = fakeECharts();
   const frame = fakeFrame();
-  mountExplorer(frame.frame, ctx, { echarts: echarts ?? fake });
+  mountExplorer(frame.frame, ctx, load ? { load } : { echarts: echarts ?? fake });
   await flush();
   return { ...frame, ctx, calls, navigations, opened, fake, chart: () => fake.charts[0], kinds: () => calls.map((c) => c.kind),
            hold: (next) => { held = next; } };
 }
 
 const lastOption = (view) => view.chart().options.at(-1).option;
+/** The setOption calls that sent series: the first draw's, and each zoom's that changed what is drawn (a settled zoom also sends
+ *  the axes alone). */
+const seriesOptions = (view) => view.chart().options.filter(({ option }) => option.series);
 const seriesOf = (option, id) => option.series.find((s) => s.id === id) ?? assert.fail(`no series ${id}`);
 const statusText = (view) => byCheck(view.main, "status").textContent;
 const setValue = (control, value) => { control.value = value; control.dispatch("change"); };
 const setChecked = (control, on) => { control.checked = on; control.dispatch("change"); };
 /** Whether `node` and every element around it is shown. */
 const shown = (node) => { for (let n = node; n; n = n.parent) if (n.hidden) return false; return true; };
+/** The rows of the default answer with `change(row)` made to each (a copy). */
+const rowsWith = (change) => ({ ...ROWS, rows: ROWS.rows.map((row) => change([...row])) });
+/** The price and gap axes and the gap panel's title as the chart has them now: the last full option, with the changes of every
+ *  setOption after it merged in by id. */
+function axesNow(view) {
+  const axes = new Map();
+  const titles = new Map();
+  for (const { option, how } of view.chart().options) {
+    if (how?.notMerge) { axes.clear(); titles.clear(); }
+    for (const axis of option.yAxis ?? []) axes.set(axis.id, { ...axes.get(axis.id), ...axis });
+    for (const title of option.title ?? []) titles.set(title.id, { ...titles.get(title.id), ...title });
+  }
+  return { prices: axes.get("y-prices"), gaps: axes.get("y-gaps"), gapTitle: titles.get("t-gaps")?.text };
+}
+/** Fails unless the axis `axis` is in whole cents and holds every value of `values`, with less than 2¢ to spare either side. */
+function assertFits(axis, values, what) {
+  const [lo, hi] = [Math.min(...values), Math.max(...values)];
+  assert.ok(Number.isInteger(axis.min) && Number.isInteger(axis.max), `${what}: ${axis.min} to ${axis.max} in whole cents`);
+  assert.ok(axis.min <= lo && axis.min > lo - 2, `${what}: min ${axis.min} fits ${lo}`);
+  assert.ok(axis.max >= hi && axis.max < hi + 2, `${what}: max ${axis.max} fits ${hi}`);
+}
+/** Catches the promise rejections nobody handles while `body` runs; fails if there were any. */
+async function noUnhandledRejection(body) {
+  const unhandled = [];
+  const listen = (e) => unhandled.push(e);
+  process.on("unhandledRejection", listen);
+  try {
+    await body();
+    await flush();
+  } finally {
+    process.off("unhandledRejection", listen);
+  }
+  assert.deepEqual(unhandled, []);
+}
 
 // ---- the view ----------------------------------------------------------------------------------------------------------------
 
@@ -466,8 +505,9 @@ test("zooming to 2 hours or less on a minute view reads every row of the window,
   const [endMs, startMs] = [Number(window[1]), Number(window[2])];
   assert.ok(startMs <= start + 0.5 * span && endMs >= start + 0.51 * span && endMs - startMs <= 3 * DETAIL_WINDOW_MS, "the window, padded");
   assert.match(statusText(view), /every change is drawn/);
-  assert.equal(view.chart().options.length, 2);
-  assert.notDeepEqual(view.chart().options[1].how, { notMerge: true });                // the zoom stays where it is
+  const drawn = seriesOptions(view);
+  assert.equal(drawn.length, 2);
+  assert.notDeepEqual(drawn[1].how, { notMerge: true });                              // the zoom stays where it is
   const viewPart = /view=(\d+)-(\d+)/.exec(view.navigations.at(-1)[0]);
   assert.ok(viewPart, "the window is in the address");
   assert.equal(Number(viewPart[1]), Math.round(start + 0.5 * span));
@@ -496,7 +536,7 @@ async function zoomOutBeforeTheRowsArrive(t, out) {
 
 test("zooming out past 2 hours before a window's rows arrive: they are dropped, and the minute view stays", async (t) => {
   const view = await zoomOutBeforeTheRowsArrive(t, { batch: [{ start: 0, end: 50 }] });           // 36 hours
-  assert.equal(view.chart().options.length, 1, "no merge setOption: the window's detail never reaches the chart");
+  assert.equal(seriesOptions(view).length, 1, "no series sent again: the window's detail never reaches the chart");
   assert.match(statusText(view), /one point a minute/);
   assert.doesNotMatch(statusText(view), /Reading every change/);
   assert.match(view.navigations.at(-1)[0], /view=\d+-\d+/);
@@ -504,7 +544,158 @@ test("zooming out past 2 hours before a window's rows arrive: they are dropped, 
 
 test("zooming back to the whole range before a window's rows arrive: they are dropped, and the address has no window", async (t) => {
   const view = await zoomOutBeforeTheRowsArrive(t, { start: 0, end: 100 });
-  assert.equal(view.chart().options.length, 1, "no merge setOption: the window's detail never reaches the chart");
+  assert.equal(seriesOptions(view).length, 1, "no series sent again: the window's detail never reaches the chart");
   assert.match(statusText(view), /one point a minute/);
   assert.doesNotMatch(view.navigations.at(-1)[0], /view=/);
+});
+
+test("a window zoomed on a dimmed chart before Draw draws other days: the Draw leaves it out, draws the new days whole, and the address follows", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const days = ["2026-11-24", "2026-11-25", "2026-11-26"];
+  const view = await mounted({ hash: `#explorer/${PAIR}?from=2026-11-24&to=2026-11-26`, answers: { count: count(60_000), q09: q9(days) } });
+  setValue(byCheck(view.main, "from"), "2026-11-20");
+  setValue(byCheck(view.main, "to"), "2026-11-22");
+  view.chart().handlers.datazoom({ batch: [{ start: 50, end: 51 }] });               // 2026-11-25 12:00-12:43, on the dimmed chart
+  t.mock.timers.tick(SETTLE_MS);
+  await flush();
+  const before = view.calls.length;
+  byCheck(view.main, "draw").click();
+  await flush(10);
+  assert.ok(!view.calls.slice(before).some((c) => c.kind === "rows"), "no window read: the three new days are drawn one point a minute");
+  const option = lastOption(view);
+  assert.deepEqual([option.xAxis[0].min, option.xAxis[0].max], [Date.UTC(2026, 10, 20), Date.UTC(2026, 10, 23)]);
+  for (const zoom of option.dataZoom) assert.deepEqual([zoom.start, zoom.end, zoom.startValue, zoom.endValue], [0, 100, undefined, undefined]);
+  assert.match(statusText(view), /^2026-11-20 to 2026-11-22: one point a minute/);
+  assert.doesNotMatch(view.navigations.at(-1)[0], /view=/);
+});
+
+test("a zoom while a newer Draw is on its way: the Draw draws what it read, and the address follows the chart, not the zoom", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const days = ["2026-11-24", "2026-11-25", "2026-11-26"];
+  const view = await mounted({ hash: `#explorer/${PAIR}?from=2026-11-24&to=2026-11-26`, answers: { count: count(60_000), q09: q9(days) } });
+  const gate = makeGate();
+  view.hold(gate);
+  byCheck(view.main, "draw").click();
+  await flush();
+  view.chart().handlers.datazoom({ batch: [{ start: 50, end: 51 }] });
+  t.mock.timers.tick(SETTLE_MS);
+  await flush();
+  assert.match(view.navigations.at(-1)[0], /view=\d+-\d+/, "the zoom went into the address");
+  gate.open();
+  await flush(10);
+  for (const zoom of lastOption(view).dataZoom) assert.deepEqual([zoom.start, zoom.end], [0, 100]);
+  assert.match(statusText(view), /one point a minute/);
+  assert.doesNotMatch(view.navigations.at(-1)[0], /view=/);
+});
+
+test("from Q1's longer range: the status line says what Q1 asked and that its last 7 days are shown; other days or pairs say nothing of it", async () => {
+  const view = await mounted({ hash: `#explorer/${PAIR}?from=2026-11-26&to=2026-12-02&asked=2026-11-16..2026-12-02` });
+  assert.match(statusText(view), /Q1 asked for 2026-11-16 to 2026-12-02: the explorer shows its last 7 days\./);
+  assert.match(view.navigations.at(-1)[0], /&asked=2026-11-16\.\.2026-12-02$/, "kept in the address");
+  assert.doesNotMatch(withText(view.rail, "a", "KXOSCARPIC-27-ART")[0].href, /asked=/);
+  setValue(byCheck(view.main, "from"), "2026-11-28");
+  assert.doesNotMatch(view.navigations.at(-1)[0], /asked=/);
+  byCheck(view.main, "draw").click();
+  await flush(10);
+  assert.match(statusText(view), /^2026-11-28 to 2026-12-02: every change is drawn/);
+  assert.doesNotMatch(statusText(view), /Q1 asked/);
+});
+
+test("a Draw that fails before it reads anything says why in #main, on the first Draw and on a later one, with no unhandled rejection", async () => {
+  await noUnhandledRejection(async () => {
+    const manifest = { get tables() { throw new Error("the data index is broken"); } };
+    const view = await mounted({ manifest });
+    assert.match(byCheck(view.main, "message").textContent, /the data index is broken/);
+    byCheck(view.main, "message").textContent = "";
+    byCheck(view.main, "draw").click();
+    await flush();
+    assert.match(byCheck(view.main, "message").textContent, /the data index is broken/);
+    assert.equal(view.calls.length, 0);
+  });
+});
+
+test("the price and gap axes fit the points in view, in whole cents: the whole range, a settled zoom, and the first draw of a zoomed address", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const view = await mounted();
+  assertFits(axesNow(view).prices, [66, 65, 67, 66, 61, 60, 62, 62, 63], "prices, the whole day");    // the suspect row's prices are drawn
+  assertFits(axesNow(view).gaps, [2.6, 1.2, -7.4, -6], "gaps, the whole day");                     // its gaps are not
+  view.chart().handlers.datazoom({ batch: [{ startValue: at(10, 6), endValue: at(10, 16) }] });
+  assert.equal(view.chart().options.length, 1, "nothing changes before the zoom settles");
+  t.mock.timers.tick(SETTLE_MS);
+  await flush();
+  assertFits(axesNow(view).prices, [65, 66, 62, 63], "prices, 10:06 to 10:16");
+  assertFits(axesNow(view).gaps, [1.2, -6], "gaps, 10:06 to 10:16");
+  const zoomed = await mounted({ hash: `#explorer/${PAIR}?from=${DAY}&to=${DAY}&view=${at(10, 6)}-${at(10, 16)}` });
+  assertFits(axesNow(zoomed).prices, [65, 66, 62, 63], "prices, a zoomed address");
+  assertFits(axesNow(zoomed).gaps, [1.2, -6], "gaps, a zoomed address");
+  const near = await mounted({ hash: `#explorer/${PAIR}?from=${DAY}&to=${DAY}&view=${at(10, 6)}-${at(10, 7)}`,
+                               answers: { rows: rowsWith((row) => (row[0] === BigInt(at(10, 6)) ? [...row.slice(0, 8), 0.2, 0.1, ...row.slice(10)] : row)) } });
+  assert.ok(axesNow(near).gaps.min <= -1 && axesNow(near).gaps.max >= 1, "zero stays in view on the gap panel");
+});
+
+test("the gap panel stops at −20¢, and its title says so only when lower gaps in view are cut off", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const plain = await mounted();
+  assert.equal(axesNow(plain).gapTitle, "Gap after fees (¢)");
+  const low = rowsWith((row) => (row[0] === BigInt(at(10, 4)) ? [...row.slice(0, 9), -35, ...row.slice(10)] : row));   // P_NO+K_YES at −35¢
+  const view = await mounted({ answers: { rows: low } });
+  assert.equal(axesNow(view).gapTitle, "Gap after fees (¢) · below −20¢ not shown");
+  assert.equal(axesNow(view).gaps.min, -20);
+  view.chart().handlers.datazoom({ batch: [{ startValue: at(10, 6), endValue: at(10, 16) }] });
+  t.mock.timers.tick(SETTLE_MS);
+  await flush();
+  assert.equal(axesNow(view).gapTitle, "Gap after fees (¢)");
+  assert.ok(axesNow(view).gaps.min > -20);
+  const exactly = await mounted({ answers: { rows: rowsWith((row) => (row[0] === BigInt(at(10, 4)) ? [...row.slice(0, 9), -20, ...row.slice(10)] : row)) } });
+  assert.equal(axesNow(exactly).gapTitle, "Gap after fees (¢)", "−20¢ itself is shown");
+});
+
+test("the gap panel's zero line is drawn whatever the direction", async () => {
+  for (const direction of ["both", "P_YES+K_NO", "P_NO+K_YES"]) {
+    const view = await mounted({ hash: explorerHash({ pair: PAIR, from: DAY, to: DAY, ...SWITCHES, direction, layers: LAYERS, view: null }) });
+    const option = lastOption(view);
+    const zero = seriesOf(option, "gap-zero");
+    assert.deepEqual([zero.xAxisIndex, zero.yAxisIndex], [1, 1], direction);
+    assert.deepEqual(zero.data, [[T0, 0], [T0 + 86_400_000, 0]], direction);
+    for (const id of ["gap-P_YES+K_NO", "gap-P_NO+K_YES"]) assert.equal(seriesOf(option, id).markLine, undefined, `${direction}: not on ${id}`);
+  }
+});
+
+test("at phone width or on a touch screen a swipe over the panels scrolls the page (the inside zoom neither pans nor holds it); the strip still zooms", async () => {
+  const media = globalThis.matchMedia;
+  const queries = [];
+  try {
+    globalThis.matchMedia = (query) => { queries.push(query); return { matches: true }; };
+    const phone = await mounted();
+    const zooms = (view) => Object.fromEntries(lastOption(view).dataZoom.map((z) => [z.type, z]));
+    assert.deepEqual(queries, ["(max-width: 800px), (pointer: coarse)"]);
+    assert.equal(zooms(phone).inside.moveOnMouseMove, false);
+    assert.equal(zooms(phone).inside.preventDefaultMouseMove, false);
+    assert.ok(!("disabled" in zooms(phone).inside) && !("disabled" in zooms(phone).slider), "both still zoom");
+    globalThis.matchMedia = () => ({ matches: false });
+    const desk = await mounted();
+    assert.equal(zooms(desk).inside.moveOnMouseMove, true);
+    assert.equal(zooms(desk).inside.preventDefaultMouseMove, true);
+  } finally {
+    globalThis.matchMedia = media;
+  }
+});
+
+test("a failed ECharts load is tried again on the next Draw (the first Draw tries again after the load started on opening failed)", async () => {
+  let attempts = 0;
+  const fake = fakeECharts();
+  const load = async () => {
+    attempts += 1;
+    if (attempts <= 2) throw new Error("offline");
+    return fake;
+  };
+  const view = await mounted({ load });
+  assert.equal(attempts, 2, "the load on opening, then the first Draw's");
+  assert.match(byCheck(view.main, "message").textContent, /ECharts could not be loaded: offline/);
+  byCheck(view.main, "draw").click();
+  await flush(10);
+  assert.equal(attempts, 3);
+  assert.equal(fake.charts.length, 1);
+  assert.equal(byCheck(view.main, "message").hidden, true);
+  assert.match(statusText(view), /every change is drawn/);
 });

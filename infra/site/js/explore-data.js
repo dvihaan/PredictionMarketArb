@@ -16,8 +16,9 @@
 //
 // The address: "#explorer/<pair>?from=…&to=…" and, only where they are not the defaults, direction, include_suspect and
 // include_incomplete (the questions' own names), layers (the layers on, by name, comma-separated: "layers=opportunities,trades";
-// "layers=" for none) and view (the zoomed window, epoch ms: "view=<start>-<end>"). A part that cannot be used is dropped, said
-// in `dropped`, and its default used, as Guided does.
+// "layers=" for none), asked (the longer range a Q1 row asked for, of which the days shown are the last MAX_DAYS:
+// "asked=<from>..<to>", only in a link from Q1 that was trimmed) and view (the zoomed window, epoch ms: "view=<start>-<end>"). A
+// part that cannot be used is dropped, said in `dropped`, and its default used, as Guided does.
 
 import { estimateBytes, namedTables } from "./data.js";
 import { THRESHOLD_BYTES } from "./engines.js";
@@ -195,6 +196,15 @@ const addDays = (day, n) => dayOf(dayStart(day) + n * DAY_MS);
 /** How many days from `from` to `to`, counting both. */
 const daysCovered = (from, to) => Math.round((dayStart(to) - dayStart(from)) / DAY_MS) + 1;
 
+/** The window `view` ({startMs, endMs}) cut to the days from `from` to `to` (a window can only be inside the days drawn); null
+ *  when none of it is in them, or for no window. */
+export function viewWithin(view, from, to) {
+  if (!view) return null;
+  const startMs = Math.max(view.startMs, dayStart(from));
+  const endMs = Math.min(view.endMs, dayStart(to) + DAY_MS);
+  return startMs < endMs ? { startMs, endMs } : null;
+}
+
 // ---- the address ---------------------------------------------------------------------------------------------------------
 
 /** The explorer's filters besides the pair, as a library question declares them: the address's values are checked by `fill`'s
@@ -224,16 +234,27 @@ function problemOf(values, world) {
 }
 
 const ADDRESS = /^#?explorer(?:\/([^?]*))?(?:\?(.*))?$/s;
+const ASKED = /^([0-9]{4}-[0-9]{2}-[0-9]{2})\.\.([0-9]{4}-[0-9]{2}-[0-9]{2})$/;
 
-/** What an explorer address asks for: {pair, from, to, direction, include_suspect, include_incomplete, layers, view, dropped}.
- *  `pair` is null when there is none (or it is not in the pairs file); the dates default to the latest day with results;
- *  `layers` is {opportunities, fills, trades}; `view` is {startMs, endMs} or null; `dropped` says (in words) each part that could
- *  not be used, whose default is used instead: an unknown pair, a value the library refuses (a date outside the data, a
- *  direction that is not one of the three), To before From, more than MAX_DAYS days, a view outside the days, an unknown name. */
+/** The range Q1 asked for, {from, to}, from the text of `asked=` ("<from>..<to>"), when the days from `from` to `to` are its last
+ *  MAX_DAYS (so it is longer); null when it cannot be used. */
+function askedRange(text, from, to) {
+  const m = ASKED.exec(text);
+  if (!m || dayOf(dayStart(m[1])) !== m[1] || m[2] !== to || !(m[1] < from) || from !== addDays(to, -(MAX_DAYS - 1))) return null;
+  return { from: m[1], to: m[2] };
+}
+
+/** What an explorer address asks for: {pair, from, to, direction, include_suspect, include_incomplete, layers, view, asked,
+ *  dropped}. `pair` is null when there is none (or it is not in the pairs file); the dates default to the latest day with
+ *  results; `layers` is {opportunities, fills, trades}; `view` is {startMs, endMs} or null; `asked` is the longer range Q1 asked
+ *  for, {from, to}, or null; `dropped` says (in words) each part that could not be used, whose default is used instead: an
+ *  unknown pair, a value the library refuses (a date outside the data, a direction that is not one of the three), To before
+ *  From, more than MAX_DAYS days, a view outside the days, an asked range whose last MAX_DAYS days are not the days shown, an
+ *  unknown name. */
 export function parseExplorerHash(hash, world) {
   const defaults = resolveDefaults(FILTERS, world.dates[1], world.dates[0]);
   const state = { pair: null, from: defaults.from, to: defaults.to, ...SWITCH_DEFAULTS, layers: { ...DEFAULT_LAYERS }, view: null,
-                  dropped: [] };
+                  asked: null, dropped: [] };
   const m = ADDRESS.exec(hash ?? "");
   if (!m) return state;
   const decode = (text) => { try { return decodeURIComponent(text); } catch { return null; } };
@@ -246,6 +267,7 @@ export function parseExplorerHash(hash, world) {
   }
 
   let view = null;
+  let asked = null;
   for (const part of (m[2] ?? "").split("&")) {
     if (part === "") continue;
     const at = part.indexOf("=");
@@ -264,6 +286,8 @@ export function parseExplorerHash(hash, world) {
     } else if (name === "view") {
       const v = /^([0-9]{1,15})-([0-9]{1,15})$/.exec(value);
       view = { text: value, startMs: v ? Number(v[1]) : NaN, endMs: v ? Number(v[2]) : NaN };
+    } else if (name === "asked") {
+      asked = value;
     } else if (name !== "") {
       state.dropped.push(`${name} is not part of an explorer address`);
     }
@@ -279,10 +303,15 @@ export function parseExplorerHash(hash, world) {
   }
 
   if (view !== null) {
-    const startMs = Math.max(view.startMs, dayStart(state.from));
-    const endMs = Math.min(view.endMs, dayStart(state.to) + DAY_MS);
-    if (startMs < endMs) state.view = { startMs, endMs };
-    else state.dropped.push(`view=${view.text} is not a window inside ${state.from} to ${state.to} (in the address)`);
+    state.view = viewWithin(view, state.from, state.to);
+    if (state.view === null) state.dropped.push(`view=${view.text} is not a window inside ${state.from} to ${state.to} (in the address)`);
+  }
+  if (asked !== null) {
+    state.asked = askedRange(asked, state.from, state.to);
+    if (state.asked === null) {
+      state.dropped.push(`asked=${asked} is not a range of more than ${MAX_DAYS} days whose last ${MAX_DAYS} are ${state.from} to ` +
+                         `${state.to} (in the address)`);
+    }
   }
   return state;
 }
@@ -301,6 +330,7 @@ export function explorerHash(state) {
   if (LAYERS.some((layer) => Boolean(layers[layer]) !== DEFAULT_LAYERS[layer])) {
     parts.push(`layers=${LAYERS.filter((layer) => layers[layer]).join(",")}`);
   }
+  if (state.asked) parts.push(`asked=${encode(state.asked.from)}..${encode(state.asked.to)}`);
   if (state.view) parts.push(`view=${Math.round(state.view.startMs)}-${Math.round(state.view.endMs)}`);
   return `#explorer${state.pair ? "/" + encode(state.pair) : ""}?${parts.join("&")}`;
 }
@@ -356,13 +386,13 @@ function windowed(base, startMs, endMs, dates) {
   if (to > dates[1]) to = dates[1];
   if (to < from) to = from;
   if (daysCovered(from, to) > MAX_DAYS) to = addDays(from, MAX_DAYS - 1);
-  const view = { startMs: Math.max(startMs, dayStart(from)), endMs: Math.min(endMs, dayStart(to) + DAY_MS) };
-  return { ...base, from, to, view: view.startMs < view.endMs ? view : null };
+  return { ...base, from, to, view: viewWithin({ startMs, endMs }, from, to) };
 }
 
 /** The explorer address for a row of a question's result (`columns` and `row`, as the results table holds them), with the
  *  question's filter `values`; null for a question other than Q1, Q2, Q3 and Q7a, or a row without its pair or time:
- *   - Q1: the question's From and To, the last MAX_DAYS days of them, with its direction and switches;
+ *   - Q1: the question's From and To, the last MAX_DAYS days of them (when that trims them, the range it asked for goes in the
+ *     address as `asked`, for the explorer's status line to say), with its direction and switches;
  *   - Q2: the minute, from 30 minutes before it to 30 minutes after it (the pair is the question's);
  *   - Q3: the opportunity in its direction, from 5 minutes before `start_utc` to 5 minutes after `end_utc`;
  *   - Q7a: the fill, from 5 minutes before `fill_utc` to 5 minutes after.
@@ -377,8 +407,9 @@ export function exploreLink(qid, columns, row, values, dates) {
   if (qid === "q01_gap_overview") {
     if (!values.from || !values.to) return null;
     const trimmed = addDays(values.to, -(MAX_DAYS - 1));
-    state = { ...base, pair: cell("pair_id"), from: values.from < trimmed ? trimmed : values.from, to: values.to, view: null,
-              direction: values.direction, include_suspect: values.include_suspect };
+    const cut = values.from < trimmed;
+    state = { ...base, pair: cell("pair_id"), from: cut ? trimmed : values.from, to: values.to, view: null,
+              asked: cut ? { from: values.from, to: values.to } : null, direction: values.direction, include_suspect: values.include_suspect };
   } else if (qid === "q02_gap_by_minute") {
     const t = utcMs(cell("minute_utc"));
     if (Number.isNaN(t)) return null;
