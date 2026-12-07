@@ -593,9 +593,10 @@ a Q3 opportunity or a Q7a fill with 5 minutes either side. The layers use the qu
 *Capital budget* `1k`, Q7a at `pessimistic` and `1000` ms); for other settings open the question in Guided. Look at:
 
 - **A gap's opening and closing** (step 5): which venue's line moves when it opens and when it closes, and whether the
-  other follows or stands still (the price ages say how old each quote was). A gap that rises above zero for a moment
-  and falls back, over and over, is a flicker (Q3 merges such episodes into one opportunity); one that holds for minutes
-  is a window. Hatching inside the shading is time the recorder missed.
+  other follows or stands still (the price ages say how old each quote was). An opportunity of about a second or less is
+  a **flicker**; one that holds for minutes is a window. A gap that flickers over and over is several Q3 rows, each its
+  own numbered shade, unless the repeats started in the same second or only a short recorder gap split them. Hatching
+  inside the shading is time the recorder missed.
 - **Fills against gaps** (step 7): was a gap open when the fill's trade reached us, and what did both venues do in the
   seconds after? The hedge buys the other book as it stood *Latency (ms)* later.
 
