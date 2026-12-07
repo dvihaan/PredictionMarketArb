@@ -99,6 +99,9 @@ async function mountSql(root, ctx) {
 export const MODES = { guided: mountGuided, explorer: mountExplorer, report: mountReport, sql: mountSql };
 const MODE_NAMES = { guided: "Guided mode", explorer: "The pair explorer", report: "The daily report", sql: "SQL mode" };
 const TABS = { guided: "tabGuided", explorer: "tabExplorer", report: "tabReport", sql: "tabSql" };
+/** The name of #rail in each mode, for a screen reader: what the mode puts there (Guided's questions and SQL mode's tables keep the
+ *  frame's own name, index.html's). */
+export const RAIL_LABELS = { guided: "Questions and tables", explorer: "Pairs", report: "Sections", sql: "Questions and tables" };
 
 /** The mode an address names; Guided when it names none. */
 export function modeOf(hash) {
@@ -107,6 +110,12 @@ export function modeOf(hash) {
 }
 
 // ---- start-up ----------------------------------------------------------------------------------------------------------
+
+/** The data line in the header; its whole text is its title too, as a desktop's header cuts it short to stay one line. */
+function showDataLine(text) {
+  $("manifestInfo").textContent = text;
+  $("manifestInfo").title = text;
+}
 
 function showMessage(text, bad = false) {
   const p = document.createElement("p");
@@ -129,6 +138,7 @@ function start(ctx) {
     for (const id of ["rail", "main", "panel"]) $(id).replaceChildren();
     $("panel").hidden = true;
     const mode = ctx.mode;
+    $("rail").setAttribute("aria-label", RAIL_LABELS[mode]);
     const failed = (e) => {                                             // a mode that cannot be shown must not leave a blank page
       if (showing === shown) showMessage(`${MODE_NAMES[mode]} could not be shown: ${e?.message ?? e}`, true);
     };
@@ -161,7 +171,7 @@ async function main() {
     manifest = await loadManifest();
   } catch (e) {
     if (!(e instanceof UserMessage)) throw e;
-    $("manifestInfo").textContent = e.message;
+    showDataLine(e.message);
     showMessage(e.message, true);
     return;
   }
@@ -169,11 +179,11 @@ async function main() {
   try {
     dates = dataDates(manifest);
   } catch {
-    $("manifestInfo").textContent = noData;
+    showDataLine(noData);
     showMessage(noData);
     return;
   }
-  $("manifestInfo").textContent = dataSummary(dates, manifest.generated_ms);
+  showDataLine(dataSummary(dates, manifest.generated_ms));
   showMessage("Loading the questions…");
   const library = await loadLibrary(fetchText);
   showMessage("Starting DuckDB in your browser…");

@@ -64,7 +64,13 @@ test("the frame fills the window below the header, whatever the header's height"
 // ---- reading the data index ----------------------------------------------------------------------------------------------
 // app.js starts the page only where there is a document, so it can be imported here for the parts that take `fetch`.
 
-const { loadManifest, MODES, modeOf } = await import("../js/app.js");
+const { loadManifest, MODES, RAIL_LABELS, modeOf } = await import("../js/app.js");
+
+test("#rail is named for what each mode puts in it: Guided and SQL keep the frame's name, the explorer's is its pairs, the report's its sections", () => {
+  const frameName = html.match(/<aside id="rail" aria-label="([^"]+)"/)[1];
+  assert.deepEqual(RAIL_LABELS, { guided: frameName, explorer: "Pairs", report: "Sections", sql: frameName });
+  assert.match(app, /\$\("rail"\)\.setAttribute\("aria-label", RAIL_LABELS\[mode\]\)/, "app.js names #rail when it shows a mode");
+});
 
 test("the modes: Guided, the pair explorer, the daily report and SQL, in the order of the tabs, each named by its address", () => {
   assert.deepEqual(Object.keys(MODES), ["guided", "explorer", "report", "sql"]);

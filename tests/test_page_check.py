@@ -885,6 +885,35 @@ class LocalPageTest(unittest.TestCase):
         self.assertTrue(0 <= top < height, "the panel's top is at %s of %s" % (top, height))
         self.assertIn("Q10", page.inner_text("#panel"))
 
+    # The data line as the live site writes it, with the time the index was updated: longer than the fixture's.
+    LIVE_DATA_LINE = "Data from 2026-11-16 to 2026-12-05 · index updated 12/6/2026, 3:04:05 AM"
+
+    def header_layout(self, page):
+        """(the header's children's tops, their bottoms, the page's width, its scroll width, the data line's client and scroll
+        widths) with the live data line in the header."""
+        page.evaluate("(text) => { document.getElementById('manifestInfo').textContent = text; }", self.LIVE_DATA_LINE)
+        return page.evaluate("""() => {
+          const boxes = [...document.querySelectorAll('header > *')].filter((e) => e.offsetWidth > 0).map((e) => e.getBoundingClientRect());
+          const info = document.getElementById('manifestInfo');
+          return [boxes.map((b) => b.top), boxes.map((b) => b.bottom), window.innerWidth, document.documentElement.scrollWidth,
+                  info.clientWidth, info.scrollWidth];
+        }""")
+
+    def test_the_header_is_one_line_on_a_desktop_and_the_data_line_gives_way_with_its_text_as_its_title(self):
+        page = self.page("#guided", viewport={"width": 1280, "height": 800})
+        info = page.locator("#manifestInfo")
+        self.assertEqual(info.get_attribute("title"), info.inner_text())          # the whole line, however much of it shows
+        tops, bottoms, width, scroll_width, _, _ = self.header_layout(page)
+        self.assertLess(max(tops), min(bottoms), "the header's parts share one line at 1280 px")
+        self.assertLessEqual(scroll_width, width)
+
+    def test_at_phone_width_the_header_wraps_and_shows_the_whole_data_line(self):
+        page = self.page("#guided", viewport={"width": 400, "height": 640}, has_touch=True)
+        tops, bottoms, width, scroll_width, info_width, info_scroll = self.header_layout(page)
+        self.assertGreater(max(tops), min(bottoms), "the header wraps on a phone")
+        self.assertLessEqual(scroll_width, width, "nothing is wider than the phone")
+        self.assertLessEqual(info_scroll, info_width, "the data line is not cut off")
+
     def test_editing_the_sql_marks_a_result_out_of_date_and_switching_the_engine_does_not(self):
         page = self.page("#sql")
         page.wait_for_selector(".sqleditor .cm-editor")
