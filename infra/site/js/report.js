@@ -7,15 +7,15 @@
 // Every number is a question's. A section is its question run with From = To = the day and every other filter at its default,
 // but Include incomplete days, which follows the switch (js/report-data.js `sectionValues`), on Guided's engine choice
 // (js/questions.js). The tiles are taken from the sections' results (`headlines`). Each strip bar is that day's headline,
-// made as that day's report makes it (`stripValues`): from Q9 over every day (run first, it is also how the report finds the
-// latest complete day and the incomplete days), Q3 once over the strip's days and split by its `date` (Q3 applies its dates to
-// the day an opportunity started, so its rows of a day are that day's run), and Q7b run for each day (it sums over its dates).
-// A run already made (the day's own Q7b, its section's) is not made again.
+// made as that day's report makes it (`stripValues`): from Q9 over the days the report needs (`statusRun`: run first, it is
+// also how the report finds the latest complete day and the incomplete days), Q3 once over the strip's days and split by its
+// `date` (Q3 applies its dates to the day an opportunity started, so its rows of a day are that day's run), and Q7b run for each
+// day (it sums over its dates). A run already made (the day's own Q7b, its section's) is not made again.
 //
-// Everything runs one after another under one ctx.runner token: Q9 over every day, the fee rates, the sections (each filling in
+// Everything runs one after another under one ctx.runner token: Q9 over those days, the fee rates, the sections (each filling in
 // as it arrives), then the strip. A day or a switch changed on the page is a new address ("#report/<day>?include_incomplete=yes",
 // js/report-data.js `reportHash`), which js/app.js shows from scratch with a new token, so nothing of the older day is drawn.
-// A failed ECharts load is said in the strip at once; the sections need no ECharts.
+// A failed ECharts load is said in the strip at once (the sections need no ECharts), and the next showing loads it again.
 
 import { chartColors, hatch, loadECharts } from "./charts.js";
 import { namedTables } from "./data.js";
@@ -25,8 +25,8 @@ import { engineText, exploreRowLink, hashFor, queryFailedText } from "./guided.j
 import { fill, resolveDefaults } from "./library.js";
 import { questionRun, runQuestion } from "./questions.js";
 import {
-  FEES_READ, LEFT_OUT, SECTIONS, dayStatus, defaultDay, feeBasisText, feeChangeDays, headlines, leftOut, lowerHours, parseReportHash,
-  reportHash, sectionValues, shiftDay, stripDays, stripValues,
+  FEES_READ, LEFT_OUT, SECTIONS, STRIP_DAYS, dayStatus, defaultDay, feeBasisText, feeChangeDays, headlines, leftOut, lowerHours,
+  parseReportHash, reportHash, sectionValues, shiftDay, stripDays, stripValues,
 } from "./report-data.js";
 import { renderResults } from "./results.js";
 
@@ -225,9 +225,9 @@ function stripView(doc) {
 let leave = null;                                          // tears down the report on screen: its charts and listeners
 
 /** The daily report, mounted by js/app.js into the frame (#rail, #main) for the address `location.hash`. `echarts` is the ECharts
- *  module, or a promise of it (a test's fake); without it js/charts.js `loadECharts` loads it. Its promise ends when everything is
- *  read (or the user has left); it never rejects: a failure is said on the page. */
-export function mountReport(root, ctx, { echarts } = {}) {
+ *  module, or a promise of it (a test's fake); without it js/charts.js `loadECharts` loads it (with `load` as its import, a test's
+ *  fake). Its promise ends when everything is read (or the user has left); it never rejects: a failure is said on the page. */
+export function mountReport(root, ctx, { echarts, load } = {}) {
   leave?.();
   const doc = root.ownerDocument;
   const rail = root.querySelector("#rail");
@@ -250,7 +250,7 @@ export function mountReport(root, ctx, { echarts } = {}) {
 
   let strip = null;                                        // the strip's view, once the page is drawn
   let chartsFailed = null;                                 // why ECharts did not load
-  const library = Promise.resolve(echarts ?? loadECharts());
+  const library = Promise.resolve(echarts ?? loadECharts({ load }));   // each showing's own: a failed load is tried again by the next
   library.catch((e) => {                                   // said at once, not when the strip's numbers are in
     chartsFailed = e;
     if (strip && !stale()) strip.say(chartsText(e), true);
@@ -261,7 +261,7 @@ export function mountReport(root, ctx, { echarts } = {}) {
   buildRail(doc, rail, ctx, targets);
   const notice = dropped.length === 0 ? [] : [el(doc, "p", { className: "notice", role: "status", "data-check": "notice" },
     `Some of what this address asked for could not be used, so the defaults are shown: ${dropped.join("; ")}.`)];
-  main.replaceChildren(...notice, el(doc, "p", { className: "muted xmsg" }, "Reading Q9 (data quality) for every day, to find the incomplete days…"));
+  main.replaceChildren(...notice, el(doc, "p", { className: "muted xmsg" }, "Reading Q9 (data quality), to find the incomplete days…"));
 
   /** The Result of question `qid` with `values` (each SQL run once per showing of the report); Stale once the user has left. */
   const asked = new Map();
@@ -275,11 +275,33 @@ export function mountReport(root, ctx, { echarts } = {}) {
   };
   const go = (day, includeIncomplete = include) => ctx.navigate(reportHash({ day, include_incomplete: includeIncomplete }));
 
+  /** Q9 over the days the report needs, from the first day of `day`'s strip (STRIP_DAYS days ending on it, never before the first
+   *  day with results) to the last day (the line naming a newer incomplete day needs the days after it). Without a day in the
+   *  address: the last STRIP_DAYS days find the latest complete day (every day when none of them is complete), then its strip's
+   *  days are added. Each range is one run (`ask` makes none twice). */
+  async function statusRun() {
+    const [first, last] = ctx.dates;
+    const stripStart = (day) => {
+      const start = shiftDay(day, -(STRIP_DAYS - 1));
+      return start < first ? first : start;
+    };
+    const over = (from) => ask(Q9, { from, to: last });
+    if (parsed.day) return over(stripStart(parsed.day));
+    let from = stripStart(last);
+    let q9 = await over(from);
+    if (from > first && ![...dayStatus(q9).values()].some((s) => s.complete)) {
+      from = first;
+      q9 = await over(from);
+    }
+    const needed = stripStart(defaultDay(dayStatus(q9), ctx.dates).day);
+    return needed < from ? over(needed) : q9;
+  }
+
   async function run() {
     let q9All = null;
     let statusError = null;
     try {
-      q9All = await ask(Q9, { from: ctx.dates[0], to: ctx.dates[1] });
+      q9All = await statusRun();
     } catch (e) {
       if (e instanceof Stale || stale()) return;
       statusError = e;
@@ -311,13 +333,13 @@ export function mountReport(root, ctx, { echarts } = {}) {
     const reason = status.get(day)?.reason ?? "no reason given";
     const banner = complete !== false ? [] : [el(doc, "p", { className: "notice rbanner", role: "status", "data-check": "banner" }, ...(dayLeftOut
       ? [`${day} is incomplete (Q9: ${reason}). The questions leave incomplete days out unless Include incomplete days is on, so the ` +
-         "sections, the tiles and this day's bars show nothing for it. ", turnOn]
+         "sections other than Q9 (which lists every day), the tiles and this day's bars show nothing for it. ", turnOn]
       : [`${day} is incomplete (Q9: ${reason}): its numbers are shown, as Include incomplete days is on, and its bars are hatched.`]))];
     const newer = day === fallback.day ? fallback.newerIncomplete : null;            // the latest complete day, and a newer one
     const newerLine = newer ? [el(doc, "p", { className: "muted", "data-check": "newer-incomplete" },
       `A newer day, ${newer}, is incomplete (Q9: ${status.get(newer)?.reason ?? "no reason given"}). `,
       el(doc, "a", { href: reportHash({ day: newer, include_incomplete: include }) }, `Open ${newer}`))] : [];
-    const statusLine = statusError ? [el(doc, "p", { className: "bad" }, "Q9 (data quality) could not be read for every day, so the report " +
+    const statusLine = statusError ? [el(doc, "p", { className: "bad" }, "Q9 (data quality) could not be read, so the report " +
       `cannot tell which days are incomplete: ${statusError?.message ?? statusError}`)] : [];
     strip = stripView(doc);
     if (chartsFailed) strip.say(chartsText(chartsFailed), true);

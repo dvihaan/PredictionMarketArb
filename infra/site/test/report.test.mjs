@@ -67,18 +67,18 @@ const KINDS = [["fees", /kalshi_maker_fee_rate/], ["q09", /incomplete_reason/], 
                ["q07b", /markout_0s_c/], ["q07c", /FROM maker_fills_baseline/], ["q03", /FROM episodes e\b/]];
 const kindOf = (sql) => KINDS.find(([, re]) => re.test(sql))?.[0] ?? assert.fail(`a SQL text the test does not know: ${sql.slice(0, 80)}`);
 
-/** The fake answer to `sql`: a question leaves out the days flagged incomplete unless its include_incomplete is yes, as the
- *  questions do (Q9 always shows them). */
-function answer(kind, sql) {
+/** The fake answer to `sql`: a question leaves out the days flagged incomplete (`incomplete`, a Map of day to Q9's reason) unless
+ *  its include_incomplete is yes, as the questions do (Q9 always shows them). */
+function answer(kind, sql, incomplete = INCOMPLETE) {
   const [, from, to] = RANGE.exec(sql) ?? [null, DATES[0], DATES[1]];
   const days = DAYS.filter((d) => from <= d && d <= to);
-  const kept = days.filter((d) => /'yes' = 'yes' OR/.test(sql) || !INCOMPLETE.has(d));
+  const kept = days.filter((d) => /'yes' = 'yes' OR/.test(sql) || !incomplete.has(d));
   switch (kind) {
     case "q09":
       return result(Q9_COLUMNS, days.flatMap((d) => ["kalshi", "poly"].map((venue) => {
-        const bad = INCOMPLETE.has(d) && venue === "kalshi";
+        const bad = incomplete.has(d) && venue === "kalshi";
         return [d, venue, 50n, dec(venue === "poly" ? "23.60" : bad ? "21.00" : "24.00"), 0n, 0n, dec("0.1"), dec("0.0"), 0n, 100n, dec("0.0"), !bad,
-                bad ? INCOMPLETE.get(d) : null];
+                bad ? incomplete.get(d) : null];
       })), Q9_TYPES);
     case "q03":
       return result(Q3_COLUMNS, kept.flatMap((d) => Array.from({ length: oppCount(d) }, (_, i) =>
@@ -139,8 +139,9 @@ function fakeECharts() {
 }
 
 /** The report mounted on a fake frame at address `hash`. `fail` maps a kind to the error its run throws; with a `gate` its kinds
- *  wait for it; `honourStale` false makes the browser answer a run the page has left (the page must drop it). */
-async function mounted({ hash = "#report/2026-11-29", fail = {}, gate = null, honourStale = true, echarts } = {}) {
+ *  wait for it; `honourStale` false makes the browser answer a run the page has left (the page must drop it); `incomplete` replaces
+ *  the days Q9 flags incomplete; `load` is ECharts' import, given to js/charts.js `loadECharts` (instead of the fake `echarts`). */
+async function mounted({ hash = "#report/2026-11-29", fail = {}, gate = null, honourStale = true, echarts, incomplete = INCOMPLETE, load } = {}) {
   globalThis.location = { hash };
   const calls = [];
   const browser = {
@@ -152,7 +153,7 @@ async function mounted({ hash = "#report/2026-11-29", fail = {}, gate = null, ho
       if (gate) await gate.wait(call);
       if (honourStale && stale?.()) return undefined;
       if (fail[kind]) throw fail[kind];
-      return answer(kind, sql);
+      return answer(kind, sql, incomplete);
     },
   };
   const navigations = [];
@@ -161,7 +162,7 @@ async function mounted({ hash = "#report/2026-11-29", fail = {}, gate = null, ho
                 navigate: (target, options) => navigations.push([target, options]) };
   const fake = fakeECharts();
   const frame = fakeFrame();
-  const mount = () => mountReport(frame.frame, ctx, { echarts: echarts ?? fake });
+  const mount = () => mountReport(frame.frame, ctx, load ? { load } : { echarts: echarts ?? fake });
   mount();
   await flush(10);
   return {
@@ -185,6 +186,8 @@ const tileValue = (view, name) => tile(view, name).querySelector(".v").textConte
 const tableRows = (node) => all(node, (n) => n.tagName === "TBODY").flatMap((b) => b.children.map((tr) => tr.children.map((td) => td.textContent)));
 const barsOf = (chart) => chart.options.at(-1).option.series.find((s) => s.type === "bar");
 const marksOf = (chart) => chart.options.at(-1).option.series.find((s) => s.type === "custom");
+/** The ranges of Q9's runs over several days (the report's own, to know which days are complete; not its section's, for the day). */
+const statusRuns = (view) => view.calls.filter((c) => c.kind === "q09" && c.range[0] !== c.range[1]).map((c) => c.range);
 
 // ---- the view ----------------------------------------------------------------------------------------------------------------
 
@@ -196,8 +199,23 @@ test("no day in the address: the latest complete day, kept in the address; a lin
   assert.match(newer.textContent, /2026-12-02/);
   assert.match(newer.textContent, /the day is still being recorded/);
   assert.equal(newer.querySelector("a").href, "#report/2026-12-02");
-  const q9 = view.calls.find((c) => c.kind === "q09");
-  assert.deepEqual(q9.range, DATES, "Q9 over every day, to find the incomplete days");
+  // Q9 over the last 14 days finds the day, then over the 13 days before it as well, for its strip
+  assert.deepEqual(statusRuns(view), [["2026-11-19", "2026-12-02"], ["2026-11-18", "2026-12-02"]]);
+});
+
+test("a day in the address: Q9 runs once, from 13 days before the day (never before the first day) to the last day", async () => {
+  assert.deepEqual(statusRuns(await mounted({ hash: "#report/2026-12-01" })), [["2026-11-18", "2026-12-02"]]);
+  assert.deepEqual(statusRuns(await mounted({ hash: "#report/2026-11-20" })), [["2026-11-16", "2026-12-02"]]);
+});
+
+test("no complete day in the last 14: Q9 over every day finds the latest complete one, and is not run again for its strip", async () => {
+  const incomplete = new Map(DAYS.filter((d) => d >= "2026-11-19").map((d) => [d, "the recorder was down"]));
+  const view = await mounted({ hash: "#report", incomplete });
+  assert.deepEqual(statusRuns(view), [["2026-11-19", "2026-12-02"], ["2026-11-16", "2026-12-02"]]);
+  assert.equal(byCheck(view.main, "day").value, "2026-11-18");
+  assert.equal(byCheck(view.main, "newer-incomplete").querySelector("a").href, "#report/2026-12-02");
+  assert.deepEqual(barsOf(view.fake.charts[3]).data.slice(11).map((b) => b.value), [23.6, 23.6, 23.6],
+                   "the strip's feed hours (2026-11-16 to 2026-11-18) come from Q9 over its days");
 });
 
 test("the six sections in order, each with its title, its asks line, its engine line, Open in Guided and its results", async () => {
@@ -258,6 +276,8 @@ test("an incomplete day with the switch off: a banner with Q9's reason pointing 
   assert.match(banner.textContent, /incomplete/);
   assert.match(banner.textContent, /the recorder was down for 3 hours/);
   assert.match(banner.textContent, /Include incomplete days/);
+  assert.match(banner.textContent, /so the sections other than Q9 \(which lists every day\), the tiles and this day's bars show nothing for it/);
+  assert.ok(tableRows(section(view, "q09_data_quality")).length > 0, "Q9's section lists the day");
   for (const name of ["opportunities", "profit", "maker", "hours"]) assert.equal(tileValue(view, name), "—", name);
   assert.equal(tableRows(section(view, "q03_opportunities")).length, 0, "the questions leave the day out");
   byCheck(banner, "turn-on").click();
@@ -355,7 +375,7 @@ test("moving to another day while sections are pending draws none of the old day
   assert.equal(view.fake.charts.length, 4, "only the new day's strip");
 });
 
-test("the older day's Q9 over every day arriving after the newer day is drawn changes nothing: not the page, not the address", async () => {
+test("the older day's Q9 over its days arriving after the newer day is drawn changes nothing: not the page, not the address", async () => {
   const statusRead = (c) => c.kind === "q09" && c.range[0] !== c.range[1];
   const gate = makeGate((c) => statusRead(c) || c.kind === "q03");
   const view = await mounted({ hash: "#report/2026-12-01", gate, honourStale: false });
@@ -440,4 +460,20 @@ test("an address with a day outside the data: dropped with a notice, and the def
   assert.match(byCheck(view.main, "notice").textContent, /could not be used.*2026-10-01 is outside the dates with results/);
   assert.equal(byCheck(view.main, "day").value, "2026-12-01");
   assert.equal(withText(view.main, "h3", "Opportunities · Q3").length, 1);
+});
+
+test("a failed ECharts load is tried again by the next showing of the report (another day, or the switch)", async () => {
+  let attempts = 0;
+  const fake = fakeECharts();
+  const load = async () => {
+    attempts += 1;
+    if (attempts === 1) throw new Error("offline");
+    return fake;
+  };
+  const view = await mounted({ load });
+  assert.match(byCheck(byCheck(view.main, "strip"), "strip-message").textContent, /ECharts could not be loaded: offline/);
+  await view.go("#report/2026-11-28");
+  assert.equal(attempts, 2);
+  assert.equal(fake.charts.length, 4);
+  assert.equal(byCheck(byCheck(view.main, "strip"), "strip-message").hidden, true);
 });
