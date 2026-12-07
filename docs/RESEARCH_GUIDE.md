@@ -555,8 +555,8 @@ ORDER BY positive_pct DESC NULLS LAST
 ### The pair explorer and the daily report
 
 The tabs **"Daily report"** and **"Pair explorer"** draw what the questions count. They add no measure: every number on
-them is a question's (the explorer's prices and trades are rows of `pair_quotes` and `trades`), so open that question in
-Guided with the same filters and it should match; if it does not, tell whoever runs the system.
+them is a question's or a row of a table (`pair_quotes`, `trades`), so the question in Guided with the same filters, or
+those rows in SQL mode, should match it; if it does not, tell whoever runs the system.
 
 **The daily report** is the start of a working day. It opens on the latest complete day (Q9, step 2); **"Day"** and its
 ◂ ▸ change it, and a line names its fee rates. *Include incomplete days* works as in the questions: an incomplete day is
@@ -595,8 +595,8 @@ a Q3 opportunity or a Q7a fill with 5 minutes either side. The layers use the qu
 - **A gap's opening and closing** (step 5): which venue's line moves when it opens and when it closes, and whether the
   other follows or stands still (the price ages say how old each quote was). An opportunity of about a second or less is
   a **flicker**; one that holds for minutes is a window. A gap that flickers over and over is several Q3 rows, each its
-  own numbered shade, unless the repeats started in the same second or only a short recorder gap split them. Hatching
-  inside the shading is time the recorder missed.
+  own numbered shade, unless the repeats started in the same second or only a short recorder gap split them. Grey
+  hatching inside the shading is time the recorder missed; red hatching there is suspect rows.
 - **Fills against gaps** (step 7): was a gap open when the fill's trade reached us, and what did both venues do in the
   seconds after? The hedge buys the other book as it stood *Latency (ms)* later.
 
