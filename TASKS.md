@@ -2,7 +2,7 @@
 
 Branch: `arch-redesign` · Foundational plan: [docs/ARCHITECTURE_PLAN.md](docs/ARCHITECTURE_PLAN.md)
 
-**Now (2026-12-06):** Stages 0, 2 and 5 done; Stage 1 done except watching Polymarket's book-mismatch rate; Stage 6 done except 6.4's re-verify method; 3.A–3.K done (merged to `main` 2026-12-04, deployed and checked live); 3.L researcher guide done 2026-12-05 (merged and pushed; the page's header link is live). 3.N and 7.2 (handoff notes) done 2026-12-05 and merged to `main`. 3.M pair explorer and daily report done 2026-12-06 (live on the page; merge to `main` on Binoy's go). **Next:** Stage 4 (pair discovery). **Open follow-ups:** a Content-Security-Policy for the page; the final reviews' parked items (3.K, 3.L, 3.M); open questions below.
+**Now (2026-12-06):** Stages 0, 2 and 5 done; Stage 1 done except watching Polymarket's book-mismatch rate; Stage 6 done except 6.4's re-verify method; 3.A–3.K done (merged to `main` 2026-12-04, deployed and checked live); 3.L researcher guide done 2026-12-05 (merged and pushed; the page's header link is live). 3.N and 7.2 (handoff notes) done 2026-12-05 and merged to `main`. 3.M pair explorer and daily report done 2026-12-06 (live on the page; merged to `main` locally 2026-12-06, for Binoy to push). **Next:** Stage 4 (pair discovery). **Open follow-ups:** a Content-Security-Policy for the page; the final reviews' parked items (3.K, 3.L, 3.M); open questions below.
 
 Status legend: `[ ]` not started · `[~]` in progress · `[x]` done · `[?]` blocked on a decision
 

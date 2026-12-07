@@ -6,8 +6,9 @@
 >
 > **Note, 2026-12-04:** this document is history. Stages 3.F onward are designed in
 > [RESEARCH_PAGE_DESIGN.md](RESEARCH_PAGE_DESIGN.md), which replaces §3.6's three tables with `pair_quotes` and
-> library queries and §3.7's nightly run with transient job machines (3.G); the daily report page (§3.8) is now 3.M,
-> not built. Current status is in TASKS.md.
+> library queries and §3.7's nightly run with transient job machines (3.G); the daily report page (§3.8) became 3.M,
+> built 2026-12-06 as a view on the research page that reuses the library questions, not a nightly static page
+> (RESEARCH_PAGE_DESIGN.md §8). Current status is in TASKS.md.
 
 ## 1. Goal
 

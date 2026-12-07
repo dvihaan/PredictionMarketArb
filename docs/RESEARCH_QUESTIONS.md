@@ -41,7 +41,7 @@ These are why several questions below look at reaction time, concentration in a 
 - **SQL mode:** the SQL box the page already has, plus a library of the same questions as SQL, each with an explanation of what it does.
 - **The two modes give the same answer.** Each guided question *is* a saved SQL query with blanks for the filters. "Show SQL" shows exactly what ran, and "Open in SQL mode" copies it into the SQL box to change. So the same choices always give the same result, and you can learn the SQL from the guided mode.
 - **Runs in your browser:** free, nothing to install, no AWS account.
-- **Charts come next:** a pair explorer (both venues' prices and the gap over time, with episodes and fills marked) is planned for the following stage.
+- **Charts:** the pair explorer (both venues' prices and the gap over time, with opportunities and fills marked) and the daily report (one day's questions plus a 14-day strip) are on the page (3.M, done 2026-12-06; [RESEARCH_PAGE_DESIGN.md](RESEARCH_PAGE_DESIGN.md) §8).
 
 ## 5. The data behind the questions
 
