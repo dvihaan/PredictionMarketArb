@@ -18,7 +18,7 @@ shaded.
 **Spec:** `docs/RESEARCH_PAGE_DESIGN.md` §8 (approved by Binoy 2026-12-06). The mockup is
 `docs/mockups/2026-12-06-explorer-and-report.html`; where it and §8 differ, §8 wins (§8.4 lists the differences).
 
-**Progress:** approved 2026-12-06; not started.
+**Progress:** approved 2026-12-06. Tasks 1–6 done and reviewed (commits dabd56a..6ad9154); Task 7 done 2026-12-06 (Q3 on Athena and in WASM, the explorer's reads on real data, the page published, the live walk: every number matches the laptop library); Task 8 in progress (Binoy's look, final review).
 
 ## Global Constraints
 
@@ -90,7 +90,7 @@ shaded.
   `end_utc` is UTC text `yyyy-mm-dd hh:mm:ss`: the latest end (start plus duration) of the opportunity's episodes,
   rounded **up** to the whole second. An end exactly at midnight is the next day's `00:00:00`.
 
-- [ ] **Step 1: Write the failing tests** in `tests/test_queries_episodes.py`. Add `"end_utc"` after `"start_utc"` in
+- [x] **Step 1: Write the failing tests** in `tests/test_queries_episodes.py`. Add `"end_utc"` after `"start_utc"` in
   `Q03_COLUMNS` and fix any index-based assertions it shifts. Add these tests, building episodes with the file's
   existing helpers:
   - `test_end_utc_is_the_end_of_the_last_episode`: two episodes of one opportunity, split by a 60 s recorder gap
@@ -100,9 +100,9 @@ shaded.
     `midnight`, not continued. Expect `"2026-11-21 00:00:00"`.
   - `test_end_utc_follows_a_chain_across_midnight`: `2026-11-20 23:59:00` for 60.0 s (`midnight`), then a continuing
     episode `2026-11-21 00:00:00` for 5.2 s. Expect one row with `end_utc == "2026-11-21 00:00:06"`.
-- [ ] **Step 2: Run** `.venv/bin/python -m unittest tests.test_queries_episodes -v`. Expect the new tests and the
+- [x] **Step 2: Run** `.venv/bin/python -m unittest tests.test_queries_episodes -v`. Expect the new tests and the
   column check to FAIL.
-- [ ] **Step 3: Implement** `end_utc` in Q3.
+- [x] **Step 3: Implement** `end_utc` in Q3.
   - Episodes never cross midnight: each ends by its own day's midnight.
   - So the end can be built from the last-ending episode's `date` and seconds of the day, written as text with
     portable functions (as Q2 builds `minute_utc` with `lpad`). It must give the same text on DuckDB, DuckDB-WASM and
@@ -113,13 +113,13 @@ shaded.
     questions leave such days out unless their "Include incomplete days" filter is yes, and that Q10 has no such
     filter (TASKS follow-up).
   - Add `end_utc` to the guide's Q3 column list.
-- [ ] **Step 4: Run**
+- [x] **Step 4: Run**
   - `.venv/bin/python -m unittest tests.test_queries_episodes tests.test_wasm_parity tests.test_research_guide -v`;
   - `.venv/bin/python -m research.query --lint`.
 
   Expect: all PASS, lint clean, and the WASM parity test shows `q03_opportunities OK`.
-- [ ] **Step 5: Run** `.venv/bin/python -m unittest discover -s tests`. Expect: OK.
-- [ ] **Step 6: Commit** the five files: "Q3 gains end_utc (the end of the opportunity's last episode); Q9 header
+- [x] **Step 5: Run** `.venv/bin/python -m unittest discover -s tests`. Expect: OK.
+- [x] **Step 6: Commit** the five files: "Q3 gains end_utc (the end of the opportunity's last episode); Q9 header
   wording".
 
 ### Task 2: Explorer data (pure) and its check in DuckDB-WASM
@@ -193,7 +193,7 @@ shaded.
   - `tradeDots(tradesResult) -> [{t, venue, cents, size, taker}]`.
   - All of these read columns by name and turn BigInt values into Numbers.
 
-- [ ] **Step 1: Write the failing Node tests**:
+- [x] **Step 1: Write the failing Node tests**:
   - `explore-data.test.mjs`:
     - `utcMs("2026-11-29 00:17:17") === Date.UTC(2026, 10, 29, 0, 17, 17)`, and the same for the minute form, whatever
       `process.env.TZ` is (set it to `"America/New_York"` in the test).
@@ -221,10 +221,10 @@ shaded.
     - The ask from `k_no_bid 0.33` is `67`.
     - Spans are numbered in time order, and one that started before `fromMs` is clipped.
     - A `uncertain` fill keeps `uncertain: true`.
-- [ ] **Step 2: Run** `node --test infra/site/test/`. Expect the new tests to FAIL (no modules).
-- [ ] **Step 3: Implement** `explore-data.js` and `explore-series.js` to the interfaces above.
-- [ ] **Step 4: Run** `node --test infra/site/test/`. Expect: all PASS.
-- [ ] **Step 5: Write the WASM check:**
+- [x] **Step 2: Run** `node --test infra/site/test/`. Expect the new tests to FAIL (no modules).
+- [x] **Step 3: Implement** `explore-data.js` and `explore-series.js` to the interfaces above.
+- [x] **Step 4: Run** `node --test infra/site/test/`. Expect: all PASS.
+- [x] **Step 5: Write the WASM check:**
   - `tools/wasm/run_explorer.mjs STORE PAIR FROM TO` runs each read of `READS`, filled by `readSql`, in DuckDB-WASM
     under Node, with views made as `run_queries.mjs` makes them. For `rows`, the window is the whole range. It prints
     JSON `{read: {columns, rows}}` with values as text, in the same form as `run_queries.mjs`.
@@ -235,8 +235,8 @@ shaded.
     - `test_minute_prices_are_the_row_at_the_minute_end`.
     - `test_trades_and_stretches_match_the_tables`.
   - The tests are skipped without node and `tools/wasm/node_modules`, as `test_wasm_parity` is.
-- [ ] **Step 6: Run** `.venv/bin/python -m unittest tests.test_explorer_reads -v`. Expect: PASS.
-- [ ] **Step 7: Commit** the six files: "Explorer data: reads, address, rules and series (3.M)".
+- [x] **Step 6: Run** `.venv/bin/python -m unittest tests.test_explorer_reads -v`. Expect: PASS.
+- [x] **Step 7: Commit** the six files: "Explorer data: reads, address, rules and series (3.M)".
 
 ### Task 3: Row links in the results table, a shared question runner, Explore links in Guided
 
@@ -263,7 +263,7 @@ shaded.
     - `engine` is `"auto"` (default) or `"browser"`; `"browser"` forces the browser.
   - `runQuestion(ctx, qid, values, {engine, stale, signal, status}) -> Promise<Result>`: `questionRun`, then `runOn`.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `results.test.mjs`:
     - with `rowLink`, each row has one `a[data-check=row-link]` with the given `href`;
     - `toCsv` output is unchanged;
@@ -275,12 +275,12 @@ shaded.
   - `guided.test.mjs`:
     - drawing a Q3 result gives each row an Explore link equal to `exploreLink(...)`;
     - a Q9 result gets none.
-- [ ] **Step 2: Run** `node --test infra/site/test/`. Expect the new tests to FAIL.
-- [ ] **Step 3: Implement** the two options in `results.js`, then `questions.js`. In `guided.js`, `draw` passes
+- [x] **Step 2: Run** `node --test infra/site/test/`. Expect the new tests to FAIL.
+- [x] **Step 3: Implement** the two options in `results.js`, then `questions.js`. In `guided.js`, `draw` passes
   `rowLink: (row) => { const h = exploreLink(qid, result.columns, row, values, ctx.dates); return h && {text:
   "Explore ▸", href: h}; }`.
-- [ ] **Step 4: Run** `node --test infra/site/test/`. Expect: all PASS.
-- [ ] **Step 5: Commit** the six files: "Results table: row links and a starting sort; shared question runner; Explore
+- [x] **Step 4: Run** `node --test infra/site/test/`. Expect: all PASS.
+- [x] **Step 5: Commit** the six files: "Results table: row links and a starting sort; shared question runner; Explore
   links in Guided (3.M)".
 
 ### Task 4: The pair explorer view
@@ -309,7 +309,7 @@ shaded.
   - `chartColors(doc) -> {kalshi, poly, dir1, dir2, opp, hole, suspect, fg, muted, line, bg}`, from the CSS variables.
   - `mountExplorer(root, ctx, {echarts} = {})`. Without `echarts` it calls `loadECharts()`.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `frame.test.mjs`:
     - `index.html` has `tabExplorer` (`href="#explorer"`, text `Pair explorer`) and `tabReport` (`href="#report"`,
       text `Daily report`), in the order Guided, Pair explorer, Daily report, SQL;
@@ -330,8 +330,8 @@ shaded.
       {pair, from: day, to: day}, defaults)`, and the layer settings `1k`;
     - a second Draw while the first's reads are pending: only the second's options reach `setOption`;
     - changing a control updates the address with `explorerHash` (`ctx.navigate` with `replace`).
-- [ ] **Step 2: Run** `node --test infra/site/test/`. Expect the new tests to FAIL.
-- [ ] **Step 3: Implement `charts.js` and `explorer.js`** as §8.4 and the mockup describe:
+- [x] **Step 2: Run** `node --test infra/site/test/`. Expect the new tests to FAIL.
+- [x] **Step 3: Implement `charts.js` and `explorer.js`** as §8.4 and the mockup describe:
   - the pair list by family with a search box, in `#rail`;
   - the heading with both venues' questions, the family, the rule status and the rule note;
   - the controls;
@@ -344,10 +344,10 @@ shaded.
   A Draw takes one `ctx.runner` token for all its reads (`ctx.browser.runWith` with `stale`). A zoom past the detail
   rule runs `rows` for the visible window. A failed ECharts load says so in `#main`. An opportunity or fill inside a
   suspect stretch is still drawn, with a mark (Q3 and Q7a have no suspect filter).
-- [ ] **Step 4: Add the mode** to `app.js` (`MODES`, `modeOf`, the tab list), and the tabs and CSS to `index.html`.
-- [ ] **Step 5: Run** `node --test infra/site/test/` and `.venv/bin/python -m unittest tests.test_site
+- [x] **Step 4: Add the mode** to `app.js` (`MODES`, `modeOf`, the tab list), and the tabs and CSS to `index.html`.
+- [x] **Step 5: Run** `node --test infra/site/test/` and `.venv/bin/python -m unittest tests.test_site
   tests.test_site_bundle tests.test_research_guide -v`. Expect: all PASS.
-- [ ] **Step 6: Commit** the eight files: "Pair explorer view; #frame fills the window below the header (3.M)".
+- [x] **Step 6: Commit** the eight files: "Pair explorer view; #frame fills the window below the header (3.M)".
 
 ### Task 5: The daily report view
 
@@ -384,7 +384,7 @@ shaded.
     rates different.
 - Produces: `mountReport(root, ctx, {echarts} = {})`.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `report-data.test.mjs`:
     - `SECTIONS` order and sorts equal the Global Constraints list;
     - `stripDays("2026-11-20", ["2026-11-16", "2026-12-05"])` has 9 leading `null`s and ends `"2026-11-20"`;
@@ -403,8 +403,8 @@ shaded.
     - clicking a strip bar for `2026-11-27` navigates to `#report/2026-11-27`;
     - moving to another day while sections are pending draws none of the old day's sections;
     - the `LEFT_OUT` note is at the bottom.
-- [ ] **Step 2: Run** `node --test infra/site/test/`. Expect the new tests to FAIL.
-- [ ] **Step 3: Implement** `report-data.js`, then `report.js`, per §8.4:
+- [x] **Step 2: Run** `node --test infra/site/test/`. Expect the new tests to FAIL.
+- [x] **Step 3: Implement** `report-data.js`, then `report.js`, per §8.4:
   - the day control with ◂ ▸;
   - the line naming the fee basis;
   - the switch;
@@ -416,10 +416,10 @@ shaded.
 
   How the strip is computed is the implementer's choice (each question run per day, or one run grouped by day). The
   report-data tests and the controller's Task 6 check must show each day's value equals that day's report.
-- [ ] **Step 4: Add the mode** to `app.js` and the styles to `index.html`.
-- [ ] **Step 5: Run** `node --test infra/site/test/` and `.venv/bin/python -m unittest discover -s tests`. Expect: all
+- [x] **Step 4: Add the mode** to `app.js` and the styles to `index.html`.
+- [x] **Step 5: Run** `node --test infra/site/test/` and `.venv/bin/python -m unittest discover -s tests`. Expect: all
   PASS.
-- [ ] **Step 6: Commit** the six files: "Daily report view (3.M)".
+- [x] **Step 6: Commit** the six files: "Daily report view (3.M)".
 
 ### Task 6: The guide, the page-word test (R8), README
 
@@ -430,7 +430,7 @@ shaded.
 - Consumes: the page words of Tasks 4 and 5 ("Pair explorer", "Daily report", "Explore ▸", "Pick a pair on the left",
   "Choose fewer days", and any other the section quotes).
 
-- [ ] **Step 1: Write the failing tests** in `tests/test_research_guide.py`:
+- [x] **Step 1: Write the failing tests** in `tests/test_research_guide.py`:
   - `shows`: a single word passes by first-word match only when it is in a new `COMPOSED` dict. The dict holds only
     `"Caveats"` (`"Caveats (" + count`, in details.js and guided.js); its value is a comment naming where the word is
     composed. Every other single word must be a whole piece.
@@ -441,9 +441,9 @@ shaded.
       "Revert")`, plus the existing three. Each makes its word go missing.
   - `SECRETS`: the email pattern allows only `first@example.com` and `second@example.com` (README's placeholders).
   - `test_length`: the bound becomes 400 to 760, with the docstring saying why (design §8.6).
-- [ ] **Step 2: Run** `.venv/bin/python -m unittest tests.test_research_guide -v`. Expect: the renames test FAILS for
+- [x] **Step 2: Run** `.venv/bin/python -m unittest tests.test_research_guide -v`. Expect: the renames test FAILS for
   "Run" (it passes today through "Run again…").
-- [ ] **Step 3: Implement** the test changes. Then write the guide section "The pair explorer and the daily report",
+- [x] **Step 3: Implement** the test changes. Then write the guide section "The pair explorer and the daily report",
   about 40–60 lines:
   - what each view shows;
   - where each helps on the route: the report as the daily start; "Explore ▸" from Q1, Q2, Q3 and Q7a rows; reading a
@@ -457,22 +457,22 @@ shaded.
 
   In README: one line where it describes the research page, naming the two views, and `docs/mockups/` in the documents
   index.
-- [ ] **Step 4: Run** `.venv/bin/python -m unittest discover -s tests` and `node --test infra/site/test/`. Expect: all
+- [x] **Step 4: Run** `.venv/bin/python -m unittest discover -s tests` and `node --test infra/site/test/`. Expect: all
   PASS.
-- [ ] **Step 5: Commit** the three files: "Guide: the pair explorer and daily report; page-word test hardened (§7.13
+- [x] **Step 5: Commit** the three files: "Guide: the pair explorer and daily report; page-word test hardened (§7.13
   R8)".
 
 ### Task 7 (Controller): Real-data checks, publish, live walk
 
-- [ ] **Step 1:** Check Q3 on the fixed days 2026-11-24 to 2026-11-30, controller only:
+- [x] **Step 1:** Check Q3 on the fixed days 2026-11-24 to 2026-11-30, controller only:
   - `python -m research.check_engines --only q03` (laptop vs Athena);
   - `python -m research.wasm_parity --source <local store> --from 2026-11-24 --to 2026-11-30`, all 12 OK;
   - every `end_utc` equals the end of the opportunity's last episode in `episodes`.
-- [ ] **Step 2:** Run `node tools/wasm/run_explorer.mjs` over the real store for the busiest pair-day
+- [x] **Step 2:** Run `node tools/wasm/run_explorer.mjs` over the real store for the busiest pair-day
   (`check_engines.busiest_pair` on 2026-11-28) and two quiet pairs, and compare it with Q2 and the tables as Task 2's
   tests do.
-- [ ] **Step 3:** Run `infra/update.sh site`.
-- [ ] **Step 4: Live walk** in a headless browser (`research/page_check`, password in memory only):
+- [x] **Step 3:** Run `infra/update.sh site`.
+- [x] **Step 4: Live walk** in a headless browser (`research/page_check`, password in memory only):
   - Explorer from a Q3 row in Guided:
     - the chart draws;
     - the panel equals the Q3 row;
@@ -489,7 +489,7 @@ shaded.
     - a typical pair-day drawing in under about 3 s once ECharts is cached;
     - a zoom redrawing in under 1 s.
   - If the busiest pair-day misses a target, `DETAIL_ROWS` is tuned, and the new value is recorded in §8's results.
-- [ ] **Step 5:** Any mismatch goes back to the task's implementer as one fix round, then a scoped re-review.
+- [x] **Step 5:** Any mismatch goes back to the task's implementer as one fix round, then a scoped re-review.
 
 ### Task 8 (Controller with Binoy): Review, rulings, merge
 
