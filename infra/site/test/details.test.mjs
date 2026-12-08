@@ -60,7 +60,7 @@ test("splitSentences: closing brackets and quotes belong to their sentence", () 
 });
 
 test("splitSentences on every caveat of the library: nothing lost, nothing cut in the middle", () => {
-  assert.equal(queries.size, 12);
+  assert.equal(queries.size, 13);
   for (const q of queries.values()) {
     const caveats = splitSentences(q.meta.caveats);
     assert.ok(caveats.length >= 1, q.id);

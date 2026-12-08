@@ -132,6 +132,13 @@ tenth of the book updates. That keeps it small enough to query weeks of data in 
 - **One row is:** one pair. **Filters:** rule status, family, search by name.
 - **Data:** pairs.
 
+### Q11. Early exits
+- **Asks:** per pair, of the moments a tradable gap opened (entries), the share that could have been closed again before settlement within 1 hour, within 1 day and by the end of the chosen dates, by selling both legs at the best bids for at least a round-trip target; the typical time to close, round trip per contract and best round trip seen; against the gap at entry and its yearly return if held to settlement.
+- **Why it matters:** holding to settlement locks in the gap but ties up the capital until the event, which is what sinks the long-dated pairs (French presidential, Oscars) against the T-bill. If the venues converge first, closing early frees the capital. Selling a leg at its bid is the same trade as buying the other side at its offer, so the exit is the opposite direction's gap: round trip = gap at entry + opposite gap at the exit.
+- **One row is:** one pair. **Filters:** dates, pair, rule status, direction, minimum gap at entry (¢, default 0.5), round-trip target (¢, default 0; negative accepts a loss to free the capital).
+- **Data:** pair quotes, pairs.
+- **Caveats:** best prices only, per contract; the exit's size and Kalshi's fee round-up on the exit are not checked. The look-ahead ends with the chosen dates, so choose a wide range. A gap that reopens after closing is a new entry, held on its own.
+
 ## 7. Additional points to explore
 - **How gaps close:** which venue's move closes a gap?
 - **Gaps by topic:** do politics, awards and rankings pairs behave differently? 

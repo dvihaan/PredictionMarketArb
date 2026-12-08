@@ -497,7 +497,7 @@ test("greatest and least hint at each argument that is not wrapped in coalesce, 
 test("the library's own queries trip no rule the Python lint has (and their date filter is seen)", () => {
   const folder = new URL("../../../research/queries/", import.meta.url);
   const files = readdirSync(folder).filter((name) => name.endsWith(".sql"));
-  assert.equal(files.length, 12);
+  assert.equal(files.length, 13);
   const large = tables.tables.filter((t) => t.size === "large").map((t) => t.name);
   let filtered = 0;
   for (const name of files) {

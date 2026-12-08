@@ -153,7 +153,7 @@ class FixtureStoreTest(unittest.TestCase):
                 code = wasm_parity.main(["--source", store, "--from", FROM, "--to", TO])
         lines = out.getvalue().splitlines()
         ids = [q.id for q in library.load_all()]
-        self.assertEqual(len(ids), 12)
+        self.assertEqual(len(ids), 13)
         for qid in ids:                                       # every query is there, and says something
             found = [line for line in lines if line.startswith(qid + "  ")]
             self.assertEqual(len(found), 1, (qid, out.getvalue()))

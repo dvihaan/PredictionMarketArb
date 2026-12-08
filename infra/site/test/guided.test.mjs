@@ -37,11 +37,12 @@ const world = { dates: DATES, pairs: PAIRS, families: FAMILIES };
 
 // ---- the list ------------------------------------------------------------------------------------------------------------
 
-test("groupQueries: four groups in the order of the page, with 4, 2, 3 and 3 questions", () => {
+test("groupQueries: four groups in the order of the page, with 5, 2, 3 and 3 questions", () => {
   const groups = groupQueries(library.index);
   assert.deepEqual(groups.map((g) => g.group), ["Taker gaps", "Quotes", "Maker", "Activity and data"]);
-  assert.deepEqual(groups.map((g) => g.items.length), [4, 2, 3, 3]);
-  assert.deepEqual(groups[0].items.map((i) => i.id), ["q01_gap_overview", "q02_gap_by_minute", "q03_opportunities", "q04_survival"]);
+  assert.deepEqual(groups.map((g) => g.items.length), [5, 2, 3, 3]);
+  assert.deepEqual(groups[0].items.map((i) => i.id), ["q01_gap_overview", "q02_gap_by_minute", "q03_opportunities", "q04_survival",
+                                                         "q11_early_exits"]);
   assert.deepEqual(groups[2].items.map((i) => i.id), ["q07a_maker_fills", "q07b_maker_summary", "q07c_maker_baseline"]);
   assert.deepEqual(groups[0].items[3], { id: "q04_survival", short: "Survival", title: "Q4. Survival by reaction time" });
 });

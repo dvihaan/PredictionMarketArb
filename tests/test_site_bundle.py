@@ -84,7 +84,7 @@ class RealBundleTest(unittest.TestCase):
 
     def test_bundle_layout(self):
         queries = sorted(n for n in os.listdir(os.path.join(ROOT, "research", "queries")) if n.endswith(".sql"))
-        self.assertEqual(len(queries), 12)
+        self.assertEqual(len(queries), 13)
         expected = ["index.html", "login.html", "library/index.json"] + ["library/" + n for n in queries]
         site_data = os.path.join(ROOT, "research", "site_data")
         if os.path.isdir(site_data):

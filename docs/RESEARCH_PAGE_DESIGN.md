@@ -576,6 +576,17 @@ Filters are as in RESEARCH_QUESTIONS.md unless stated; defaults: the last 7 days
   the venue publishes none; results from 2026-11-21 on were rebuilt with the published rates on 2026-12-02), minimum
   order, expected resolution, first and last day recorded, and whether it is still recorded (present on the latest
   day). Filters: rule status, family, search by name.
+- **Q11 Early exits** (`pair_quotes`; added 2026-12-08). Per pair: entries (the first row of each run of covered, not
+  suspect, tradable rows with a gap above the minimum, per direction), the share closed within 1 h and 1 d (of the
+  known windows, counts shown) and by the end of the range, and the medians (unweighted, lower) of the gap at entry,
+  the return per year if held (`ann_<d>_pct`), the hours to close, the round trip and the best round trip. An entry
+  closes at the first counted row of a later millisecond where gap at entry + the opposite direction's gap >= the
+  target (selling both legs at the bids is buying the opposite direction at the offers). Each entry has its own
+  threshold, so the backward-window lookup of R22 cannot find its exit; the query finds it exactly in two steps: the
+  entry's own hour, else the first later hour whose best opposite gap reaches the threshold, then the first row in
+  that hour. Checked against a plain loop (`crosscheck.exits`) on random days. 4 s on 1.4M synthetic rows (50 pairs,
+  7 days, ~158k entries) in DuckDB on the container, against 0.2 s for Q1: not yet timed in the browser or on Athena,
+  and not yet given an engine note.
 
 ### 5.6 Checks
 

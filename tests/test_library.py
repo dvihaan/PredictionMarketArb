@@ -858,6 +858,7 @@ PAGE_KEYS_BY_QUERY = {       # id prefix: (short, group, tests)
     "q08": ("Market activity", "Activity and data", "claim 2"),
     "q09": ("Data quality", "Activity and data", "none"),
     "q10": ("Pairs", "Activity and data", "none"),
+    "q11": ("Early exits", "Taker gaps", "claim 2"),
 }
 
 
@@ -875,7 +876,7 @@ class LibraryFilesTest(unittest.TestCase):
 
     def test_every_library_file_lints_clean(self):
         queries = load_all()
-        self.assertEqual(len(queries), 12)
+        self.assertEqual(len(queries), 13)
         for q in queries:
             with self.subTest(q.id):
                 self.assertEqual(lint(q), [])

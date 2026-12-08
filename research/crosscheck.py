@@ -11,6 +11,8 @@ definitions in the queries' headers, not the SQL's structure:
   stale_shares(rows, n_s)     Q5: Kalshi-stale, Polymarket-stale and either, as shares of the positive-gap time
   moves(rows, min_move_c)     Q6: per leading venue, the moves and how many were followed by the other venue
   count_opportunities(rows)   Q3's count: the distinct opportunities of the episodes' summary rule
+  exits(rows, ...)            Q11 for one pair: entries, how many closed (within 1 h, 1 d, at all), and the medians
+                              (for the tests; the command below does not run it yet)
 
 The command runs Q1, Q5 and Q6 through the library for one pair on one day (direction both, no minimum gap, 60 s,
 suspect rows and incomplete days left out; Q1 and Q5 have no pair filter, so the pair's row is picked from their
@@ -180,6 +182,59 @@ def moves(rows, min_move_c=1.0):
             elif end <= data_end and (hole is None or end <= hole):
                 counts["known_%ds" % w] += 1
     return result
+
+
+# ---- Q11: early exits -----------------------------------------------------------------------------------------
+
+EXIT_DIRECTIONS = {"P_YES+K_NO": ("pyes_kno", "pno_kyes"), "P_NO+K_YES": ("pno_kyes", "pyes_kno")}
+HOUR_MS, DAY_MS = 3_600_000, 86_400_000
+GAP_EPSILON = 1e-9                              # absorbs rounding in the gaps (as the Q11 header says)
+
+
+def _lower_median(values):
+    values = sorted(v for v in values if v is not None)
+    return values[(len(values) - 1) // 2] if values else None
+
+
+def exits(rows, min_gap_c=0.5, target_c=0.0, direction="both"):
+    """Q11 for one pair: {entries, known_1h, closed_1h, known_1d, closed_1d, closed} and the medians
+    {entry_gap_c, hold_return_pct, hours_to_close, round_trip_c, best_c} (None when there is nothing to take one of).
+
+    An entry is the first row of a run of rows that are counted, have a gap above min_gap_c in the direction and are
+    tradable. It closes at the first counted row of a later millisecond whose opposite gap brings the round trip
+    (entry gap + opposite gap) to target_c or more. A window is known when the entry closed within it or the pair's
+    data runs past its end. Each entry is checked against every later row, a plain loop with none of the SQL's hours."""
+    ordered = sorted(rows, key=lambda r: (r["ts_ms"], r["dur_ms"], r["changed_venue"] is None, r["changed_venue"] or ""))
+    data_end = max((r["ts_ms"] + r["dur_ms"] for r in ordered), default=None)
+    chosen = [d for d in EXIT_DIRECTIONS if direction in ("both", d)]
+    found = []                                                 # (entry ts, gap, return per year, exit ts, exit gap, best)
+    for d in chosen:
+        side, other = EXIT_DIRECTIONS[d]
+        was_open = False
+        for i, row in enumerate(ordered):
+            gap = row["gap_%s_c" % side]
+            is_open = _counted(row) and gap is not None and gap > min_gap_c and bool(row["tradable_%s" % side])
+            if is_open and not was_open:
+                later = [r for r in ordered[i + 1:] if r["ts_ms"] > row["ts_ms"] and _counted(r)
+                         and r["gap_%s_c" % other] is not None]
+                best = max((r["gap_%s_c" % other] for r in later), default=None)
+                hit = next((r for r in later if gap + r["gap_%s_c" % other] >= target_c - GAP_EPSILON), None)
+                exit_out = None
+                if hit is not None:
+                    exit_out = max(r["gap_%s_c" % other] for r in later if r["ts_ms"] == hit["ts_ms"])
+                found.append((row["ts_ms"], gap, row["ann_%s_pct" % side], hit and hit["ts_ms"], exit_out, best))
+            was_open = is_open
+    out = {"entries": len(found), "closed": sum(1 for f in found if f[3] is not None)}
+    for name, window in (("1h", HOUR_MS), ("1d", DAY_MS)):
+        within = [f[3] is not None and f[3] <= f[0] + window for f in found]
+        out["closed_" + name] = sum(within)
+        out["known_" + name] = sum(1 for f, w in zip(found, within) if w or f[0] + window <= data_end)
+    out["entry_gap_c"] = _lower_median(f[1] for f in found)
+    out["hold_return_pct"] = _lower_median(f[2] for f in found)
+    out["hours_to_close"] = _lower_median((f[3] - f[0]) / HOUR_MS for f in found if f[3] is not None)
+    out["round_trip_c"] = _lower_median(f[1] + f[4] for f in found if f[3] is not None)
+    out["best_c"] = _lower_median(f[1] + f[5] for f in found if f[5] is not None)
+    return out
 
 
 # ---- Q3: opportunities ----------------------------------------------------------------------------------------

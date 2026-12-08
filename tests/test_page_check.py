@@ -319,7 +319,7 @@ class OutputTest(unittest.TestCase):
         cmd = Command()
         code, out, err = cmd.run("--url", URL)
         self.assertEqual([c[0] for c in cmd.calls], QUERY_IDS)
-        self.assertEqual(len(QUERY_IDS), 12)
+        self.assertEqual(len(QUERY_IDS), 13)
 
     def test_a_query_that_fails_is_an_error_line_and_the_rest_run(self):
         def check(context, url, query, **kwargs):
