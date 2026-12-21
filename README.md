@@ -277,7 +277,9 @@ $0.42–0.44 on Dec 1, 3 and 4 and $0.86 on Dec 2. Untagged items such as CloudW
 | The assistant | up to $50 | capped per calendar month (`AssistantCapUsd`); about $0.075 a question on Opus 5.5 once the prompt is cached, $0.034 on Sonnet 5.5 (`RESEARCH_PAGE_DESIGN.md` §6.4) |
 | CloudFront, the functions, DynamoDB, Glue | not itemised | not in the design documents |
 
-Without the assistant that is about $15.50 a month (the first two rows) plus storage growth. The **AWS Budget** is $70 a month
+**Paused since 2026-12-21** ([docs/PAUSE_AND_RESUME.md](docs/PAUSE_AND_RESUME.md)): the recorder and the job machines are stopped, so about $2 a month remains (the recorder's disk, the alarms, S3) plus use of the page and the assistant.
+
+While running, without the assistant that is about $15.50 a month (the first two rows) plus storage growth. The **AWS Budget** is $70 a month
 (the stack's `BudgetAmount` default, `BUDGET_AMOUNT`) on costs tagged `Project=prediction-market-arb`: the recorder, the jobs
 and up to the assistant's cap. The assistant's calls carry that tag through tagged Bedrock inference profiles, and Cost
 Explorer shows them under it: "Claude Opus 5.5 (Amazon Bedrock Edition)" was $2.34 on Dec 4, the day of the live checks.
@@ -338,6 +340,7 @@ remove it (use the name you wrote down).
 | [`docs/KALSHI_API_KEY.md`](docs/KALSHI_API_KEY.md) | Creating the read-only Kalshi key and storing it |
 | [`docs/RESEARCH_GUIDE.md`](docs/RESEARCH_GUIDE.md) | The researcher guide: the data, the questions and how to use the page (written and checked 2026-12-04/05) |
 | [`docs/mockups/`](docs/mockups/) | The approved mockups of the pair explorer and daily report (their numbers are made up; where they differ from the design's §8.4, the text wins) |
+| [`docs/PAUSE_AND_RESUME.md`](docs/PAUSE_AND_RESUME.md) | Pausing and resuming data collection: the commands, the checks, what stays up (paused since 2026-12-21; data 2026-11-16 to 2026-12-20) |
 | [`docs/HANDOFF_NOTES.md`](docs/HANDOFF_NOTES.md) | Handoff notes for Vihaan: what stayed his, what changed since 2026-11-15 and why, and what is waiting on him |
 | [`docs/superpowers/plans/`](docs/superpowers/plans/) | The implementation plan written for each stage |
 | [`deprecated/README.md`](deprecated/README.md) | The original laptop recorder and analyzers, and what replaced each file |

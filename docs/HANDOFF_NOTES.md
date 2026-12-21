@@ -169,8 +169,12 @@ and you.
 
 ## 5. What changes for you day to day
 
-- **You don't need to run the recorder on your laptop any more.** The server records around the clock, and
+- **You don't need to run the recorder on your laptop any more.** The server recorded around the clock, and
   `deprecated/record.py` is kept for reading only.
+- **The data is complete for analysis: 2026-11-16 to 2026-12-20.** Binoy paused recording on 2026-12-21 to save
+  compute; the page, the tables and the assistant stay up. The data won't grow until recording resumes
+  ([PAUSE_AND_RESUME.md](PAUSE_AND_RESUME.md)). From 2026-12-15, Polymarket trades carry only the venue's own time,
+  to the second, because Polymarket's live feed stopped sending the transaction hash we matched on.
 
 > **Remove your scheduled task.** `predictionmarketarb-daily-update` runs `python digest.py`. `digest.py` is in
 > `deprecated/` now, so once you pull, the task fails every time it runs. Remove it; the alarm emails replace it.
