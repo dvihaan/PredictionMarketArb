@@ -1,0 +1,159 @@
+{
+ "KXKAOHSIUNGMAYOR-26NOV28-KOCH": {
+  "slug": "ewc-twmayor-kaohsiung-2026-11-28-kochih",
+  "skip_from": "2026-11-20",
+  "why": "price feed frozen or one-sided"
+ },
+ "KXKAOHSIUNGMAYOR-26NOV28-LAIJ": {
+  "slug": "ewc-twmayor-kaohsiung-2026-11-28-laijui",
+  "skip_from": "2026-11-20",
+  "why": "price feed frozen or one-sided"
+ },
+ "KXNEWTAIPEIMAYOR-26NOV28-LSCH": {
+  "slug": "ewc-twmayor-newtaipei-2026-11-28-leeshu",
+  "skip_from": "2026-11-20",
+  "why": "price feed frozen or one-sided"
+ },
+ "KXNEWTAIPEIMAYOR-26NOV28-SCHO": {
+  "slug": "ewc-twmayor-newtaipei-2026-11-28-suchia",
+  "skip_from": "2026-11-20",
+  "why": "price feed frozen or one-sided"
+ },
+ "KXTAIPEIMAYOR-26NOV28-CWAN": {
+  "slug": "ewc-twmayor-taipei-2026-11-28-chiwan",
+  "skip_from": "2026-11-20",
+  "why": "price feed frozen or one-sided"
+ },
+ "KXRANKLISTGOOGLESEARCH-26-LIN": {
+  "slug": "gsrc-gsearch-1person-2026-lincla",
+  "skip_from": "2026-12-09",
+  "why": "result announced that day"
+ },
+ "KXTIME-26-ABD": {
+  "slug": "tpoyc-2026-abdels",
+  "skip_from": "2026-12-10",
+  "why": "result announced that day"
+ },
+ "KXTIME-26-DT": {
+  "slug": "tpoyc-2026-dontru",
+  "skip_from": "2026-12-10",
+  "why": "result announced that day"
+ },
+ "KXTIME-26-JAM": {
+  "slug": "tpoyc-2026-jamtal",
+  "skip_from": "2026-12-10",
+  "why": "result announced that day"
+ },
+ "KXTIME-26-MARK": {
+  "slug": "tpoyc-2026-marcar",
+  "skip_from": "2026-12-10",
+  "why": "result announced that day"
+ },
+ "KXTIME-26-MOH": {
+  "slug": "tpoyc-2026-mohgha",
+  "skip_from": "2026-12-10",
+  "why": "result announced that day"
+ },
+ "KXTIME-26-MOJ": {
+  "slug": "tpoyc-2026-mojkha",
+  "skip_from": "2026-12-10",
+  "why": "result announced that day"
+ },
+ "KXTIME-26-POP": {
+  "slug": "tpoyc-2026-popleo",
+  "skip_from": "2026-12-10",
+  "why": "result announced that day"
+ },
+ "KXTIME-26-ZOH": {
+  "slug": "tpoyc-2026-zohmam",
+  "skip_from": "2026-12-10",
+  "why": "result announced that day"
+ },
+ "KXOSCARACTO-27-AND": {
+  "slug": "tac-oscars-03-14-2027-bestacto-andsco"
+ },
+ "KXOSCARACTO-27-ANT": {
+  "slug": "tac-oscars-03-14-2027-bestacto-antipp"
+ },
+ "KXOSCARACTO-27-JOH": {
+  "slug": "tac-oscars-03-14-2027-bestacto-johmal"
+ },
+ "KXOSCARACTO-27-MATT": {
+  "slug": "tac-oscars-03-14-2027-bestacto-matdam"
+ },
+ "KXOSCARACTR-27-JUL": {
+  "slug": "tac-oscars-03-14-2027-bestactre-julmoo"
+ },
+ "KXOSCARDIR-27-ALE": {
+  "slug": "tac-oscars-03-14-2027-bestdir-aleg"
+ },
+ "KXOSCARDIR-27-CHRI": {
+  "slug": "tac-oscars-03-14-2027-bestdir-chrnol"
+ },
+ "KXOSCARDIR-27-DEN": {
+  "slug": "tac-oscars-03-14-2027-bestdir-denvil"
+ },
+ "KXOSCARDIR-27-JAV": {
+  "slug": "tac-oscars-03-14-2027-bestdir-javcal"
+ },
+ "KXOSCARDOCU-27-YOU": {
+  "slug": "tac-oscars-03-14-2027-bestdoc-youcan"
+ },
+ "KXOSCARMAH-27-WER": {
+  "slug": "tac-oscars-03-14-2027-bestmakeup-werwul"
+ },
+ "KXOSCARPIC-27-ART": {
+  "slug": "tac-oscars-03-14-2027-bestpic-artifi"
+ },
+ "KXOSCARPIC-27-DUN": {
+  "slug": "tac-oscars-03-14-2027-bestpic-dunthr"
+ },
+ "KXOSCARPIC-27-ODY": {
+  "slug": "tac-oscars-03-14-2027-bestpic-odysse"
+ },
+ "KXOSCARPIC-27-WIL": {
+  "slug": "tac-oscars-03-14-2027-bestpic-wilnin"
+ },
+ "KXOSCARPIC-27-YOU": {
+  "slug": "tac-oscars-03-14-2027-bestpic-youcan"
+ },
+ "KXOSCARSUPACTO-27-PAU": {
+  "slug": "tac-oscars-03-14-2027-bestsupacto-paugia"
+ },
+ "KXOSCARSUPACTR-27-AMA": {
+  "slug": "tac-oscars-03-14-2027-bestsupactre-amasey"
+ },
+ "KXFRENCHPRES-27-BRET": {
+  "slug": "ewc-pres-fra-2027-04-11-bruret"
+ },
+ "KXFRENCHPRES-27-DLIS": {
+  "slug": "ewc-pres-fra-2027-04-11-davlis"
+ },
+ "KXFRENCHPRES-27-DVIL": {
+  "slug": "ewc-pres-fra-2027-04-11-domvil"
+ },
+ "KXFRENCHPRES-27-EPHI": {
+  "slug": "ewc-pres-fra-2027-04-11-edophi"
+ },
+ "KXFRENCHPRES-27-FHOL": {
+  "slug": "ewc-pres-fra-2027-04-11-frahol"
+ },
+ "KXFRENCHPRES-27-GATT": {
+  "slug": "ewc-pres-fra-2027-04-11-gabatt"
+ },
+ "KXFRENCHPRES-27-JBAR": {
+  "slug": "ewc-pres-fra-2027-04-11-jorbar"
+ },
+ "KXFRENCHPRES-27-JMEL": {
+  "slug": "ewc-pres-fra-2027-04-11-jeamel"
+ },
+ "KXFRENCHPRES-27-MLEP": {
+  "slug": "ewc-pres-fra-2027-04-11-marlep"
+ },
+ "KXFRENCHPRES-27-RGLU": {
+  "slug": "ewc-pres-fra-2027-04-11-rapglu"
+ },
+ "KXFRENCHPRES-27-SKNA": {
+  "slug": "ewc-pres-fra-2027-04-11-sarkna"
+ }
+}

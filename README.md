@@ -15,7 +15,8 @@ anyone trade them? It measures two ways to trade a gap:
 - **Taker on both legs:** buy both sides at once from the posted offers.
 - **Maker on one leg:** rest a bid on one venue and, when it fills, hedge as a taker on the other.
 
-In the pairs file, 31 pairs are marked `read-close` and 26 `template-read`, by how far their rules were checked. Neither
+In the pairs file, 56 pairs are marked `read-close` and 1 `template-read`, by how far their rules were checked
+([`docs/RULE_REVIEW.md`](docs/RULE_REVIEW.md); the running system's copy still has the earlier 31 and 26). Neither
 mark clears a pair for trading. The running recorder reads its own copy, `ref/pairs/current.json` in the data bucket, every
 5 minutes. Setup seeds that copy from `watchlist.json` once, so later edits to the file do not reach a running system by
 themselves: to change the watched pairs, replace that file in S3. A market that closes stops being recorded.
@@ -297,6 +298,10 @@ compared; costs a fraction of a cent), `research/wasm_parity.py` (DuckDB-WebAsse
 `npm install` in `tools/wasm/` first), `research/page_check.py` (the live page in a headless browser) and
 `research/crosscheck.py` (four answers recomputed in plain Python).
 
+Two studies re-read the recorded data and change nothing: `python -m research.verdict` (the taker and maker results
+with the reviewed rule statuses, on one fixed bankroll) and `python -m research.us_prices` (the maker model with its hedge at
+Polymarket US prices, from that venue's public price history: no recorder needed). Their docstrings say what they assume.
+
 ## Teardown
 
 There is no teardown script yet (TASKS.md 6.1). Deleting the stack removes what it created **except the data bucket**, which
@@ -336,6 +341,7 @@ remove it (use the name you wrote down).
 | [`docs/STAGE3_DESIGN.md`](docs/STAGE3_DESIGN.md) | The analysis design: episodes, the live maker model, upstream data changes, the checks. History for stages 3.A–3.E |
 | [`docs/RESEARCH_PAGE_DESIGN.md`](docs/RESEARCH_PAGE_DESIGN.md) | The research tables (§3), nightly publishing on job machines (§4), the query library (§5), the page, SQL guidance and assistant (§6), the guide (§7), the pair explorer and daily report (§8), and the rulings made while building them |
 | [`docs/RESEARCH_QUESTIONS.md`](docs/RESEARCH_QUESTIONS.md) | The hypothesis and the ten research questions the library answers |
+| [`docs/RULE_REVIEW.md`](docs/RULE_REVIEW.md) | Both venues' resolution rules compared for the 34 open pairs and the 8 Taiwan pairs (2026-12-24), and the status changes made from it |
 | [`docs/TAKER_REVIEW.md`](docs/TAKER_REVIEW.md) | A review of the taker analysis's assumptions and which changes were adopted |
 | [`docs/KALSHI_API_KEY.md`](docs/KALSHI_API_KEY.md) | Creating the read-only Kalshi key and storing it |
 | [`docs/RESEARCH_GUIDE.md`](docs/RESEARCH_GUIDE.md) | The researcher guide: the data, the questions and how to use the page (written and checked 2026-12-04/05) |
