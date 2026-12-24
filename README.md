@@ -298,6 +298,10 @@ compared; costs a fraction of a cent), `research/wasm_parity.py` (DuckDB-WebAsse
 `npm install` in `tools/wasm/` first), `research/page_check.py` (the live page in a headless browser) and
 `research/crosscheck.py` (four answers recomputed in plain Python).
 
+Two studies re-read the recorded data and change nothing: `python -m research.verdict` (the taker and maker results
+with the reviewed rule statuses, on one fixed bankroll) and `python -m research.us_prices` (the maker model with its hedge at
+Polymarket US prices, from that venue's public price history: no recorder needed). Their docstrings say what they assume.
+
 ## Teardown
 
 There is no teardown script yet (TASKS.md 6.1). Deleting the stack removes what it created **except the data bucket**, which
