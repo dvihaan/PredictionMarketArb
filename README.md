@@ -336,6 +336,7 @@ remove it (use the name you wrote down).
 | [`docs/STAGE3_DESIGN.md`](docs/STAGE3_DESIGN.md) | The analysis design: episodes, the live maker model, upstream data changes, the checks. History for stages 3.A–3.E |
 | [`docs/RESEARCH_PAGE_DESIGN.md`](docs/RESEARCH_PAGE_DESIGN.md) | The research tables (§3), nightly publishing on job machines (§4), the query library (§5), the page, SQL guidance and assistant (§6), the guide (§7), the pair explorer and daily report (§8), and the rulings made while building them |
 | [`docs/RESEARCH_QUESTIONS.md`](docs/RESEARCH_QUESTIONS.md) | The hypothesis and the ten research questions the library answers |
+| [`docs/RULE_REVIEW.md`](docs/RULE_REVIEW.md) | Both venues' resolution rules compared for the 34 open pairs and the 8 Taiwan pairs (2026-12-24), with proposed status changes |
 | [`docs/TAKER_REVIEW.md`](docs/TAKER_REVIEW.md) | A review of the taker analysis's assumptions and which changes were adopted |
 | [`docs/KALSHI_API_KEY.md`](docs/KALSHI_API_KEY.md) | Creating the read-only Kalshi key and storing it |
 | [`docs/RESEARCH_GUIDE.md`](docs/RESEARCH_GUIDE.md) | The researcher guide: the data, the questions and how to use the page (written and checked 2026-12-04/05) |
