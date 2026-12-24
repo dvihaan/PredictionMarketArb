@@ -3,7 +3,8 @@
 Do Kalshi and Polymarket resolve each matched pair the same way? This covers the 34 pairs still open and the 8 closed
 Taiwan mayors pairs, which were `template-read`. The other 15 closed pairs were not re-read.
 
-**Status: proposed.** `watchlist.json` has not been changed; the last section lists the changes to approve.
+**Status: approved by Vihaan and applied to `watchlist.json` on 2026-12-24.** The running system's copy of the pairs file
+has not been replaced (last section).
 
 **How.** For every pair: Kalshi's `rules_primary` and `rules_secondary`, the series' contract terms (PDF), and
 Polymarket's `description`, all from the venues' public APIs on 2026-12-24. For the 34 open pairs, the Polymarket YES
@@ -11,7 +12,7 @@ token and condition ID match `watchlist.json`, and both venues name the same out
 
 ## Result
 
-| Family | Pairs | Read | Same outcome, except | Proposed status |
+| Family | Pairs | Read | Same outcome, except | Status |
 |---|---|---|---|---|
 | Oscars, all but one | 17 | each pair | a tie; a winner declared after 2027-06-30 | `template-read` → `read-close`, with a new note |
 | Oscars, KXOSCARDIR-27-JAV | 1 | yes | the above, plus "and" against "or" for two directors | stays `template-read` (not cleared) |
@@ -75,14 +76,14 @@ happens. Buying the Kalshi "Tie" market removes the risk; it was offered at 1¢ 
 Both venues pay on the winner of the 2026-11-28 election. Kalshi's terms also expect the winner to take office. All 8
 pairs have settled, and both venues agree on each.
 
-## Changes to approve
+## Changes made
 
-1. Set the 17 Oscars pairs to `read-close`, with this `rule_note`: "Rules read on this pair. Tie: Polymarket pays the
+1. The 17 Oscars pairs are now `read-close`, with this `rule_note`: "Rules read on this pair. Tie: Polymarket pays the
    first name alphabetically, Kalshi pays its separate Tie market, so P_NO+K_YES can lose both legs."
-2. Keep KXOSCARDIR-27-JAV `template-read`, with this note: "Rules read, not cleared: Kalshi says Calvo and Ambrossi,
+2. KXOSCARDIR-27-JAV stays `template-read`, with this note: "Rules read, not cleared: Kalshi says Calvo and Ambrossi,
    Polymarket says or."
-3. Set the 8 Taiwan pairs to `read-close`: "Rules read on this pair. Both venues settled the same way."
-4. Update the French president note: "Rules read on every pair. Polymarket resolves Other if no result by 31 Dec 2027."
+3. The 8 Taiwan pairs are now `read-close`: "Rules read on this pair. Both venues settled the same way."
+4. The French president note is now: "Rules read on every pair. Polymarket resolves Other if no result by 31 Dec 2027."
 
 **What this will not do by itself.** The running system reads its own copy of the pairs file, and `actionable` was stored
 each night from that day's copy. Changing `watchlist.json` therefore does not change the published results for

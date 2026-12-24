@@ -198,7 +198,8 @@ and you.
   It is Polymarket's US venue; the international one we record is not tradable from the US. Sports later? And do you
   agree with the methodology additions: the capital-cost hurdle (the T-bill comparison) and rule basis risk (the risk
   that the two venues resolve the "same" event differently, which is why rule status now gates "actionable")?
-- **Reading the rules of the 26 template-read pairs: the highest-value open item.** They are the 18 Oscars pairs and
+- **Reading the rules of the 26 template-read pairs: done 2026-12-24** ([RULE_REVIEW.md](RULE_REVIEW.md); 25 cleared;
+  Binoy still has to replace the running copy). As it stood before: they are the 18 Oscars pairs and
   the 8 Taiwan mayors pairs, whose rules were read on one pair of the family and assumed for the rest. They are never
   actionable, and many opportunities are excluded only because their pair is template-read. The running system reads
   its own copy of the pairs file, so after you update `watchlist.json`, Binoy replaces that copy (README,
